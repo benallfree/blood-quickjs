@@ -160,6 +160,12 @@ A SharedArrayBuffer is shared between objects and realms of one `Rt`, not betwee
 
 `Atomics.wait` throws unless the embedder calls `js_set_can_block(mut cx, true)`. An embedder that uses `Atomics.waitAsync` calls `js_atomics_poll_waiters` in its event loop.
 
+## Serialization
+
+`js_write_object(mut cx, v, flags)` gives the bytes of a value, and `js_read_object(mut cx, bytes, flags)` the value (`engine/serialize.blood`). For values the format is that of C. With `WRITE_OBJ_BYTECODE` it also takes what `js_eval` returns for `EVAL_COMPILE_ONLY`. The bytecode differs from C's, so each engine reads only its own. To run what was read, call `js_eval_function`, and for a module `js_resolve_module` first.
+
+Damaged data gives an exception. Damaged bytecode is only checked as far as reading it needs, as in C: read code only from a trusted source.
+
 ## Jobs
 
 `js_enqueue_job(mut cx, id, args)` queues a call of a native function by number, in the current realm. The embedder runs jobs one at a time with `js_execute_pending_job`, which gives false when there is none and throws what the job throws; `js_pending_job_count` counts them. A promise that the host settles is `js_new_promise_capability(mut cx, UNDEFINED)`: the promise and the two functions to call. `js_promise_state` and `js_promise_result` read it.

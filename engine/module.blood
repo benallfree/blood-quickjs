@@ -13,7 +13,7 @@ pub fn js_new_module_def(mut cx: Rt, name: u32) -> u32 {
     (cx.modules.len() - 1).to_u32()
 }
 /// Forgets a module that failed to load, so that the next import tries again.
-priv fn js_free_module_def(mut cx: Rt, m: u32) { cx.modules[m] = ModuleDef {} }
+fn js_free_module_def(mut cx: Rt, m: u32) { cx.modules[m] = ModuleDef {} }
 
 /// Adds a requested module; returns its index in `reqs`.
 pub fn add_req_module_entry(mut cx: Rt, m: u32, name: u32, attributes: Val) -> i32 {

@@ -107,7 +107,7 @@ priv fn js_compile_in(mut cx: Rt, mut s: Parser, eval_type: u32, m: u32, b: u32,
 }
 
 /// A free index in `cx.sources`.
-priv fn new_source(mut cx: Rt) -> u32 {
+fn new_source(mut cx: Rt) -> u32 {
     if cx.ext.module.sources_free.try_pop() is .Some(i) { return i }
     cx.sources.push([])
     (cx.sources.len() - 1).to_u32()

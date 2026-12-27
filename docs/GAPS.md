@@ -21,3 +21,4 @@
 - Text read by `std` and `os` that is not UTF-8 gets `U+FFFD` for the bad bytes.
 - Native modules (`.so`) cannot be imported.
 - `qjs`: `-T` is accepted without effect, and so are `-s` and `--strip-source`. New: `--time-limit`.
+- Serialization: a SharedArrayBuffer can only be read in the runtime that wrote it, while the original is alive. `JS_READ_OBJ_ROM_DATA` is not ported. Damaged input with an empty UTF-16 string or a BigInt with too many bytes is read into the normal form; C keeps the redundant one.

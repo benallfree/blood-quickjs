@@ -50,7 +50,7 @@ priv fn patch_last_opcode(mut s: Parser, fd: u64, op: u8) {
 }
 
 /// Freezes an array whose elements are frozen already.
-priv fn seal_template_obj(mut cx: Rt, o: u32) {
+fn seal_template_obj(mut cx: Rt, o: u32) {
     let i = find_own_property(cx, o, A_length)
     if i != NO_PROP {
         js_shape_prepare_update(mut cx, o)
