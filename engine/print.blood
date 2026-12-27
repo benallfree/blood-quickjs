@@ -17,7 +17,7 @@ const PRINT_MAX_DEPTH: u32 = 8
 
 /// Class of the objects a host makes for open files. `Obj.a` is free for the host.
 pub const CL_HOST_FILE: u16 = 67
-pub const CL_HOST_WORKER: u16 = 68
+pub const CL_HOST_WORKER: u16 = 69
 
 priv struct PrintState {
     out: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -257,7 +257,7 @@ priv fn print_regexp(cx: Rt, mut s: PrintState, o: u32) {
 }
 
 priv fn print_class_name(mut cx: Rt, mut s: PrintState, class: u16) {
-    if class >= CL_HOST_FILE {
+    if class == CL_HOST_FILE || class == CL_HOST_WORKER {
         s.out.push_str(if class == CL_HOST_FILE { "FILE" } else { "Worker" })
         return
     }
