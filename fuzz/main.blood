@@ -8,6 +8,8 @@ struct State {
     out: std.bytes.Bytes
     /// `Host.interrupted` says yes after this many questions; 0: never.
     polls: u64 = 0
+    /// `--stress`: without it, the global `stress` does nothing.
+    stress: bool = false
 }
 layer FuzzHost(st: view std.sync.Mutex<State>): js.Host needs { std.sys.Stdio } {
     fn write(s: [u8]) { st.with { mut a => a.out.push_bytes(s) } }
@@ -25,12 +27,13 @@ layer FuzzHost(st: view std.sync.Mutex<State>): js.Host needs { std.sys.Stdio } 
     fn call(mut cx: js.Rt, id: u32, _this: js.Val, args: js.Args) -> js.Val fails { js.Throw } {
         let a0 = cx.arg(args, 0)
         if id == F_STRESS {
-            cx.gc_stress = js.js_to_bool(cx, a0)
+            cx.gc_stress = st.with { mut a => a.stress } && js.js_to_bool(cx, a0)
             return js.UNDEFINED
         }
-        let s = provide { FuzzHost(st) } { js.js_to_text(mut cx, a0)? }
+        let v = provide { FuzzHost(st) } { js.js_to_string(mut cx, a0)? }
+        let s = js.js_source_text(mut cx, v)
         st.with { mut a =>
-            a.out.push_str(s)
+            a.out.push_bytes(s)
             a.out.push_byte('\n')
         }
         flush(st)
@@ -77,7 +80,7 @@ pub fn main() -> u8 {
                 return 2
             }
         }
-        let st = std.sync.Mutex.new(State { out: std.bytes.Bytes.new() })
+        let st = std.sync.Mutex.new(State { out: std.bytes.Bytes.new(), stress })
         let cx = js.js_new_engine(js.Limits {})
         let ok = provide { FuzzHost(st) } {
             let r = try run(mut cx, st, src, file, stress, limits, ext, repeat)
@@ -103,7 +106,7 @@ fn run(mut cx: js.Rt, st: std.sync.Mutex<State>, src: str, file: str, stress: bo
         intl.add_intrinsic(mut cx)?
     }
     define(mut cx, F_PRINT, "print")?
-    if stress { define(mut cx, F_STRESS, "stress")? }
+    define(mut cx, F_STRESS, "stress")?
     if limits { let _ = js.js_eval(mut cx, "var one;", "fuzz.js", js.EVAL_TYPE_GLOBAL)? }
     if repeat > 0 { return run_again(mut cx, st, src, repeat)? }
     let _ = js.js_eval(mut cx, src, file, js.EVAL_TYPE_GLOBAL)?

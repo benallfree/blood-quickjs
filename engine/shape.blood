@@ -122,6 +122,7 @@ pub fn js_free_shape(mut cx: Rt, s: u32) {
 /// Frees the shapes that have no references.
 fn gc_sweep_shapes(mut cx: Rt) {
     for i in 1..cx.shapes.len() {
+        cx.shapes[i].mark = false
         if cx.shapes[i].live && cx.shapes[i].refs == 0 { shape_release(mut cx, i.to_u32()) }
     }
 }

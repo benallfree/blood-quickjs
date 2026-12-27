@@ -72,14 +72,8 @@ fn text_copy(mut cx: Rt, to: u32, from: u32, at: u64, n: u64) {
         let x = cx.texts[from].b.byte(at)
         cx.texts[to].b.push_byte(x)
     } else if to == from {
-        // The buffer can move.
-        cx.texts[to].b.reserve(n)
-        let len = cx.texts[to].b.len()
-        for i in 0..n {
-            let x = cx.texts[to].b.byte(at + i)
-            cx.texts[to].b.push_byte(x)
-        }
-        assert cx.texts[to].b.len() == len + n
+        let back = cx.texts[to].b.len() - at
+        let _ = cx.texts[to].b.write_spare(n) { mut w => w.copy_within(back, n) }
     } else {
         let b = std.mem.replace(mut cx.texts[to].b, std.bytes.Bytes.new())
         b.push_bytes(cx.texts[from].b.view_range(at, at + n))
@@ -347,6 +341,20 @@ fn can_append(cx: Rt, a: Val, b: Val) -> bool {
     x.depth == 0 && y.depth == 0 && x.wide == y.wide && at == cx.texts[x.a].b.len()
         && (cx.texts[x.a].own || at + str_bytes(y) <= TEXT_BLOCK)
 }
+/// Writes the text of `a` in front of that of `b`, into the free room there.
+fn str_prepend(mut cx: Rt, x: Str, y: Str, n: u64) -> Val {
+    let to = y.a
+    let at = y.b.to_u64() - n
+    if x.a == to {
+        cx.texts[to].b.copy_within(at, x.b.to_u64(), n)
+    } else {
+        let b = std.mem.replace(mut cx.texts[to].b, std.bytes.Bytes.new())
+        b.copy_from_slice(at, cx.texts[x.a].b.view_of(), x.b.to_u64(), n)
+        cx.texts[to].b = move b
+    }
+    cx.pre_at = at.to_u32()
+    cx.new_str(Str { a: to, b: at.to_u32(), len: x.len + y.len, wide: x.wide })
+}
 /// `a + b`, neither of them empty or a rope.
 fn str_join(mut cx: Rt, a: Val, b: Val) -> Val {
     let x = cx.strs[a.payload()]
@@ -367,13 +375,31 @@ fn str_join(mut cx: Rt, a: Val, b: Val) -> Val {
         text_copy(mut cx, x.a, y.a, y.b.to_u64(), ny)
         return cx.new_str(Str { a: x.a, b: x.b, len, wide: x.wide })
     }
+    if y.a == cx.pre_text && y.b == cx.pre_at && nx <= (cx.pre_at - cx.pre_lo).to_u64() {
+        // `ny` is not new, but only as much as the room counted before.
+        cx.alloc -= ny
+        return str_prepend(mut cx, x, y, nx)
+    }
     cx.alloc += nx
     let c: u32 = 0
     if long {
         c = text_add(mut cx, Text { own: true })
         cx.texts[c].b.reserve((nx + ny) * 2)
     } else {
-        c = text_room(mut cx, nx + ny)
+        let front = ny > nx && ny >= 16
+        let room = if front && y.a == cx.pre_next && y.b == cx.pre_next_at { nx + ny } else { 0 }
+        c = text_room(mut cx, room + nx + ny)
+        if front {
+            cx.pre_next = c
+            cx.pre_next_at = (cx.texts[c].b.len() + room).to_u32()
+        }
+        if room != 0 {
+            cx.alloc += room
+            cx.pre_text = c
+            cx.pre_lo = cx.texts[c].b.len().to_u32()
+            cx.pre_at = cx.pre_next_at
+            let _ = cx.texts[c].b.write_spare(room) { mut w => w.fill(0, room) }
+        }
     }
     let at = cx.texts[c].b.len().to_u32()
     text_copy(mut cx, c, x.a, x.b.to_u64(), nx)

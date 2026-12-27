@@ -9,8 +9,11 @@ var P = {
     push: Function.prototype.call.bind(Array.prototype.push), join: Function.prototype.call.bind(Array.prototype.join),
     slice: Function.prototype.call.bind(String.prototype.slice), cca: Function.prototype.call.bind(String.prototype.charCodeAt),
     imul: Math.imul, floor: Math.floor, hex: Function.prototype.call.bind(Number.prototype.toString),
+    stress: (f => on => { if (f) f(on); })(G.stress),
     bigstr: Function.prototype.call.bind(BigInt.prototype.toString), iter: Array.prototype[Symbol.iterator],
 };
+// The programs can list the global object, so all engines have to show them the same one.
+["console", "performance", "scriptArgs", "__loadScript", "stress"].forEach(k => { delete G[k]; });
 var __s = 0, __fuel = 0, __lines = 0, __depth = 0;
 function srand(n) { __s = (P.imul(n, 0x9E3779B1) ^ 0x5bd1e995) >>> 0; for (var i = 0; i < 4; i++) rnd(1); }
 function rnd(n) {
@@ -95,13 +98,13 @@ async function main(kind, gen) {
         if (DUMP) P.print(typeof src === "string" ? src : "// no source");
         P.print("#" + i);
         __fuel = 0; __lines = 0; __depth = 0;
-        if (typeof stress === "function") stress(true);
+        P.stress(true);
         try {
             var r = typeof src === "string" ? geval(src) : src();
             T("result", r);
         } catch (e) { T("throws", E(e)); }
         for (var k = 0; k < 40; k++) await 0;
-        if (typeof stress === "function") stress(false);
+        P.stress(false);
         flush();
     }
 }

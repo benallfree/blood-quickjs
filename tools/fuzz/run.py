@@ -7,13 +7,14 @@ import argparse, collections, concurrent.futures, difflib, json, os, random, re,
 HERE = os.path.dirname(os.path.abspath(__file__)); TOP = os.path.dirname(os.path.dirname(HERE))
 a = argparse.ArgumentParser()
 a.add_argument("kind"); a.add_argument("--seeds", default="1:20"); a.add_argument("--count", type=int, default=50)
-a.add_argument("--jobs", type=int, default=3); a.add_argument("--timeout", type=float, default=8)
+a.add_argument("--jobs", type=int, default=3); a.add_argument("--timeout", type=float, help="seconds, default 8; with --stress 20")
 a.add_argument("--ours", default=f"{TOP}/out/qjs"); a.add_argument("--one"); a.add_argument("--max", type=int, default=15)
 a.add_argument("--show", type=int, default=6)
 a.add_argument("--dirs", default="test262/test/language,test262/test/built-ins,tests", help="for mutate: directories of ref/quickjs")
 a.add_argument("--experimental", action="store_true", help="with Temporal and Intl")
 a.add_argument("--stress", action="store_true", help="collect at every step: uses out/fuzz (blood build fuzz.main -o out/fuzz)")
 o = a.parse_args()
+if o.timeout is None: o.timeout = 20 if o.stress else 8
 if o.kind == "ext": o.experimental = True
 if o.stress: o.ours = f"{TOP}/out/fuzz --stress"; os.environ["TZ"] = "UTC"
 C = f"{TOP}/ref/quickjs/qjs"

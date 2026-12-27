@@ -75,3 +75,5 @@ A build with a profile (`blood build qjs.main --pgo generate=DIR`, a run, `xcrun
 | empty | 5 | 5 | 2 | 1.81 | 0.44 | 0.44 | 0.44 |
 
 `qjs` is 3.78 MB (before: 4.96 MB; C, stripped: 2.14 MB). `blood build --opt 2` makes it 0.2 MB smaller, with the same times in the six benchmarks that were compared. About 0.4 MB of it are strings, mostly the locale tables of Intl.
+
+`tools/bench/micro.sh -n 2` after this work, 2026-12-27: geometric mean of Blood/C 1.21, and 0.95 of the time of 0d191eb. The slowest test against 0d191eb is `sort_bench` at 1.07. `string_build3` is 1.33 times C, `string_build_large2` 1.17, `array_slice` 0.51.

@@ -21,8 +21,9 @@ pub struct Str {
 }
 
 /// A block of string text. Many short strings share one of `TEXT_BLOCK` bytes; a text longer than
-/// `TEXT_LONG` has its `own`. Text is only ever added at the end, so strings can overlap: `s + t`
-/// and `s` when `s` was the last one, or a string and a part of it.
+/// `TEXT_LONG` has its `own`. Text is added at the end or in the free room of `Rt.pre_lo`, and never
+/// changes, so strings can overlap: `s + t` and `s` when `s` was the last one, or a string and a
+/// part of it.
 pub struct Text {
     pub b: std.bytes.Bytes = std.bytes.Bytes.new()
     pub own: bool = false
@@ -74,6 +75,8 @@ pub struct Shape {
     pub deleted: u32 = 0
     pub hashed: bool = false
     pub live: bool = true
+    /// Its prototype and atoms are marked.
+    pub mark: bool = false
     /// `IC_*`: what inline caches rely on.
     pub ic: u8 = 0
     pub props: Vec<ShapeProp> = []
@@ -335,6 +338,15 @@ pub struct Rt {
     pub texts_spare: Vec<u32> = []
     /// The shared block that gets new text.
     pub text_cur: u32 = 0
+    /// The last string that `str_prepend` made: its block and offset, and where the free room in
+    /// front of it starts. Block 0: none.
+    pub pre_text: u32 = 0
+    pub pre_at: u32 = 0
+    pub pre_lo: u32 = 0
+    /// The last string made by copying a short text and a longer one: something in front of it
+    /// again makes room.
+    pub pre_next: u32 = 0
+    pub pre_next_at: u32 = 0
     pub slots: Vec<Val> = []
     /// Free property blocks by log2 size.
     pub slots_free: Vec<Vec<u32>> = []

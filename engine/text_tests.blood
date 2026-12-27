@@ -45,3 +45,8 @@ test "a map finds a key of 16-bit units that is equal to one of bytes" {
     assert text_run(src, false) == "40 40"
     assert text_run(src, true) == "40 40"
 }
+test "strings with text put in front of them stay apart" {
+    let src = "var r = '', all = [], bad = 0; for (var i = 0; i < 3000; i++) { var c = i % 7 == 0 ? 'ab' + i : 'x'; var other = i % 5 == 0 ? '<' + r : ''; r = c + r; if (i % 11 == 0) all.push(r, i); if (other && other.slice(1) !== r.slice(c.length)) bad++; if (i % 400 == 399) { r = r + '!' } } var t = '', k = 0; for (var i = 0; i < 3000; i++) { t = [i % 7 == 0 ? 'ab' + i : 'x', t].join(''); if (i % 11 == 0) { if (all[k] !== t || all[k + 1] !== i) bad++; k += 2 } if (i % 400 == 399) t = [t, '!'].join('') } var w = ''; for (var i = 0; i < 500; i++) w = '\\u0416' + w; for (var i = 0; i < 500; i++) w = 'y' + w; bad + ' ' + r.length + ' ' + (r === t) + ' ' + w.length + w[0] + w.charCodeAt(999)"
+    assert text_run(src, false) == "0 4992 true 1000y1046"
+    assert text_run(src, true) == "0 4992 true 1000y1046"
+}

@@ -56,6 +56,8 @@ pub fn gc_mark_atom(mut cx: Rt, a: u32) {
     cx.atoms[a].mark = true
 }
 fn gc_mark_shape(mut cx: Rt, s: u32) {
+    if cx.shapes[s].mark { return }
+    cx.shapes[s].mark = true
     let p = cx.shapes[s].proto
     if p != 0 { gc_mark(mut cx, mk_obj(p)) }
     for i in 0..cx.shapes[s].props.len() { gc_mark_atom(mut cx, cx.shapes[s].props[i].atom) }
@@ -178,6 +180,7 @@ pub fn js_run_gc(mut cx: Rt) {
     gc_clear_weak(mut cx)
     gc_sweep(mut cx)
     cx.alloc = 0
+    // `cx.alloc`, the bytes since this collection, is compared with this.
     // A small heap may grow faster: collecting it again and again costs more than it holds. Most of
     // all when nearly everything is still alive, as while a program builds its data.
     let more = std.num.min(cx.live_bytes / 2, 8388608)
@@ -319,6 +322,8 @@ fn gc_sweep_strs(mut cx: Rt) -> u64 {
 /// Frees blocks without live strings, cuts dead text off long ones, and moves the strings out of
 /// shared blocks that are mostly dead when that gives back enough.
 fn gc_sweep_texts(mut cx: Rt) -> u64 {
+    cx.pre_text = 0
+    cx.pre_next = 0
     let used: u64 = 0
     let dead: u64 = 0
     let shared: u64 = 0
