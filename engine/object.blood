@@ -598,9 +598,12 @@ pub fn js_value_to_atom(mut cx: Rt, v: Val) -> u32 needs { Host } fails { Throw 
 pub fn js_get_property_value(mut cx: Rt, obj: Val, prop: Val) -> Val needs { Host } fails { Throw } {
     if obj.is_obj() && prop.is_int() && prop.as_int() >= 0 {
         let o = obj.payload()
-        if (cx.objs[o].flags & OF_FAST_ARRAY) != 0 {
-            let i = prop.as_int().to_u32()
-            if i < fast_count(cx, o) { return cx.keep(fast_get(mut cx, o, i)) }
+        let i = prop.as_int().to_u32()
+        if cx.objs[o].class == CL_ARRAY {
+            // Not a fast array: `vals` is empty.
+            if i.to_u64() < cx.objs[o].vals.len() { return cx.keep(cx.objs[o].vals[i]) }
+        } else if (cx.objs[o].flags & OF_FAST_ARRAY) != 0 && i < fast_count(cx, o) {
+            return cx.keep(fast_get(mut cx, o, i))
         }
     }
     if obj.is_nullish() && !prop.is_number() && !prop.is_str() {
