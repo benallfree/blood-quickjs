@@ -62,8 +62,7 @@ fn append_fast(mut cx: Rt, o: u32, k: u32, v: Val) -> bool {
     if (cx.objs[o].flags & OF_FAST_ARRAY) == 0 || k == INT32_MAX || !can_extend_fast_array(cx, o)
         || (k + 1 > array_length(cx, o) && (prop_flags(cx, o, 0) & PF_WRITABLE) == 0) { return false }
     if k + 1 > array_length(cx, o) { set_prop_value(mut cx, o, 0, mk_int((k + 1).to_i32())) }
-    cx.objs[o].vals.push(v)
-    cx.alloc += 8
+    cx.push_val(o, v)
     true
 }
 /// An element of a fast array, or UNINIT.

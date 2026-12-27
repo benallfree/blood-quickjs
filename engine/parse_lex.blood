@@ -861,6 +861,29 @@ priv fn number_token(mut cx: Rt, mut s: Parser, p: u32) needs { Host } fails { T
 // JSON tokens.
 
 priv fn json_parse_string(mut cx: Rt, mut s: Parser, p: u32, sep: u32) -> u32 needs { Host } fails { Throw } {
+    let q = p
+    while q < s.end {
+        let c = b_at(s.src, q)
+        if c == sep || c < 0x20 || c >= 0x80 || c == '\\' { break }
+        q += 1
+    }
+    if q < s.end && b_at(s.src, q) == sep {
+        // Plain text. A key that is already an atom needs no new string.
+        let text = s.src[p..q]
+        s.token.val = TOK_STRING
+        s.token.sep = sep
+        s.token.v = if q == p {
+            cx.empty()
+        } else if q - p == 1 {
+            cx.str_char(b_at(s.src, p))
+        } else if b_at(s.src, q + 1) == ':' && !is_digit(b_at(s.src, p)) {
+            let atom = ascii_atom(mut cx, text)
+            cx.keep(mk_str(cx.atoms[atom].str))
+        } else {
+            cx.str_of(text, false)
+        }
+        return q + 1
+    }
     let b = StrBuf {}
     let at = p
     while true {

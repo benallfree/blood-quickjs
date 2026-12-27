@@ -406,7 +406,7 @@ pub struct Rt {
     /// how many did after the last one.
     pub oom_skip: u32 = 0
     pub oom_wait: u32 = 0
-    pub gc_threshold: u64 = 8388608
+    pub gc_threshold: u64 = GC_FIRST
     /// 0: no limit.
     pub mem_limit: u64 = 0
     /// Collect at every safepoint, to find missing roots.
@@ -463,7 +463,16 @@ pub fn Rt.new_obj(mut cx: Rt, shape: u32, class: u16) -> u32 {
     }
     cx.tmp.push(mk_obj(h))
     let n = cx.shapes[shape].props.len()
-    if n > 0 { cx.grow_slots(h, n) }
+    if n == 1 {
+        // An array: `length` is its only property.
+        let at = cx.take_slots(1)
+        cx.slots[at] = UNDEFINED
+        cx.objs[h].slots = at
+        cx.objs[h].cap = 1
+        cx.alloc += 8
+    } else if n > 0 {
+        cx.grow_slots(h, n)
+    }
     h
 }
 
@@ -477,6 +486,18 @@ fn Rt.split_slots(mut cx: Rt, cap: u8) -> Option<u32> {
     }
     .None
 }
+/// A block for `1 << (cap - 1)` property values. What a used one holds stays in it.
+@inline(always)
+fn Rt.take_slots(mut cx: Rt, cap: u8) -> u32 {
+    while cx.slots_free.len() <= cap.to_u64() { cx.slots_free.push([]) }
+    if cx.slots_free[cap].try_pop() is .Some(i) { return i }
+    if cx.split_slots(cap) is .Some(i) { return i }
+    let at = cx.slots.len().to_u32()
+    let size = 1u64 << (cap - 1).to_u64()
+    if cx.slots.len() + size > cx.slots.cap() { pool_grow(mut cx.slots) }
+    for _ in 0..size { cx.slots.push(UNDEFINED) }
+    at
+}
 /// Makes room for `n` property values.
 pub fn Rt.grow_slots(mut cx: Rt, h: u32, n: u64) {
     let old_cap = cx.objs[h].cap
@@ -484,17 +505,7 @@ pub fn Rt.grow_slots(mut cx: Rt, h: u32, n: u64) {
     while (1u64 << (cap - 1).to_u64()) < n { cap += 1 }
     if cap == old_cap { return }
     let size = 1u64 << (cap - 1).to_u64()
-    while cx.slots_free.len() <= cap.to_u64() { cx.slots_free.push([]) }
-    let at: u32 = 0
-    if cx.slots_free[cap].try_pop() is .Some(i) {
-        at = i
-    } else if cx.split_slots(cap) is .Some(i) {
-        at = i
-    } else {
-        at = cx.slots.len().to_u32()
-        if cx.slots.len() + size > cx.slots.cap() { pool_grow(mut cx.slots) }
-        for _ in 0..size { cx.slots.push(UNDEFINED) }
-    }
+    let at = cx.take_slots(cap)
     if old_cap != 0 {
         let from = cx.objs[h].slots
         let k = 1u64 << (old_cap - 1).to_u64()
@@ -565,6 +576,13 @@ fn pool_grow<T: ?Discard>(mut v: Vec<T>) {
     if n >= 16384 { v.reserve(if n < 8388608 { n * 7 } else { n }) }
 }
 
+/// Appends an element to an array.
+@inline(always)
+pub fn Rt.push_val(mut cx: Rt, o: u32, v: Val) {
+    if cx.objs[o].vals.len() == cx.objs[o].vals.cap() { pool_grow(mut cx.objs[o].vals) }
+    cx.objs[o].vals.push(v)
+    cx.alloc += 8
+}
 /// Appends `xs` to `v`.
 pub fn push_slice(mut v: Vec<u8>, xs: [u8]) {
     let at = v.len()

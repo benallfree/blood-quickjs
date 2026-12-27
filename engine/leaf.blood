@@ -29,8 +29,7 @@ fn native_leaf(mut cx: Rt, h: u32, this: Val, a: Val, b: Val, n: u64) -> Val {
             let v = prop_value(cx, p, 0)
             if !can_extend_fast_array(cx, p) || !v.is_int() || v.as_int().to_i64() != count.to_i64() || (prop_flags(cx, p, 0) & PF_WRITABLE) == 0
                 || count >= INT32_MAX.to_u64() { return UNINIT }
-            cx.objs[p].vals.push(a)
-            cx.alloc += 8
+            cx.push_val(p, a)
             let r = mk_int(count.to_i32() + 1)
             set_prop_value(mut cx, p, 0, r)
             r

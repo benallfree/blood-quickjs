@@ -761,8 +761,7 @@ pub fn add_fast_array_element(mut cx: Rt, o: u32, v: Val, flags: u32) -> bool fa
         if (prop_flags(cx, o, 0) & PF_WRITABLE) == 0 { return js_throw_read_only(mut cx, flags, A_length)? }
         set_prop_value(mut cx, o, 0, mk_u32(n))
     }
-    cx.objs[o].vals.push(v)
-    cx.alloc += 8
+    cx.push_val(o, v)
     true
 }
 

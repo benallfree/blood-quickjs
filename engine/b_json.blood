@@ -39,6 +39,8 @@ struct JSONRecords {
     list: Vec<JSONParseRecord> = []
     /// The last record for each key.
     maps: Vec<Map<u32, u32>> = []
+    /// Elements of the arrays that are not complete.
+    els: Vec<Val> = []
 }
 /// A new entry of record `pr`; 0 when that is 0.
 fn json_parse_record_add(mut rs: JSONRecords, pr: u32, key: u32) -> u32 {
@@ -124,11 +126,12 @@ fn json_parse_value(mut cx: Rt, mut s: Parser, mut rs: JSONRecords, pr: u32, lev
             let val = js_new_array(mut cx)
             if pr != 0 { rs.list[pr].value = val }
             let m = cx.mark()
-            let els: Vec<Val> = []
+            let from = rs.els.len()
             if s.token.val != ']' {
                 while true {
                     let pr1 = json_parse_record_add(mut rs, pr, 0)
-                    els.push(json_parse_value(mut cx, mut s, mut rs, pr1, level + 1)?)
+                    let el = json_parse_value(mut cx, mut s, mut rs, pr1, level + 1)?
+                    rs.els.push(el)
                     if s.token.val != ',' { break }
                     json_next_token(mut cx, mut s)?
                     cx.release(m)
@@ -138,7 +141,11 @@ fn json_parse_value(mut cx: Rt, mut s: Parser, mut rs: JSONRecords, pr: u32, lev
                 }
             }
             let h = val.payload()
-            set_prop_value(mut cx, h, 0, mk_i64(els.len().to_i64()))
+            let n = rs.els.len() - from
+            set_prop_value(mut cx, h, 0, mk_i64(n.to_i64()))
+            let els = Vec.with_capacity<Val>(n)
+            for i in from..from + n { els.push(rs.els[i]) }
+            rs.els.truncate(from)
             cx.objs[h].vals = move els
             json_parse_expect(mut cx, mut s, ']', "expecting ']'")?
             json_leave(mut cx, level)
@@ -178,8 +185,10 @@ fn json_parse_value(mut cx: Rt, mut s: Parser, mut rs: JSONRecords, pr: u32, lev
 
 /// Parses JSON text; `ext`: JSON5. Record 1 of `rs`, if there is one, describes the result.
 fn js_parse_json3(mut cx: Rt, src: [u8], filename: str, ext: bool, mut rs: JSONRecords) -> Val needs { Host } fails { Throw } {
+    js_parse_json5(mut cx, js_parse_init(mut cx, src, filename), ext, mut rs)?
+}
+fn js_parse_json5(mut cx: Rt, move s: Parser, ext: bool, mut rs: JSONRecords) -> Val needs { Host } fails { Throw } {
     let depth = cx.depth
-    let s = js_parse_init(mut cx, src, filename)
     s.ext_json = ext
     let r = try js_parse_json4(mut cx, mut s, mut rs)
     cx.depth = depth
@@ -267,7 +276,10 @@ fn js_json_parse(mut cx: Rt, text1: Val, reviver: Val) -> Val needs { Host } fai
     // Make room while collecting is still possible.
     if cx.mem_limit != 0 && cx.alloc > 0 && js_mem_left(cx) / 32 < src.len() { js_run_gc(mut cx) }
     let rs = JSONRecords {}
-    if !js_is_function(cx, reviver) { return js_parse_json3(mut cx, src, "<input>", false, mut rs)? }
+    if !js_is_function(cx, reviver) {
+        let s = js_parse_init_owned(mut cx, std.bytes.Bytes.into_vec(move src), "<input>")
+        return js_parse_json5(mut cx, move s, false, mut rs)?
+    }
     let root = js_new_object(mut cx)
     rs.list.push(JSONParseRecord {})
     rs.list.push(JSONParseRecord { atom: A_empty_string })

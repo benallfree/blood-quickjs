@@ -26,8 +26,13 @@ pub fn js_eval_function(mut cx: Rt, fun_obj: Val) -> Val needs { Host } fails { 
 pub fn js_parse_init(mut cx: Rt, src: [u8], filename: str) -> Parser {
     let text = Vec.with_capacity<u8>(src.len() + 1)
     push_slice(mut text, src)
+    js_parse_init_owned(mut cx, move text, filename)
+}
+/// The same without a copy of the source.
+fn js_parse_init_owned(mut cx: Rt, move text: Vec<u8>, filename: str) -> Parser {
+    let end = text.len().to_u32()
     text.push(0)
-    let s = Parser { src: move text, end: src.len().to_u32(), filename: cx.atom(filename) }
+    let s = Parser { src: move text, end, filename: cx.atom(filename) }
     s.token.val = ' '
     s
 }

@@ -16,7 +16,7 @@ pub fn js_mem_left(cx: Rt) -> u64 {
 
 /// The text of a string as UTF-8. With `cesu8`, surrogate pairs stay two characters.
 fn sv_to_utf8(s: SV, cesu8: bool) -> std.bytes.Bytes {
-    let b = std.bytes.Bytes.with_capacity(s.len())
+    let b = std.bytes.Bytes.with_capacity(s.len() + 1)
     let i: u64 = 0
     if !s.wide {
         // The part that is the same in both.
