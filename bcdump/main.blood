@@ -10,7 +10,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed } {
             std.sys.Stdio.write_out("#### $name\n")?
             let src = std.text.from_utf8_lossy(std.sys.Fs.read(name)?)
             let out = std.bytes.Bytes.new()
-            provide { js.Host.Null } { dump(mut out, src, name, if l.starts_with("m") { js.EVAL_TYPE_MODULE } else { js.EVAL_TYPE_GLOBAL }) }
+            provide { NoModules } { dump(mut out, src, name, if l.starts_with("m") { js.EVAL_TYPE_MODULE } else { js.EVAL_TYPE_GLOBAL }) }
             std.sys.Stdio.write_out(out.view_of())?
         }
     }
@@ -25,10 +25,26 @@ fn dump(mut out: std.bytes.Bytes, src: str, name: str, flags: u32) needs { js.Ho
     let e = if failed { cx.take_exc() } else { js.UNDEFINED }
     for b in first..cx.funcs.len() { js.js_dump_function_bytecode(mut cx, b.to_u32(), mut out) }
     if failed {
-        let m = js.js_to_string(mut cx, e) catch { js.Throw {} => js.UNDEFINED }
-        out.push_str("!!!! ${if m.is_str() { cx.text(m) } else { "?" }}\n")
+        let m = if e.is_obj() { js.get_prop_string(mut cx, e.payload(), js.A_message) } else { Option.None<str> }
+        out.push_str("!!!! ${m ?? "?"}\n")
         let k = cx.atom("stack")
         let st = js.js_get_property(mut cx, e, k) catch { js.Throw {} => js.UNDEFINED }
-        if st.is_str() { out.push_str("!!!! ${cx.text(st)}") }
+        if st.is_str() { out.push_str("!!!! ${cx.text(st)}\n") }
     }
+}
+
+/// Finds no module, under the name that the C loader looks for.
+layer NoModules: js.Host {
+    fn write(_s: [u8]) {}
+    fn now_ms() -> f64 { 0.0 }
+    fn now_ns() -> u64 { 0 }
+    fn tz_offset(_ms: f64) -> i32 { 0 }
+    fn random_seed() -> u64 { 1 }
+    fn call(mut cx: js.Rt, _id: u32, _this: js.Val, _args: js.Args) -> js.Val fails { js.Throw } { fail cx.type_error("no such host function") }
+    fn module_name(base: str, name: str) -> str fails { js.NoModule } {
+        if !name.starts_with(".") { return name.clone() }
+        std.path.normalize("${base[0..base.rfind("/") catch { NotFound => 0 }]}/$name")
+    }
+    fn module_source(_name: str) -> str fails { js.NoModule } { fail js.NoModule {} }
+    fn sleep_ns(_ns: u64) {}
 }

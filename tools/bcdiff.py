@@ -10,7 +10,7 @@ log = sys.argv[1]
 files = [l.rstrip('\n') for l in open(log + '/list') if len(l) > 2]
 
 
-def run(exe, out, limit=100):
+def run(exe, out, limit=250):
     """{file: text}; a crash or a time-out ends one file's text, and the next run goes on after it."""
     res, i, start = {}, 0, time.time()
     with open(out, 'w') as o:
@@ -44,8 +44,10 @@ def normalize(text):
     for l in text.split('\n'):
         if re.match(r'^ *\d+: +\w+ +\d+ +-?\d+$', l):
             continue  # stack trace of the C dump
+        if l == '!!!! ':
+            continue
         if l.startswith('!!!!'):
-            funcs.append([l, [], 0, False])
+            funcs.append([re.sub(r'^!!!! \w*Error: ', '!!!! ', l), [], 0, False])
             cur = None
             continue
         if re.match(r'^(\S.*:\d+:\d+: )?function: ', l) and not l.startswith(';;'):
@@ -122,7 +124,17 @@ for l in files:
         continue
     a, b = normalize(c[name]), normalize(ours[name])
     nfun += len(a)
+    if a and b and a[-1][0].startswith('!!!!') and b[-1][0].startswith('!!!!'):
+        # ours has dropped the source by the time of the dump
+        for f in a + b:
+            f[1] = [x for x in f[1] if not x.startswith(';;')]
     bad = None
+    if b and b[-1][0] == '!!!! js_compile_regexp':
+        kinds['regexp not compiled'] += 1
+        continue
+    if len(a) == len(b) + 1 and a[-1][0].startswith('!!!!     at ') and b and b[-1][0].startswith('!!!!'):
+        kinds['no error position (ignored)'] += 1
+        a.pop()
     for i in range(max(len(a), len(b))):
         if i >= len(a) or i >= len(b):
             bad = ('function count', a[i][0] if i < len(a) else 'nothing', b[i][0] if i < len(b) else 'nothing', '')

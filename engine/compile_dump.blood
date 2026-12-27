@@ -65,9 +65,13 @@ fn put_atom_text(mut cx: Rt, mut out: std.bytes.Bytes, a: u32) {
     let v = cx.atom_str(a)
     let _ = cx.flat(v)
     let s = cx.sv(v)
+    let start = out.len()
+    let ascii = true
+    for i in 0..s.len() { if s.at(i) >= 128 { ascii = false } }
     for i in 0..s.len() {
         let c = s.at(i)
-        if c == 0 { break }
+        // C's buffer for text that is not ASCII has 64 bytes
+        if c == 0 || !ascii && out.len() - start >= 58 { break }
         put_utf8(mut out, c)
     }
 }
@@ -129,7 +133,8 @@ fn dump_byte_code(mut cx: Rt, mut out: std.bytes.Bytes, b: u32) {
     push_slice(mut tab, cx.code.view_range(start, start + len))
     let argc = cx.funcs[b].arg_count
     let varc = cx.funcs[b].var_count
-    let has_source = cx.funcs[b].source != 0
+    // the source of a script that failed to compile is gone
+    let has_source = cx.funcs[b].source_end > cx.funcs[b].source_start && cx.sources[cx.funcs[b].source].len() >= cx.funcs[b].source_end.to_u64()
     let line_num = find_line_num(cx, b, -1).0
 
     // scan for jump targets

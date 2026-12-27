@@ -37,7 +37,7 @@ int main(int argc, char **argv)
             JSValue st = JS_GetPropertyStr(ctx, e, "stack");
             if (JS_IsString(st)) {
                 s = JS_ToCString(ctx, st);
-                printf("!!!! %s", s);
+                printf("!!!! %s\n", s);
                 JS_FreeCString(ctx, s);
             }
         }
