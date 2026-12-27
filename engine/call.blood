@@ -102,6 +102,8 @@ fn js_push_bound_args(mut cx: Rt, f: Val, n: u32) -> u32 fails { Throw } {
 /// result: a value other than UNINIT is then what the loop returns to native code.
 @inline(never)
 fn js_begin_call(mut cx: Rt, f1: Val, this1: Val, n1: u32, base: u32, flags: u16) -> Val needs { Host } fails { Throw } {
+    // All that the caller still needs is on its stack.
+    cx.tmp.truncate(cx.frames[cx.frames.len() - 1].tmp.to_u64())
     let f = f1
     let this = this1
     let n = n1
@@ -131,6 +133,9 @@ fn js_begin_bytecode(mut cx: Rt, f: Val, this: Val, nt: Val, n: u32, base: u32, 
 /// The same for `new f(...)` with new.target `nt`.
 @inline(never)
 fn js_begin_construct(mut cx: Rt, f1: Val, nt1: Val, n1: u32, base: u32) needs { Host } fails { Throw } {
+    // All that the caller still needs is on its stack.
+    cx.tmp.truncate(cx.frames[cx.frames.len() - 1].tmp.to_u64())
+    let _ = cx.keep(f1)
     let f = f1
     let nt = nt1
     let n = n1

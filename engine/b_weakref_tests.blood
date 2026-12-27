@@ -30,3 +30,9 @@ test "finalization registry: held values stay alive, tokens do not" {
         "log(w.deref()); a = null; 0", "0"])
     assert r == "undefined; 7 undefined"
 }
+
+test "weakref: a caller does not hold what it has dropped" {
+    // The call collects.
+    let r = run_collections_program("var o = { a: [] }; var w = new WeakRef(o), v = new WeakRef(o.a); w.deref().a; o = null; (function() { })(); log(w.deref(), v.deref());", true)
+    assert r == "undefined undefined"
+}
