@@ -230,7 +230,6 @@ const NI: u32 = MOD_INTERP << 16
 pub const NI_GENERATOR_NEXT: u32 = NI
 pub const NI_ASYNC_GENERATOR_NEXT: u32 = NI + 1
 pub const NI_ASYNC_GENERATOR_RESOLVE: u32 = NI + 2
-pub const NI_SYNC_DISPOSE_WRAPPER: u32 = NI + 3
 
 pub const JS_GENERATOR_FUNCTION_PROTO_FUNCS: [Def; 1] = [
     Def { name: "[Symbol.toStringTag]", kind: DEF_STR, s: "GeneratorFunction", flags: PF_CONFIGURABLE },
@@ -269,10 +268,6 @@ pub fn interp_native(mut cx: Rt, i: u32, this: Val, args: Args) -> Val needs { H
         0 => js_generator_next(mut cx, this, cx.arg(args, 0), args.magic)?,
         1 => js_async_generator_next(mut cx, this, cx.arg(args, 0), args.magic)?,
         2 => js_async_generator_resolve_function(mut cx, cx.func_data(args, 0), cx.arg(args, 0), args.magic)?,
-        3 => {
-            let _ = js_call(mut cx, cx.func_data(args, 0), this, [])?
-            UNDEFINED
-        },
         _ => { fail cx.internal_error("unknown native function $i") },
     }
 }

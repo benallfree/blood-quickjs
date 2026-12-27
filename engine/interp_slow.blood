@@ -489,7 +489,7 @@ fn js_throw_error_op(mut cx: Rt, atom: u32, type: u8) fails { Throw } {
     }
 }
 
-fn js_special_object(mut cx: Rt, fr: Frame, arg: u8) -> Val needs { Host } fails { Throw } {
+fn js_special_object(mut cx: Rt, fr: Frame, arg: u8) -> Val fails { Throw } {
     match arg {
         OP_SPECIAL_OBJECT_ARGUMENTS => js_build_arguments(mut cx, fr),
         OP_SPECIAL_OBJECT_MAPPED_ARGUMENTS => js_build_mapped_arguments(mut cx, fr),
@@ -666,6 +666,6 @@ fn js_op_using_check(mut cx: Rt, val: Val, hint: u32) -> Val needs { Host } fail
     }
     if method.is_nullish() { fail cx.type_error("value is not disposable") }
     if !js_is_function(cx, method) { fail cx.type_error("dispose method is not a function") }
-    if is_sync_fallback { return js_new_cfunction_data(mut cx, NI_SYNC_DISPOSE_WRAPPER, 0, 0, [method]) }
+    if is_sync_fallback { return js_new_cfunction_data(mut cx, ID_SYNC_DISPOSE_WRAPPER, 0, 0, [method]) }
     method
 }

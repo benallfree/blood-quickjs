@@ -40,7 +40,7 @@ pub fn js_method_set_properties(mut cx: Rt, func_obj: Val, name: u32, flags: u32
 
 /// Gives function object `func_obj` the code `fb` and its variable references, from the running
 /// frame where the code asks for that. Imported variables are left UNINIT for the linker.
-pub fn js_closure2(mut cx: Rt, func_obj: Val, fb: u32, is_eval: bool) needs { Host } fails { Throw } {
+pub fn js_closure2(mut cx: Rt, func_obj: Val, fb: u32, is_eval: bool) fails { Throw } {
     let h = func_obj.payload()
     cx.objs[h].a = fb
     cx.objs[h].b = 0

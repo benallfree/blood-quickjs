@@ -123,7 +123,7 @@ fn js_begin_call(mut cx: Rt, f1: Val, this1: Val, n1: u32, base: u32, flags: u16
     UNINIT
 }
 @inline(always)
-fn js_begin_bytecode(mut cx: Rt, f: Val, this: Val, nt: Val, n: u32, base: u32, flags: u16) needs { Host } fails { Throw } {
+fn js_begin_bytecode(mut cx: Rt, f: Val, this: Val, nt: Val, n: u32, base: u32, flags: u16) fails { Throw } {
     let top = cx.frames.len() - 1
     js_enter(mut cx, f, this, nt, n, flags)?
     cx.frames[top].sp = base
