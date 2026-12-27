@@ -55,7 +55,7 @@ var fr=Object.freeze([1,2]), se=Object.seal([1,2]), pe=Object.preventExtensions(
 for(var x of [fr,se,pe,ho,ro,sub,al,[]]) print(show(()=>x.push(9)),show(()=>x.pop()),show(()=>x.pop()),x.length,JSON.stringify(x));
 var ap=[1,2]; Object.defineProperty(Array.prototype,'5',{set(v){ print('setter',v) },configurable:true}); for(var i=0;i<6;i++) print(ap.push(i)); delete Array.prototype[5]; print(ap.length,5 in ap);
 var a=[]; print(a.push(),a.push(1,2),a.push(3),a.pop(),a.push.call(a,4),a.push.apply(a,[5,6]),show(()=>[].push.call(null,1)),show(()=>[].pop.call(undefined)));
-var m=new Map, s=new Set; print(m.set(NaN,1)===m,m.get(NaN),m.get(),m.set()===m,m.has(undefined),m.has(),m.get(-0),m.set(-0,'z').get(0),[...m.keys()].map(x=>Object.is(x,-0)),m.set(1,'i').get(1.0),m.set('1','s').get(1),m.get(1n),m.set(1n,'b').get(1n),m.size);
+var m=new Map, s=new Set; print(m.set(NaN,1)===m,m.get(NaN),m.get(),m.set()===m,m.has(undefined),m.has(),m.get(-0),m.set(-0,'z').get(0),[...m.keys()].map(x=>Object.is(x,-0)).join(),m.set(1,'i').get(1.0),m.set('1','s').get(1),m.get(1n),m.set(1n,'b').get(1n),m.size);
 print(show(()=>m.get.call(s,1)),show(()=>m.set.call({},1)),show(()=>s.has.call(m,1)),s.add.call(s,5)===s,show(()=>s.add.call(m,1)),show(()=>new WeakMap().set(1,2)),show(()=>new WeakSet().add('a')),new WeakMap().get(1),new WeakSet().has(1));
 var k={}; var wm=new WeakMap([[k,1]]); print(wm.get(k),wm.has(k),wm.set(k,2)===wm,wm.get(k)); for(var i=0;i<50;i++){ m.set('k'+i,i); s.add(i%7) } print(m.size,s.size,m.get('k'+49),m.delete('k3'),m.has('k3'));
 var st='aé\\u1234'; print(st.charCodeAt(0),st.charCodeAt(2),st.charCodeAt(3),st.charCodeAt(-1),st.charCodeAt(),st.charCodeAt('1'),st.charCodeAt(1.7),(5).toString().charCodeAt(0),st.charCodeAt.call(77,1),show(()=>st.charCodeAt.call(null,1)),show(()=>st.charCodeAt(1n)),show(()=>st.charCodeAt(Symbol())));
@@ -85,7 +85,7 @@ const LEAVES_WANT: [str; 30] = [
     "8",
     "8 false",
     "0 2 3 3 3 5 TypeError:cannot convert to object TypeError:cannot convert to object",
-    "true 1 undefined true true true undefined z [ false, false, false ] i i undefined b 6",
+    "true 1 undefined true true true undefined z false,false,false i i undefined b 6",
     "TypeError:Map object expected TypeError:Map object expected TypeError:Set object expected true TypeError:Set object expected TypeError:invalid value used as WeakMap key TypeError:invalid value used as WeakSet key undefined false",
     "1 true true 2",
     "56 7 49 true false",
@@ -100,6 +100,37 @@ const LEAVES_WANT: [str; 30] = [
     "2 3 3",
 ]
 
+/// The default sort against one with a comparison function that does the same.
+const SORTS_SRC: str = """
+(function(){
+var x=7; function rnd(n){ x=(x*1103515245+12345)&0x7fffffff; return x%n }
+function check(a){ var b=a.slice().sort((p,q)=>{ p=String(p); q=String(q); return p<q?-1:p>q?1:0 }); var c=a.slice().sort(); return c.length===a.length&&c.every((v,i)=>Object.is(v,b[i])) }
+var bad=0; for(var n of [0,1,2,3,7,8,9,15,16,17,33,100,1000]) for(var k=0;k<4;k++) {
+ var ints=[],small=[],strs=[],wide=[],mixed=[],long=[]; for(var i=0;i<n;i++){ ints.push(rnd(2)?rnd(0x7fffffff):-rnd(100000)); small.push(rnd(30)-15); strs.push('ab\\0c'.slice(0,rnd(5))+rnd(20)); wide.push(['a','é','\\u1234','\\ud800\\udc00','','ab\\u0100'][rnd(6)]+rnd(5)); mixed.push([rnd(50),'x'+rnd(9),rnd(9)/4,null,true][rnd(5)]); long.push('a long common start '+'z'.repeat(rnd(4))+rnd(40)) }
+ for(var a of [ints,small,strs,wide,mixed,long]) if(!check(a)) bad++;
+}
+print('wrong',bad);
+print([10,9,1,2147483647,-2147483648,-1,-10,0,100,20].sort().join(), ['b',undefined,'a',,'\\0','','a\\0'].sort().map(v=>JSON.stringify(v)).join(), [,3,,1].sort().length, [3,undefined,1].toSorted().join());
+var log=[]; var o=(v)=>({toString(){ log.push(v); return v }}); [o('b'),o('a'),o('c'),'aa'].sort(); print(log.join());
+var s=[]; for(var i=0;i<20;i++) s.push({toString(){return 'k'},i}); print(s.sort().map(v=>v.i).join()); print(Object.freeze([1]).toSorted()+'', (()=>{ try { Object.freeze([2,1]).sort() } catch(e) { return e.name+e.message } })());
+var g='q'; g+='w'; var h=g; g+='e'; print([g,h,'qa'].sort().join()); 
+})()
+"""
+const SORTS_WANT: [str; 6] = [
+    "wrong 0",
+    "-1,-10,-2147483648,0,1,10,100,20,2147483647,9 \"\",\"\\u0000\",\"a\",\"a\\u0000\",\"b\",, 4 1,3,",
+    "b,a,c",
+    "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19",
+    "1 TypeError'0' is read-only",
+    "qa,qw,qwe",
+]
+
 test "strings that share a buffer" { check_script([STRINGS_SRC], STRINGS_WANT) }
 
 test "native functions called without a frame" { check_script([LEAVES_SRC], LEAVES_WANT) }
+
+test "default sort" {
+    let got = run_script([SORTS_SRC], false)
+    let lines = got.lines()
+    for i in 0..SORTS_WANT.len() { assert (if i < lines.len() { lines[i] } else { got }) == SORTS_WANT[i] }
+}

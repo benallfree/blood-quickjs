@@ -15,7 +15,8 @@ test "jobs without end stay under the memory limit" {
             most = std.num.max(most, js.js_memory_usage(cx).bytes)
         }
         assert most < 12 << 20
-        assert js.js_memory_usage(cx).jobs < 30000
+        // A job holds itself, a promise and its functions: at least 256 bytes.
+        assert js.js_memory_usage(cx).jobs * 256 < 8 << 20
     }
 }
 

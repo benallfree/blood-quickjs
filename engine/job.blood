@@ -73,5 +73,5 @@ fn gc_mark_jobs(mut cx: Rt) {
 }
 /// Bytes held by the pending jobs. A job that has run keeps its place until its batch is done.
 fn gc_job_bytes(cx: Rt) -> u64 {
-    (cx.ext.job.run.len() + cx.ext.job.queue.len()) * JOB_BYTES
+    (cx.ext.job.run.cap() + cx.ext.job.queue.cap()) * JOB_BYTES
 }
