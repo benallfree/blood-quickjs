@@ -1,0 +1,14 @@
+namespace js
+
+/// Adds a closure variable to function `fd` and returns its index.
+pub fn add_closure_var(mut cx: Rt, mut s: Parser, fd: u64, closure_type: u8, var_idx: i32, var_name: u32, is_const: bool, is_lexical: bool, var_kind: u8) -> i32 fails { Throw } {
+    fail cx.internal_error("add_closure_var")
+}
+/// The index of the closure variable `var_name` of function `fd`, or -1.
+pub fn find_closure_var(s: Parser, fd: u64, var_name: u32) -> i32 { -1 }
+
+/// For direct eval: makes the variables of the calling function `b` (index in `Rt.funcs`) that are
+/// visible at `scope_idx` closure variables of `fd`.
+pub fn add_closure_variables(mut cx: Rt, mut s: Parser, fd: u64, b: u32, scope_idx: i32) fails { Throw } {
+    fail cx.internal_error("add_closure_variables")
+}

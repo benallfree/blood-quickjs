@@ -1,0 +1,9 @@
+namespace js
+
+/// The source line and column (1-based) of a bytecode offset relative to the function's start;
+/// `pc` -1: of the function definition. (0, 0) when the function has no debug information.
+pub fn find_line_num(cx: Rt, b: u32, pc_value: i32) -> (i32, i32) { (0, 0) }
+
+/// Text dump of compiled function `b` (index in `Rt.funcs`), as printed by QuickJS built with
+/// DUMP_BYTECODE.
+pub fn js_dump_function_bytecode(mut cx: Rt, b: u32) -> str { "" }
