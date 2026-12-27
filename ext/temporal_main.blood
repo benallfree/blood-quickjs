@@ -3,6 +3,8 @@ namespace temporal
 const JS_TEMPORAL_FUNCS: [js.Def; 1] = [
     js.Def { name: "[Symbol.toStringTag]", kind: js.DEF_STR, flags: js.PF_CONFIGURABLE, s: "Temporal" }
 ]
+/// By class, from `CL_INSTANT` on.
+const CLASS_NAMES: [str; 8] = ["Instant", "Duration", "PlainTime", "PlainDate", "PlainDateTime", "PlainYearMonth", "PlainMonthDay", "ZonedDateTime"]
 const F_DATE_TO_TEMPORAL_INSTANT: u32 = FN_TEMPORAL
 
 /// Defines `Temporal` and `Date.prototype.toTemporalInstant` in the current realm.
@@ -10,6 +12,7 @@ pub fn add_intrinsic(mut cx: js.Rt) needs { js.Host } fails { js.Throw } {
     let global_obj = cx.realms[cx.realm].global_obj
     let temporal_obj = js.js_new_object(mut cx)
     js.js_set_property_function_list(mut cx, temporal_obj, JS_TEMPORAL_FUNCS)
+    for i in 0u16..8 { js.js_set_class_name(mut cx, CL_INSTANT + i, "Temporal.${CLASS_NAMES[i]}") }
     js_add_instant(mut cx, temporal_obj)?
     js_add_duration(mut cx, temporal_obj)?
     js_add_plaintime(mut cx, temporal_obj)?

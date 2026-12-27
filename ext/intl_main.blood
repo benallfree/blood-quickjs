@@ -172,6 +172,7 @@ pub fn nf_put_digit(mut b: std.bytes.Bytes, ns: i32, d: i32) {
 pub fn add_intrinsic(mut cx: js.Rt) needs { js.Host } fails { js.Throw } {
     let intl_obj = js.js_new_object(mut cx)
     js.js_set_property_function_list(mut cx, intl_obj, JS_INTL_FUNCS)
+    for c in CL_INTL_LOCALE..=CL_INTL_DURATIONFORMAT { js.js_set_class_name(mut cx, c, intl_class_name(c)) }
     js_add_locale(mut cx, intl_obj)
     js_add_numberformat(mut cx, intl_obj)
     js_add_collator(mut cx, intl_obj)

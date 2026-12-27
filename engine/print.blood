@@ -261,6 +261,13 @@ priv fn print_class_name(mut cx: Rt, mut s: PrintState, class: u16) {
         s.out.push_str(if class == CL_HOST_FILE { "FILE" } else { "Worker" })
         return
     }
+    for i in 0..cx.ext.class_names.len() {
+        if cx.ext.class_names[i].0 == class {
+            let name = cx.ext.class_names[i].1.clone()
+            print_atom(mut cx, mut s, cx.atom(name), false)
+            return
+        }
+    }
     print_atom(mut cx, mut s, if class == CL_PROXY { A_Object } else { js_class_name(class) }, false)
 }
 /// `YYYY-MM-DDTHH:mm:ss.sssZ` of a valid time value.

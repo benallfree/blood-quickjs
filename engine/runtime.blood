@@ -290,6 +290,8 @@ pub struct Ext {
     pub map: MapExt = MapExt {}
     pub buf: BufExt = BufExt {}
     pub embed: EmbedExt = EmbedExt {}
+    /// Names of classes that are not built in.
+    pub class_names: Vec<(u16, str)> = []
 }
 
 /// Everything one engine owns. Handles are indexes into its pools; 0 is never a valid handle.

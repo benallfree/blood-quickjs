@@ -269,3 +269,9 @@ pub fn js_class_name(class: u16) -> u32 {
         _ => A_Object,
     }
 }
+
+/// Names a class for `print`, once per runtime.
+pub fn js_set_class_name(mut cx: Rt, class: u16, name: str) {
+    for i in 0..cx.ext.class_names.len() { if cx.ext.class_names[i].0 == class { return } }
+    cx.ext.class_names.push((class, name.clone()))
+}
