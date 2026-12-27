@@ -134,7 +134,7 @@ pub fn js_parse_template(mut cx: Rt, mut s: Parser, call: bool) -> i32 fails { T
 priv fn token_value_atom(mut cx: Rt, v: Val) -> u32 {
     if v.is_str() { return cx.atom_of(v) }
     if v.is_int() && v.as_int() >= 0 { return atom_from_u32(v.as_int().to_u32()) }
-    let t = js_number_literal_to_string(mut cx, v)
+    let t = if v.is_bigint() { js_bigint_to_string(mut cx, v, 10) } else { js_dtoa2(mut cx, v.num(), 10, 0, JS_DTOA_FORMAT_FREE) }
     cx.atom_of(t)
 }
 

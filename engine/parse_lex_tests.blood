@@ -33,8 +33,8 @@ priv fn lex_all(mut cx: Rt, src: str, json: bool) -> str {
         if !ok {
             let e = cx.take_exc().obj()
             let m = cx.text(prop_value(cx, e, find_own_property(cx, e, A_message)))
-            let line = prop_value(cx, e, find_own_property(cx, e, A_lineNumber)).num()
-            let col = prop_value(cx, e, find_own_property(cx, e, A_columnNumber)).num()
+            let line = prop_value(cx, e, find_own_property(cx, e, A_lineNumber)).as_int()
+            let col = prop_value(cx, e, find_own_property(cx, e, A_columnNumber)).as_int()
             out.push("ERR $line:$col $m")
             return out
         }
