@@ -12,3 +12,12 @@
 - Proxies of proxies: each level counts as a call, so an operation on more than `cx.max_depth` levels is a "stack overflow". C's limit depends on its stack size.
 - WeakRef and FinalizationRegistry: a target dies at the next collection. In C it dies with its last reference, or at the next cycle collection.
 - A SharedArrayBuffer cannot be shared between threads (`docs/DESIGN.md`, Shared memory). Workers and test262 agents need that.
+- test262 agents (`$262.agent`): a runtime's buffers cannot be shared between threads or processes, so `start` throws "agents are not supported" and these tests fail.
+- `os.Worker` runs the worker as a process, not a thread. Messages are copies; a SharedArrayBuffer in a message is a TypeError.
+- `os.signal` handlers: SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGUSR1 and SIGUSR2 only. For other signals only `null` and `undefined` work.
+- `os.exec`: the options `uid` and `gid` throw a TypeError. A script without a `#!` line is not run through the shell.
+- `std.setenv`, `std.unsetenv` and `os.chdir` change what the program and its child processes see, not the environment and directory of the process itself.
+- `FILE` objects that are not closed keep their descriptor until the program ends (C closes them when they are collected).
+- Text read by `std` and `os` that is not UTF-8 gets `U+FFFD` for the bad bytes.
+- Native modules (`.so`) cannot be imported.
+- `qjs`: `-T` is accepted without effect, and so are `-s` and `--strip-source`. New: `--time-limit`.
