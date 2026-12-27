@@ -7,3 +7,5 @@ let c = { a: 1 }; c.c = c; print(c, [[[[1]]]], { get g() { return 1 }, set g(v) 
 print("s", ["it's", 'q"q', "\n\t\x01\u20ac", "x".repeat(2000)], [1, , , 4, ,], new Array(300).fill(7), 1e21, 1.5, [undefined, null, true]);
 print(new String("abc"), new Number(5), new Boolean(false), Object(1n), Object(Symbol("z")), globalThis === this, function* gen() { }(), new Proxy({ a: 1 }, {}), new Proxy(() => 1, {}));
 print(Promise.resolve(1), /a/g, Math, JSON, (function () { return arguments })(1, 2));
+let m = new Map([[1, "a"], ["k", { z: 1 }], [NaN, new Set([1, [2]])]]); m.delete(1); m.set(m, m); m.extra = 1;
+print(m, new Map(), new Set("hello"), new WeakMap(), new Set(Array.from({ length: 150 }, (_, i) => i)), new WeakRef({}), [1][Symbol.iterator](), new Map([[1, 2]]).entries());
