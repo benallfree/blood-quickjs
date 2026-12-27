@@ -269,6 +269,7 @@ pub fn js_closure(mut cx: Rt, bfunc: Val) -> Val {
                     let fr = cx.frames[cx.frames.len() - 1]
                     cx.objs[fr.func.payload()].vals[cv.idx]
                 },
+                CV_GLOBAL_DECL => js_closure_define_global_var(mut cx, cv, cx.funcs[fb].is_eval),
                 _ => js_closure_global_var(mut cx, cv),
             })
         }
@@ -283,11 +284,4 @@ pub fn js_closure(mut cx: Rt, bfunc: Val) -> Val {
         add_property(mut cx, h, A_prototype, PF_WRITABLE | PF_AUTOINIT, mk_cell(CELL_AUTOINIT, ai))
     }
     f
-}
-
-fn js_closure_global_var(mut cx: Rt, cv: ClosureVar) -> Val {
-    let g = cx.realms[cx.realm].global_obj.obj()
-    let i = find_own_property(cx, g, cv.name)
-    if i != NO_PROP && (prop_flags(cx, g, i) & PF_TMASK) == PF_VARREF { return prop_value(cx, g, i) }
-    mk_cell(CELL_VREF, cx.new_vref(UNINIT))
 }

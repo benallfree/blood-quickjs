@@ -385,7 +385,7 @@ pub fn js_get_property_internal(mut cx: Rt, obj: Val, atom: u32, this: Val, thro
                     let i = atom_to_u32(atom)
                     if i < fast_count(cx, p) { return cx.keep(fast_get(mut cx, p, i)) }
                     if is_typed_array_class(class) { return UNDEFINED }
-                } else if is_typed_array_class(class) && js_atom_is_numeric_index(mut cx, atom)? {
+                } else if is_typed_array_class(class) && js_atom_is_numeric_index(mut cx, atom) {
                     return UNDEFINED
                 }
             } else if class == CL_PROXY {
@@ -445,7 +445,7 @@ pub fn js_get_own_property_names_internal(mut cx: Rt, p: u32, flags: u32) -> Vec
             if cx.vrefs[prop_value(cx, p, i.to_u32()).payload()].v.is_uninit() { fail cx.uninitialized_error(pr.atom) }
         }
         let e = PropEnum { atom: cx.keep_atom(pr.atom), is_enumerable }
-        if atom_array_index(cx, pr.atom) is .Some(idx) {
+        if js_atom_is_array_index(cx, pr.atom) is .Some(idx) {
             nums.push(NumKey { idx, e })
         } else if kind == GPN_STRING_MASK {
             strs.push(e)
@@ -573,7 +573,7 @@ pub fn js_has_property(mut cx: Rt, obj: Val, atom: u32) -> bool needs { Host } f
         // The specification asks for something other than GetOwnProperty here.
         if class == CL_MODULE_NS { return find_own_property(cx, p, atom) != NO_PROP }
         if js_has_own_property(mut cx, p, atom)? { return true }
-        if is_typed_array_class(class) && js_atom_is_numeric_index(mut cx, atom)? { return false }
+        if is_typed_array_class(class) && js_atom_is_numeric_index(mut cx, atom) { return false }
         p = cx.proto(p)
     }
     false
@@ -649,7 +649,7 @@ pub fn delete_property(mut cx: Rt, o: u32, atom: u32) -> bool needs { Host } fai
     if (cx.objs[o].flags & OF_EXOTIC) == 0 { return true }
     let class = cx.objs[o].class
     if (cx.objs[o].flags & OF_FAST_ARRAY) != 0 {
-        if atom_array_index(cx, atom) is .Some(idx) && idx < fast_count(cx, o) {
+        if js_atom_is_array_index(cx, atom) is .Some(idx) && idx < fast_count(cx, o) {
             if is_typed_array_class(class) { return false }
             let n = cx.objs[o].vals.len()
             if idx.to_u64() == n - 1 {
@@ -710,7 +710,7 @@ fn set_array_length(mut cx: Rt, o: u32, v: Val, flags: u32) -> bool needs { Host
             cur_len = len
             for i in 0..cx.shapes[s].props.len() {
                 let p = cx.shapes[s].props[i]
-                if p.atom != 0 && (p.flags & PF_CONFIGURABLE) == 0 && atom_array_index(cx, p.atom) is .Some(idx) && idx >= cur_len {
+                if p.atom != 0 && (p.flags & PF_CONFIGURABLE) == 0 && js_atom_is_array_index(cx, p.atom) is .Some(idx) && idx >= cur_len {
                     cur_len = idx + 1
                 }
             }
@@ -718,7 +718,7 @@ fn set_array_length(mut cx: Rt, o: u32, v: Val, flags: u32) -> bool needs { Host
             s = cx.objs[o].shape
             for i in 0..cx.shapes[s].props.len() {
                 let a = cx.shapes[s].props[i].atom
-                if a != 0 && atom_array_index(cx, a) is .Some(idx) && idx >= cur_len { shape_remove(mut cx, o, i.to_u32()) }
+                if a != 0 && js_atom_is_array_index(cx, a) is .Some(idx) && idx >= cur_len { shape_remove(mut cx, o, i.to_u32()) }
             }
             compact_if_needed(mut cx, o)
         }
@@ -819,7 +819,7 @@ pub fn js_set_property_internal(mut cx: Rt, obj: Val, atom: u32, v: Val, this: V
                     }
                     oob = typed
                 } else if typed {
-                    oob = js_atom_is_numeric_index(mut cx, atom)?
+                    oob = js_atom_is_numeric_index(mut cx, atom)
                 }
                 if oob {
                     if js_typed_array_is_immutable(cx, p1) { return js_throw_type_error_or_false(mut cx, flags, "ArrayBuffer is immutable")? }
@@ -935,7 +935,7 @@ pub fn js_create_property(mut cx: Rt, p: u32, atom: u32, v: Val, getter: Val, se
     let accessor = (flags & (PF_HAS_GET | PF_HAS_SET)) != 0
     if (cx.objs[p].flags & OF_EXOTIC) != 0 {
         if class == CL_ARRAY {
-            if atom_array_index(cx, atom) is .Some(idx) {
+            if js_atom_is_array_index(cx, atom) is .Some(idx) {
                 if (cx.objs[p].flags & OF_FAST_ARRAY) != 0 {
                     if atom_is_int(atom) && idx.to_u64() == cx.objs[p].vals.len() {
                         if (cx.objs[p].flags & OF_EXTENSIBLE) == 0 { return js_throw_type_error_or_false(mut cx, flags, "object is not extensible")? }
@@ -952,7 +952,7 @@ pub fn js_create_property(mut cx: Rt, p: u32, atom: u32, v: Val, getter: Val, se
                 }
             }
         } else if is_typed_array_class(class) {
-            if js_atom_is_numeric_index(mut cx, atom)? { return js_throw_type_error_or_false(mut cx, flags, "cannot create numeric index in typed array")? }
+            if js_atom_is_numeric_index(mut cx, atom) { return js_throw_type_error_or_false(mut cx, flags, "cannot create numeric index in typed array")? }
         } else if (flags & PF_NO_EXOTIC) == 0 {
             let o = mk_obj(p)
             if class == CL_PROXY { return js_proxy_define_own_property(mut cx, o, atom, v, getter, setter, flags)? }
@@ -1133,7 +1133,7 @@ fn define_existing(mut cx: Rt, p: u32, atom: u32, v1: Val, getter: Val, setter: 
 /// js_define_property for a typed array; none when `atom` is not a numeric index.
 fn define_typed_element(mut cx: Rt, p: u32, atom: u32, v: Val, flags: u32) -> Option<bool> needs { Host } fails { Throw } {
     if !atom_is_int(atom) {
-        let num = js_atom_is_numeric_index1(mut cx, atom)?
+        let num = js_atom_is_numeric_index1(mut cx, atom)
         if num.is_undef() { return .None }
         if !js_number_is_integer(num) { return .Some(js_throw_type_error_or_false(mut cx, flags, "non integer index in typed array")?) }
         if js_number_is_negative_or_minus_zero(cx, num) { return .Some(js_throw_type_error_or_false(mut cx, flags, "negative index in typed array")?) }

@@ -2,24 +2,6 @@ namespace js
 
 // Stand-ins for functions of other files. Delete each when the real one lands.
 
-pub fn js_new_runtime() -> Rt { Rt.bare() }
-/// Adds a realm with the standard objects and makes it the current one. Returns its index.
-pub fn js_new_context(mut cx: Rt) -> u32 {
-    cx.realms.push(Realm {})
-    let r = (cx.realms.len() - 1).to_u32()
-    cx.realm = r
-    cx.realms[r].class_proto = Vec.filled<Val>(CL_INIT_COUNT.to_u64(), NULL)
-    let op = js_new_object_proto(mut cx, NULL)
-    cx.realms[r].class_proto[CL_OBJECT] = op
-    let fp = js_new_object_proto(mut cx, op)
-    cx.realms[r].function_proto = fp
-    cx.realms[r].class_proto[CL_BYTECODE_FUNCTION] = fp
-    let ap = js_new_array(mut cx)
-    cx.realms[r].array_shape = 0
-    cx.realms[r].class_proto[CL_ARRAY] = ap
-    cx.realms[r].global_obj = js_new_object(mut cx)
-    r
-}
 pub const PROMISE_PENDING: i32 = 0
 pub const PROMISE_FULFILLED: i32 = 1
 pub const PROMISE_REJECTED: i32 = 2

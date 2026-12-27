@@ -1,6 +1,0 @@
-namespace js
-
-pub fn js_has_property(mut _cx: Rt, _obj: Val, _atom: u32) -> bool needs { Host } fails { Throw } { false }
-pub fn js_delete_property(mut _cx: Rt, _obj: Val, _atom: u32, _flags: u32) -> bool needs { Host } fails { Throw } { false }
-pub fn js_is_instance_of(mut _cx: Rt, _v: Val, _obj: Val) -> bool needs { Host } fails { Throw } { false }
-pub fn js_check_brand(mut _cx: Rt, _obj: Val, _func: Val) -> bool needs { Host } fails { Throw } { false }
