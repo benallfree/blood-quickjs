@@ -9,7 +9,7 @@ priv fn test_parser(mut cx: Rt, src: str) -> Parser {
     s
 }
 priv fn token_text(mut cx: Rt, t: Token) -> str {
-    if t.val == TOK_NUMBER { return "num:${t.v.num()}" }
+    if t.val == TOK_NUMBER { return if t.v.is_int() { "num:${t.v.as_int()}" } else { "num:${t.v.num()}" } }
     if t.val == TOK_STRING { return "str:${cx.text(t.v)}" }
     if t.val == TOK_TEMPLATE { return "tpl:${cx.text(t.v)}" }
     if t.val == TOK_REGEXP { return "re:${cx.text(t.v)}:${cx.text(t.flags)}" }
@@ -28,6 +28,7 @@ priv fn lex_all(mut cx: Rt, src: str, json: bool) -> str {
             if json { json_next_token(mut cx, mut s)? } else { next_token(mut cx, mut s)? }
             true
         } catch { Throw {} => false }
+        if ok && s.token.val == TOK_EOF { return out }
         if out.len() > 0 { out.push(" ") }
         if !ok {
             let e = cx.take_exc().obj()
@@ -37,7 +38,6 @@ priv fn lex_all(mut cx: Rt, src: str, json: bool) -> str {
             out.push("ERR $line:$col $m")
             return out
         }
-        if s.token.val == TOK_EOF { return out }
         if s.got_lf { out.push("~") }
         out.push(token_text(mut cx, s.token))
     }
@@ -49,6 +49,7 @@ priv fn assert_lex(src: str, want: str) {
     cx.realm = 1
     cx.realms[1].class_proto = Vec.filled<Val>(CL_INIT_COUNT.to_u64(), NULL)
     let got = lex_all(mut cx, src, false)
+    if got != want { let _ = dbg("$got | $want") }
     assert got == want
 }
 priv fn assert_json(src: str, want: str) {
@@ -57,6 +58,7 @@ priv fn assert_json(src: str, want: str) {
     cx.realm = 1
     cx.realms[1].class_proto = Vec.filled<Val>(CL_INIT_COUNT.to_u64(), NULL)
     let got = lex_all(mut cx, src, true)
+    if got != want { let _ = dbg("$got | $want") }
     assert got == want
 }
 
