@@ -6,3 +6,59 @@ pub fn lre_js_is_ident_first(c: u32) -> bool { js.unicode.lre_js_is_ident_first(
 pub fn lre_js_is_ident_next(c: u32) -> bool { js.unicode.lre_js_is_ident_next(c) }
 @inline(always)
 pub fn lre_is_space(c: u32) -> bool { js.unicode.lre_is_space(c) }
+
+/// Bytes that may still be allocated under the memory limit; the largest number when there is none.
+pub fn js_mem_left(cx: Rt) -> u64 {
+    if cx.mem_limit == 0 { return std.u64.MAX }
+    let used = cx.live_bytes + cx.alloc
+    if used >= cx.mem_limit { 0 } else { cx.mem_limit - used }
+}
+
+/// The text of a string as UTF-8. With `cesu8`, surrogate pairs stay two characters.
+fn sv_to_utf8(s: SV, cesu8: bool) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let c = if cesu8 { s.at(i) } else { s.getc(mut i) }
+        if cesu8 { i += 1 }
+        put_utf8(mut b, c)
+    }
+    b
+}
+
+fn re_flag_mask(c: u32) -> u32 {
+    match c {
+        'd' => js.regexp.LRE_FLAG_INDICES,
+        'g' => js.regexp.LRE_FLAG_GLOBAL,
+        'i' => js.regexp.LRE_FLAG_IGNORECASE,
+        'm' => js.regexp.LRE_FLAG_MULTILINE,
+        's' => js.regexp.LRE_FLAG_DOTALL,
+        'u' => js.regexp.LRE_FLAG_UNICODE,
+        'v' => js.regexp.LRE_FLAG_UNICODE_SETS,
+        'y' => js.regexp.LRE_FLAG_STICKY,
+        _ => 0,
+    }
+}
+
+/// Compiles a regular expression to its bytecode, a string value. `pattern` is a string; `flags`
+/// is a string or undefined.
+pub fn js_compile_regexp(mut cx: Rt, pattern: Val, flags: Val) -> Val fails { Throw } {
+    let _ = cx.flat(pattern)
+    let re_flags: u32 = 0
+    if !flags.is_undef() {
+        let _ = cx.flat(flags)
+        for i in 0..cx.sv(flags).len() {
+            let mask = re_flag_mask(cx.sv(flags).at(i))
+            if mask == 0 || (re_flags & mask) != 0 { fail cx.syntax_error("invalid regular expression flags") }
+            re_flags |= mask
+        }
+    }
+    let uv = js.regexp.LRE_FLAG_UNICODE | js.regexp.LRE_FLAG_UNICODE_SETS
+    // 'u' and 'v' cannot be both set.
+    if (re_flags & uv) == uv { fail cx.syntax_error("invalid regular expression flags") }
+    let text = sv_to_utf8(cx.sv(pattern), (re_flags & uv) == 0)
+    match try js.regexp.lre_compile(text, re_flags, js_mem_left(cx)) {
+        .Ok(bc) => cx.str8(move bc),
+        .Err(e) => { fail cx.syntax_error(e.msg) },
+    }
+}
