@@ -83,7 +83,7 @@ priv fn run_files(mut cx: js.Rt, o: CmdLine, st: std.sync.Mutex<CliState>, sig: 
     }
     if interactive {
         cx.ext.rejection.on = false
-        let _ = eval_buf(mut cx, st, sig, std.bytes.of_str(REPL_JS), "<repl>", js.EVAL_TYPE_MODULE)
+        let _ = eval_buf(mut cx, st, sig, std.bytes.of_str(REPL_JS), "repl.js", js.EVAL_TYPE_MODULE)
     }
     js_std_loop(mut cx, st, sig)
     true

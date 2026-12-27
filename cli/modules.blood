@@ -3,23 +3,11 @@ namespace qjs
 /// Declares the modules `std` and `os` in the current realm.
 fn js_init_modules(mut cx: js.Rt) fails { js.Throw } {
     let m = js.js_new_cmodule(mut cx, "std", HF | H_INIT_STD)
-    for d in std_defs() { js.js_add_module_export(mut cx, m, d.name)? }
+    js.js_add_module_export_list(mut cx, m, std_defs())?
     for n in ["Error", "in", "out", "err"] { js.js_add_module_export(mut cx, m, n)? }
     let o = js.js_new_cmodule(mut cx, "os", HF | H_INIT_OS)
-    for d in os_defs() { js.js_add_module_export(mut cx, o, d.name)? }
+    js.js_add_module_export_list(mut cx, o, os_defs())?
     js.js_add_module_export(mut cx, o, "Worker")?
-}
-
-/// Sets the exports of a module (a `CELL_MODULE`) from a table.
-priv fn set_module_export_list(mut cx: js.Rt, this: js.Val, defs: Vec<js.Def>) {
-    let o = js.js_new_object(mut cx)
-    js.js_set_property_function_list(mut cx, o, defs)
-    for d in defs {
-        let a = cx.atom(d.name)
-        let i = js.find_own_property(cx, o.obj(), a)
-        let v = js.prop_value(cx, o.obj(), i)
-        let _ = js.js_set_module_export(mut cx, this.payload(), d.name, v)
-    }
 }
 
 fn js_std_init(mut cx: js.Rt, st: std.sync.Mutex<CliState>, this: js.Val) -> js.Val {
@@ -27,7 +15,7 @@ fn js_std_init(mut cx: js.Rt, st: std.sync.Mutex<CliState>, this: js.Val) -> js.
     js.js_set_property_function_list(mut cx, proto, file_defs())
     let id = cx.root(proto)
     st.with { mut h => h.file_proto = id }
-    set_module_export_list(mut cx, this, std_defs())
+    js.js_set_module_export_list(mut cx, this.payload(), std_defs())
     let e = js.js_new_object(mut cx)
     js.js_set_property_function_list(mut cx, e, errno_defs())
     let m = this.payload()
@@ -40,7 +28,7 @@ fn js_std_init(mut cx: js.Rt, st: std.sync.Mutex<CliState>, this: js.Val) -> js.
     js.UNDEFINED
 }
 fn js_os_init(mut cx: js.Rt, this: js.Val) -> js.Val {
-    set_module_export_list(mut cx, this, os_defs())
+    js.js_set_module_export_list(mut cx, this.payload(), os_defs())
     let w = js.js_new_cfunction(mut cx, HF | H_WORKER, "Worker", 1, js.CF_CTOR, 0)
     let _ = js.js_set_module_export(mut cx, this.payload(), "Worker", w)
     js.UNDEFINED

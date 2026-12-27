@@ -140,9 +140,9 @@ priv fn js_module_loader(mut cx: Rt, cname: str, attributes: Val) -> u32 needs {
 }
 
 /// Sets `import.meta.url` and `import.meta.main`.
-pub fn js_module_set_import_meta(mut cx: Rt, m: u32, is_main: bool) {
+pub fn js_module_set_import_meta(mut cx: Rt, m: u32, is_main: bool) needs { Host } {
     let name = cx.atom_text(cx.modules[m].name)
-    let url = if name.contains(":") { name } else { "file://$name" }
+    let url = Host.module_url(name)
     let meta = js_get_import_meta(mut cx, m)
     let u = cx.str(url)
     let a_url = cx.atom("url")

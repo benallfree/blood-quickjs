@@ -23,6 +23,10 @@ layer CliHost(st: view std.sync.Mutex<CliState>, sig: view std.sys.SignalWatcher
     fn module_source(name: str) -> str fails { js.NoModule } {
         if js_load_file(st, name) is .Ok(b) { std.text.from_utf8_lossy(b) } else { fail js.NoModule {} }
     }
+    fn module_url(name: str) -> str {
+        if name.contains(":") { return name.clone() }
+        if real_path(full_path(st, name)) is .Ok(p) { "file://$p" } else { "file://$name" }
+    }
     fn sleep_ns(ns: u64) { std.sys.Clock.sleep(std.time.nanos(ns)) }
 }
 

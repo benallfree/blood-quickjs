@@ -18,6 +18,8 @@ pub service Host {
     fn module_name(base: str, name: str) -> str fails { NoModule }
     /// The source of a module, by canonical name.
     fn module_source(name: str) -> str fails { NoModule }
+    /// `import.meta.url` of a module, by canonical name.
+    fn module_url(name: str) -> str { if name.contains(":") { name.clone() } else { "file://$name" } }
     /// Blocks for `Atomics.wait` and similar.
     fn sleep_ns(ns: u64)
 }

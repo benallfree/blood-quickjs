@@ -194,6 +194,69 @@ priv fn print_error(mut cx: Rt, mut s: PrintState, o: u32) {
     }
 }
 
+const REGEXP_FLAGS: str = "gimsuydv"
+
+/// `/pattern/flags`. The object is an initialized RegExp.
+priv fn print_regexp(cx: Rt, mut s: PrintState, o: u32) {
+    let p = cx.sv(cx.objs[o].vals[0])
+    let n = p.len()
+    let i: u64 = 0
+    let bra = false
+    s.out.push_byte('/')
+    if n == 0 { s.out.push_str("(?:)") }
+    while i < n {
+        let c = p.at(i)
+        let c2: u32 = 0
+        let two = false
+        i += 1
+        match c {
+            92 => {
+                if i < n {
+                    c2 = p.at(i)
+                    two = true
+                    i += 1
+                }
+            }
+            ']' => bra = false
+            '[' => {
+                if !bra {
+                    if i < n && p.at(i) == ']' {
+                        c2 = ']'
+                        two = true
+                        i += 1
+                    }
+                    bra = true
+                }
+            }
+            10 => {
+                c = 92
+                c2 = 'n'
+                two = true
+            }
+            13 => {
+                c = 92
+                c2 = 'r'
+                two = true
+            }
+            '/' => {
+                if !bra {
+                    c = 92
+                    c2 = '/'
+                    two = true
+                }
+            }
+            _ => {}
+        }
+        put_utf8(mut s.out, c)
+        if two { put_utf8(mut s.out, c2) }
+    }
+    s.out.push_byte('/')
+    let flags = js.regexp.lre_get_flags(cx.sv(cx.objs[o].vals[1]).b)
+    for k in 0u64..REGEXP_FLAGS.len() {
+        if (flags >> k.to_u32()) & 1 != 0 { s.out.push_byte(REGEXP_FLAGS.byte(k)) }
+    }
+}
+
 priv fn print_object(mut cx: Rt, mut s: PrintState, o: u32) {
     let state: u8 = 0
     let class = cx.objs[o].class
@@ -225,6 +288,9 @@ priv fn print_object(mut cx: Rt, mut s: PrintState, o: u32) {
         state = 2
     } else if class == CL_ERROR {
         print_error(mut cx, mut s, o)
+        state = 2
+    } else if class == CL_REGEXP {
+        if cx.objs[o].vals.len() == 2 { print_regexp(cx, mut s, o) } else { s.out.push_str("[uninitialized_regexp]") }
         state = 2
     } else {
         if class != CL_OBJECT { s.out.push_str("${CLASS_NAME[class]} ") }
