@@ -464,9 +464,7 @@ priv fn ascii_atom(mut cx: Rt, name: [u8]) -> u32 {
         if a.hash == hash && a.kind == ATOM_STRING && sv_eq(cx.sv(mk_str(a.str)), sv) { return i }
         i = a.next
     }
-    let v: Vec<u8> = []
-    push_slice(mut v, name)
-    let str = cx.str8(move v)
+    let str = cx.str_of(name, false)
     cx.atom_of(str)
 }
 

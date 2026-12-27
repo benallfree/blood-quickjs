@@ -16,8 +16,7 @@ fn gc_mark_slow(mut cx: Rt, v: Val, t: u64) {
     } else if t == TAG_STRING {
         if !cx.strs[h].mark {
             cx.strs[h].mark = true
-            // A prefix does not keep the longer string: `gc_sweep` looks after it.
-            if cx.strs[h].depth > 0 && cx.strs[h].depth != STR_PREFIX { cx.gray.push(v) }
+            if cx.strs[h].depth > 0 { cx.gray.push(v) }
         }
     } else if t == TAG_SYMBOL {
         gc_mark_atom(mut cx, h)
@@ -84,8 +83,8 @@ fn gc_trace(mut cx: Rt, v: Val) {
         }
         if c >= CL_UINT8C_ARRAY && c <= CL_DATAVIEW && cx.objs[h].b != 0 { gc_mark(mut cx, mk_obj(cx.objs[h].b)) }
     } else if v.is_str() {
-        gc_mark(mut cx, cx.strs[h].left)
-        gc_mark(mut cx, cx.strs[h].right)
+        gc_mark(mut cx, mk_str(cx.strs[h].a))
+        gc_mark(mut cx, mk_str(cx.strs[h].b))
     } else if v.is_symbol() {
         gc_mark_waiting(mut cx, v)
     } else if v.cell_kind() == CELL_ASYNC {
@@ -257,16 +256,7 @@ fn gc_sweep(mut cx: Rt) {
         cx.atoms_free.push(i.to_u32())
     }
     if unlinked { atoms_rehash(mut cx) }
-    gc_settle_prefixes(mut cx)
-    for i in 1..cx.strs.len() {
-        if cx.strs[i].mark {
-            cx.strs[i].mark = false
-            live += STR_BYTES + cx.strs[i].bytes.len()
-        } else if cx.strs[i].live {
-            cx.strs[i] = Str { live: false }
-            cx.strs_free.push(i.to_u32())
-        }
-    }
+    live += gc_sweep_strs(mut cx)
     live += gc_sweep_bigints(mut cx)
     live += gc_sweep_sources(mut cx)
     live += buffer_live_bytes(cx)
@@ -291,21 +281,102 @@ fn gc_cut_code(mut cx: Rt) {
     cx.xcode.truncate(code.to_u64() + 8)
     cx.ics.truncate(ics.to_u64())
 }
-/// Live strings that are a prefix of a dead one get their own text.
-fn gc_settle_prefixes(mut cx: Rt) {
+/// Bytes of text of a string that is not a rope.
+@inline(always)
+fn str_bytes(s: Str) -> u64 { if s.wide { s.len.to_u64() * 2 } else { s.len.to_u64() } }
+
+fn gc_sweep_strs(mut cx: Rt) -> u64 {
+    for c in 1..cx.texts.len() {
+        cx.texts[c].live = 0
+        cx.texts[c].end = 0
+    }
+    let live: u64 = 0
     for i in 1..cx.strs.len() {
-        if !cx.strs[i].mark || cx.strs[i].depth != STR_PREFIX { continue }
-        let o = str_holder(cx, i.to_u32())
-        if cx.strs[o].mark {
-            cx.strs[i].left = mk_str(o)
+        let s = cx.strs[i]
+        if s.mark {
+            cx.strs[i].mark = false
+            live += STR_BYTES
+            if s.depth == 0 {
+                let n = str_bytes(s)
+                cx.texts[s.a].live += n
+                cx.texts[s.a].end = std.num.max(cx.texts[s.a].end, s.b.to_u64() + n)
+            }
+        } else if s.live {
+            cx.strs[i] = Str { live: false }
+            cx.strs_free.push(i.to_u32())
+        }
+    }
+    live + gc_sweep_texts(mut cx)
+}
+/// Frees blocks without live strings, cuts dead text off long ones, and moves the strings out of
+/// shared blocks that are mostly dead when that gives back enough.
+fn gc_sweep_texts(mut cx: Rt) -> u64 {
+    let used: u64 = 0
+    let dead: u64 = 0
+    let shared: u64 = 0
+    for c in 1..cx.texts.len() {
+        let end = cx.texts[c].end
+        let n = cx.texts[c].b.len()
+        if n == 0 { continue }
+        if cx.texts[c].own {
+            if end == 0 {
+                cx.texts[c] = Text {}
+                cx.texts_free.push(c.to_u32())
+                continue
+            }
+            if end < n / 2 {
+                let b = std.bytes.Bytes.with_capacity(end)
+                b.push_bytes(cx.texts[c].b.view_range(0, end))
+                cx.texts[c].b = move b
+            } else {
+                cx.texts[c].b.truncate(end)
+            }
+            used += end
             continue
         }
-        let text = cx.sv(mk_str(i.to_u32())).b
-        let own = Vec.with_capacity<u8>(text.len())
-        push_slice(mut own, text)
-        cx.strs[i].bytes = move own
-        cx.strs[i].depth = 0
-        cx.strs[i].left = UNDEFINED
+        cx.texts[c].b.truncate(end)
+        if c.to_u32() == cx.text_cur {
+            used += end
+        } else if end == 0 {
+            cx.texts_spare.push(c.to_u32())
+        } else {
+            shared += end
+            if cx.texts[c].live < TEXT_BLOCK / 2 {
+                dead += end - std.num.min(end, cx.texts[c].live)
+                cx.texts[c].move_out = true
+            }
+        }
+    }
+    let go = dead > 262144 && dead > shared / 8
+    if go { gc_move_texts(mut cx) }
+    for c in 1..cx.texts.len() {
+        if cx.texts[c].move_out {
+            cx.texts[c].move_out = false
+            if go {
+                cx.texts[c].b.clear()
+                cx.texts_spare.push(c.to_u32())
+            }
+        }
+    }
+    // Room for the garbage of the next cycle stays.
+    let keep = 32 + (cx.texts.len() - cx.texts_free.len()) / 8
+    while cx.texts_spare.len() > keep {
+        let c = cx.texts_spare.try_pop() ?? 0
+        cx.texts[c] = Text {}
+        cx.texts_free.push(c)
+    }
+    used + (if go { shared - dead } else { shared })
+}
+fn gc_move_texts(mut cx: Rt) {
+    for i in 1..cx.strs.len() {
+        let s = cx.strs[i]
+        if s.live && s.depth == 0 && s.a != 0 && cx.texts[s.a].move_out {
+            let n = str_bytes(s)
+            let c = text_room(mut cx, n)
+            cx.strs[i].a = c
+            cx.strs[i].b = cx.texts[c].b.len().to_u32()
+            text_copy(mut cx, c, s.a, s.b.to_u64(), n)
+        }
     }
 }
 /// Captured variables, accessor pairs, atoms, shapes and temporary roots.

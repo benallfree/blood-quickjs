@@ -17,7 +17,7 @@ fn atoms_init(mut cx: Rt) {
     let i: u32 = 1
     for s in ATOM_INIT {
         let kind = if i >= A_Symbol_toPrimitive { ATOM_SYMBOL } else if i == A_Private_brand { ATOM_PRIVATE } else { ATOM_STRING }
-        let v = cx.new_str(Str { bytes: std.bytes.of_str(s), len: s.len().to_u32() })
+        let v = cx.str_of(std.bytes.of_str(s), false)
         let _ = atom_add(mut cx, v, kind)
         i += 1
     }

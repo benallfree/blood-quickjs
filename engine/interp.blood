@@ -29,7 +29,7 @@ fn get_char_fast(cx: Rt, s: Val, k: u32) -> Val {
     if !s.is_str() || cx.char_strs.len() == 0 { return UNINIT }
     let h = s.payload()
     if k >= cx.strs[h].len || cx.strs[h].wide || cx.strs[h].depth != 0 { return UNINIT }
-    let v = cx.char_strs[cx.strs[h].bytes[k]]
+    let v = cx.char_strs[cx.texts[cx.strs[h].a].b.byte((cx.strs[h].b + k).to_u64())]
     if v.is_str() { v } else { UNINIT }
 }
 /// The concatenation of two strings, or of a string and an int; UNINIT for other operands and when

@@ -17,51 +17,98 @@ pub fn SV.at(s: SV, i: u64) -> u32 {
 /// The text of a flat string value. Trap: a rope; call `cx.flat(v)` first.
 @inline(always)
 pub fn Rt.sv(cx: Rt, v: Val) -> SV {
-    let h = v.payload()
-    if cx.strs[h].depth != 0 { return str_prefix_sv(cx, h) }
-    SV { b: cx.strs[h].bytes, wide: cx.strs[h].wide }
-}
-@inline(never)
-fn str_prefix_sv(cx: Rt, h: u32) -> SV {
-    let o = str_holder(cx, h)
-    let n = cx.strs[h].len.to_u64()
-    let wide = cx.strs[o].wide
-    SV { b: cx.strs[o].bytes[0..if wide { 2 * n } else { n }], wide }
-}
-/// The string with the buffer of a prefix.
-fn str_holder(cx: Rt, h: u32) -> u32 {
-    let o = h
-    while cx.strs[o].depth == STR_PREFIX { o = cx.strs[o].left.payload() }
-    assert cx.strs[o].depth == 0
-    o
+    let s = cx.strs[v.payload()]
+    assert s.depth == 0
+    let at = s.b.to_u64()
+    SV { b: cx.texts[s.a].b.view_range(at, at + str_bytes(s)), wide: s.wide }
 }
 @inline(always)
 pub fn Rt.str_len(cx: Rt, v: Val) -> u32 { cx.strs[v.payload()].len }
 
-pub fn Rt.new_str(mut cx: Rt, move s: Str) -> Val {
-    cx.alloc += STR_BYTES + s.bytes.len()
+fn Rt.new_str(mut cx: Rt, s: Str) -> Val {
+    cx.alloc += STR_BYTES
     let h: u32 = 0
     if cx.strs_free.try_pop() is .Some(i) {
-        cx.strs[i] = move s
+        cx.strs[i] = s
         h = i
     } else {
-        cx.strs.push(move s)
+        if cx.strs.len() == cx.strs.cap() { pool_grow(mut cx.strs) }
+        cx.strs.push(s)
         h = (cx.strs.len() - 1).to_u32()
     }
     let v = mk_str(h)
     cx.tmp.push(v)
     v
 }
+
+/// Makes another shared block the one that gets new text.
+@inline(never)
+fn text_next(mut cx: Rt) {
+    if cx.texts_spare.try_pop() is .Some(c) {
+        cx.text_cur = c
+        return
+    }
+    cx.text_cur = text_add(mut cx, Text { b: std.bytes.Bytes.with_capacity(TEXT_BLOCK) })
+}
+fn text_add(mut cx: Rt, move t: Text) -> u32 {
+    if cx.texts_free.try_pop() is .Some(c) {
+        cx.texts[c] = move t
+        return c
+    }
+    cx.texts.push(move t)
+    (cx.texts.len() - 1).to_u32()
+}
+/// The shared block with room for `n` bytes, at most `TEXT_LONG`.
+@inline(always)
+fn text_room(mut cx: Rt, n: u64) -> u32 {
+    if cx.texts[cx.text_cur].b.len() + n > TEXT_BLOCK { text_next(mut cx) }
+    cx.text_cur
+}
+/// Appends `n` bytes at `at` of block `from` to block `to`.
+fn text_copy(mut cx: Rt, to: u32, from: u32, at: u64, n: u64) {
+    if n == 1 {
+        let x = cx.texts[from].b.byte(at)
+        cx.texts[to].b.push_byte(x)
+    } else if to == from {
+        // The buffer can move.
+        cx.texts[to].b.reserve(n)
+        let len = cx.texts[to].b.len()
+        for i in 0..n {
+            let x = cx.texts[to].b.byte(at + i)
+            cx.texts[to].b.push_byte(x)
+        }
+        assert cx.texts[to].b.len() == len + n
+    } else {
+        let b = std.mem.replace(mut cx.texts[to].b, std.bytes.Bytes.new())
+        b.push_bytes(cx.texts[from].b.view_range(at, at + n))
+        cx.texts[to].b = move b
+    }
+}
+/// A string with a copy of `b`: Latin-1 bytes, or UTF-16 code units, little-endian.
+pub fn Rt.str_of(mut cx: Rt, b: [u8], wide: bool) -> Val {
+    let n = b.len()
+    let len = (if wide { n / 2 } else { n }).to_u32()
+    if n == 0 { return cx.new_str(Str {}) }
+    cx.alloc += n
+    let own = n > TEXT_LONG
+    let a = if own { text_add(mut cx, Text { own }) } else { text_room(mut cx, n) }
+    let at = cx.texts[a].b.len().to_u32()
+    if own { cx.texts[a].b.reserve(n) }
+    cx.texts[a].b.push_bytes(b)
+    cx.new_str(Str { a, b: at, len, wide })
+}
+/// The same, and long text is not copied.
+fn str_from(mut cx: Rt, move b: std.bytes.Bytes, wide: bool) -> Val {
+    let n = b.len()
+    if n <= TEXT_LONG { return cx.str_of(b.view_of(), wide) }
+    cx.alloc += n
+    let a = text_add(mut cx, Text { b: move b, own: true })
+    cx.new_str(Str { a, len: (if wide { n / 2 } else { n }).to_u32(), wide })
+}
 /// A string of Latin-1 bytes.
-pub fn Rt.str8(mut cx: Rt, move b: Vec<u8>) -> Val {
-    let len = b.len().to_u32()
-    cx.new_str(Str { bytes: move b, len })
-}
+pub fn Rt.str8(mut cx: Rt, move b: Vec<u8>) -> Val { str_from(mut cx, std.bytes.Bytes.from_vec(move b), false) }
 /// A string of UTF-16 code units, little-endian.
-pub fn Rt.str16(mut cx: Rt, move b: Vec<u8>) -> Val {
-    let len = (b.len() / 2).to_u32()
-    cx.new_str(Str { bytes: move b, len, wide: true })
-}
+pub fn Rt.str16(mut cx: Rt, move b: Vec<u8>) -> Val { str_from(mut cx, std.bytes.Bytes.from_vec(move b), true) }
 /// A string from Blood text.
 pub fn Rt.str(mut cx: Rt, s: str) -> Val {
     let b = StrBuf {}
@@ -76,11 +123,13 @@ pub fn Rt.str_char(mut cx: Rt, c: u32) -> Val {
         if cx.char_strs.len() == 0 { cx.char_strs = Vec.filled<Val>(256, UNDEFINED) }
         let v = cx.char_strs[c]
         if v.is_str() { return cx.keep(v) }
-        v = cx.str8([c.to_u8()])
+        let one: [u8; 1] = [c.to_u8()]
+        v = cx.str_of(one, false)
         cx.char_strs[c] = v
         return v
     }
-    cx.str16([c.to_u8(), (c >> 8).to_u8()])
+    let two: [u8; 2] = [c.to_u8(), (c >> 8).to_u8()]
+    cx.str_of(two, true)
 }
 
 /// Builds a string; switches to 16-bit units when one needs it.
@@ -168,7 +217,8 @@ pub fn StrBuf.len(s: StrBuf) -> u64 { if s.wide { s.b.len() / 2 } else { s.b.len
 pub fn StrBuf.end(move s: StrBuf, mut cx: Rt) -> Val {
     let wide = s.wide
     if s.b.len() == 0 { return cx.empty() }
-    if wide { cx.str16(std.bytes.Bytes.into_vec(move s.b)) } else { cx.str8(std.bytes.Bytes.into_vec(move s.b)) }
+    if s.b.len() == 1 { return cx.str_char(s.b.byte(0).to_u32()) }
+    str_from(mut cx, move s.b, wide)
 }
 
 pub fn sv_eq(a: SV, b: SV) -> bool {
@@ -202,30 +252,30 @@ pub fn sv_hash(s: SV, seed: u32) -> u32 {
 /// Flattens a rope in place and returns the same value; other values are returned as they are.
 pub fn Rt.flat(mut cx: Rt, v: Val) -> Val {
     if !v.is_str() || cx.strs[v.payload()].depth == 0 { return v }
-    if cx.strs[v.payload()].depth == STR_PREFIX {
-        // The next reader has a short way.
-        cx.strs[v.payload()].left = mk_str(str_holder(cx, v.payload()))
-        return v
-    }
     let out = StrBuf { b: std.bytes.Bytes.with_capacity(cx.str_len(v).to_u64()) }
     let todo: Vec<Val> = [v]
     while todo.try_pop() is .Some(x) {
         let h = x.payload()
         if is_rope(cx, x) {
-            todo.push(cx.strs[h].right)
-            todo.push(cx.strs[h].left)
+            todo.push(mk_str(cx.strs[h].b))
+            todo.push(mk_str(cx.strs[h].a))
         } else {
             let s = cx.sv(x)
             out.put_sv(s, 0, s.len())
         }
     }
     let h = v.payload()
-    cx.alloc += out.b.len()
-    cx.strs[h].wide = out.wide
-    cx.strs[h].bytes = std.bytes.Bytes.into_vec(move out.b)
+    let wide = out.wide
+    // Takes over the text of a new string.
+    let top = cx.tmp.len()
+    let r = str_from(mut cx, move out.b, wide)
+    cx.tmp.truncate(top)
+    let s = cx.strs[r.payload()]
+    cx.strs[h].wide = wide
     cx.strs[h].depth = 0
-    cx.strs[h].left = UNDEFINED
-    cx.strs[h].right = UNDEFINED
+    cx.strs[h].a = s.a
+    cx.strs[h].b = s.b
+    cx.strs[r.payload()] = Str {}
     v
 }
 
@@ -237,10 +287,7 @@ pub const STR_MAX_LEN: u64 = 1073741823
 @inline(always)
 priv fn is_rope(cx: Rt, v: Val) -> bool { rope_depth(cx, v) > 0 }
 @inline(always)
-fn rope_depth(cx: Rt, v: Val) -> u8 {
-    let d = cx.strs[v.payload()].depth
-    if d == STR_PREFIX { 0 } else { d }
-}
+fn rope_depth(cx: Rt, v: Val) -> u8 { cx.strs[v.payload()].depth }
 
 /// Concatenates two string values (JS_ConcatString).
 pub fn js_concat_str(mut cx: Rt, a: Val, b: Val) -> Val fails { Throw } {
@@ -257,17 +304,17 @@ pub fn js_concat_str(mut cx: Rt, a: Val, b: Val) -> Val fails { Throw } {
         if !ra {
             if la <= ROPE_SHORT2_LEN || can_append(cx, a, b) { return str_join(mut cx, a, b) }
         } else {
-            let r = cx.strs[a.payload()].right
+            let r = mk_str(cx.strs[a.payload()].b)
             if !is_rope(cx, r) && cx.str_len(r) <= ROPE_SHORT_LEN {
-                let l = cx.strs[a.payload()].left
+                let l = mk_str(cx.strs[a.payload()].a)
                 let r2 = str_join(mut cx, r, b)
                 return js_new_string_rope(mut cx, l, r2)
             }
         }
     } else if rb && !ra {
-        let l = cx.strs[b.payload()].left
+        let l = mk_str(cx.strs[b.payload()].a)
         if !is_rope(cx, l) && cx.str_len(l) <= ROPE_SHORT_LEN && la <= ROPE_SHORT2_LEN {
-            let r = cx.strs[b.payload()].right
+            let r = mk_str(cx.strs[b.payload()].b)
             let l2 = str_join(mut cx, a, l)
             return js_new_string_rope(mut cx, l2, r)
         }
@@ -288,40 +335,47 @@ pub fn js_concat_string3(mut cx: Rt, a: str, b: Val, c: str) -> Val needs { Host
     s.put(c)
     s.end(mut cx)
 }
-/// `a` can give its buffer to `a + b`.
+/// The text of `b` can be written behind that of `a`.
 @inline(always)
 fn can_append(cx: Rt, a: Val, b: Val) -> bool {
-    let x = a.payload()
-    let y = b.payload()
-    cx.strs[x].tail && cx.strs[x].depth == 0 && cx.strs[y].depth == 0 && x != y && cx.strs[x].wide == cx.strs[y].wide
+    let x = cx.strs[a.payload()]
+    let y = cx.strs[b.payload()]
+    let at = x.b.to_u64() + str_bytes(x)
+    x.depth == 0 && y.depth == 0 && x.wide == y.wide && at == cx.texts[x.a].b.len()
+        && (cx.texts[x.a].own || at + str_bytes(y) <= TEXT_BLOCK)
 }
-/// `a + b`, neither of them a rope.
+/// `a + b`, neither of them empty or a rope.
 fn str_join(mut cx: Rt, a: Val, b: Val) -> Val {
-    if can_append(cx, a, b) {
-        let x = a.payload()
-        let y = b.payload()
-        let bytes = std.mem.take(mut cx.strs[x].bytes)
-        let n = cx.strs[y].bytes.len()
-        if n == 1 { bytes.push(cx.strs[y].bytes[0]) } else { push_slice(mut bytes, cx.strs[y].bytes) }
-        let len = cx.strs[x].len + cx.strs[y].len
-        let wide = cx.strs[x].wide
-        let before = cx.alloc
-        let r = cx.new_str(Str { bytes: move bytes, len, wide, tail: true })
-        cx.alloc = before + STR_BYTES + n
-        cx.strs[x].left = r
-        cx.strs[x].depth = STR_PREFIX
-        return r
+    let x = cx.strs[a.payload()]
+    let y = cx.strs[b.payload()]
+    if x.wide != y.wide {
+        let n = x.len.to_u64() + y.len.to_u64()
+        let out = StrBuf { b: std.bytes.Bytes.with_capacity(n * 2), wide: true }
+        out.put_sv(cx.sv(a), 0, x.len.to_u64())
+        out.put_sv(cx.sv(b), 0, y.len.to_u64())
+        return out.end(mut cx)
     }
-    let sa = cx.sv(a)
-    let sb = cx.sv(b)
-    let wide = sa.wide || sb.wide
-    let n = sa.len() + sb.len()
-    let out = StrBuf { b: std.bytes.Bytes.with_capacity(if wide { n * 2 } else { n }), wide }
-    out.put_sv(sa, 0, sa.len())
-    out.put_sv(sb, 0, sb.len())
-    let r = out.end(mut cx)
-    cx.strs[r.payload()].tail = true
-    r
+    let nx = str_bytes(x)
+    let ny = str_bytes(y)
+    let len = x.len + y.len
+    let long = nx + ny > TEXT_LONG
+    cx.alloc += ny
+    if can_append(cx, a, b) && (cx.texts[x.a].own || !long) {
+        text_copy(mut cx, x.a, y.a, y.b.to_u64(), ny)
+        return cx.new_str(Str { a: x.a, b: x.b, len, wide: x.wide })
+    }
+    cx.alloc += nx
+    let c: u32 = 0
+    if long {
+        c = text_add(mut cx, Text { own: true })
+        cx.texts[c].b.reserve((nx + ny) * 2)
+    } else {
+        c = text_room(mut cx, nx + ny)
+    }
+    let at = cx.texts[c].b.len().to_u32()
+    text_copy(mut cx, c, x.a, x.b.to_u64(), nx)
+    text_copy(mut cx, c, y.a, y.b.to_u64(), ny)
+    cx.new_str(Str { a: c, b: at, len, wide: x.wide })
 }
 
 /// A rope of two not empty strings whose total length is allowed.
@@ -330,7 +384,7 @@ fn js_new_string_rope(mut cx: Rt, a: Val, b: Val) -> Val {
     let da = rope_depth(cx, a)
     let db = rope_depth(cx, b)
     let depth = (if da > db { da } else { db }) + 1
-    let r = cx.new_str(Str { len, left: a, right: b, depth })
+    let r = cx.new_str(Str { len, a: a.payload(), b: b.payload(), depth })
     if depth > ROPE_MAX_DEPTH { return js_rebalance_string_rope(mut cx, r) }
     r
 }
@@ -347,8 +401,8 @@ fn js_rebalance_string_rope(mut cx: Rt, rope: Val) -> Val {
     let todo: Vec<Val> = [rope]
     while todo.try_pop() is .Some(v) {
         if is_rope(cx, v) {
-            todo.push(cx.strs[v.payload()].right)
-            todo.push(cx.strs[v.payload()].left)
+            todo.push(mk_str(cx.strs[v.payload()].b))
+            todo.push(mk_str(cx.strs[v.payload()].a))
             continue
         }
         let len = cx.str_len(v)
@@ -412,6 +466,11 @@ pub fn js_sub_string(mut cx: Rt, v: Val, from: u32, to: u32) -> Val {
     let _ = cx.flat(v)
     if from == 0 && to == cx.str_len(v) { return v }
     if from >= to { return cx.empty() }
+    let s = cx.strs[v.payload()]
+    if !s.wide {
+        if to - from == 1 { return cx.str_char(cx.sv(v).at(from.to_u64())) }
+        if !cx.texts[s.a].own { return cx.new_str(Str { a: s.a, b: s.b + from, len: to - from }) }
+    }
     let out = StrBuf {}
     out.put_sv(cx.sv(v), from.to_u64(), to.to_u64())
     out.end(mut cx)

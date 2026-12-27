@@ -1,27 +1,40 @@
 namespace js
 
-/// A heap string. Flat strings hold Latin-1 bytes, or UTF-16 code units as little-endian pairs
-/// when `wide`. A rope (`depth > 0`) has empty `bytes` and two halves; `Rt.flat` flattens it.
-/// A string of depth `STR_PREFIX` has empty `bytes` too: its text is the start of that of `left`,
-/// which got its buffer to append to it. `Rt.sv` reads it like a flat one.
+/// A heap string: a run of bytes in `Rt.texts`, Latin-1 or, when `wide`, UTF-16 code units as
+/// little-endian pairs. A rope (`depth > 0`) has two halves instead; `Rt.flat` flattens it.
+@derive(Copy)
 pub struct Str {
-    pub bytes: Vec<u8> = []
+    /// The text block, or the left half of a rope.
+    pub a: u32 = 0
+    /// The offset in the text block, or the right half of a rope.
+    pub b: u32 = 0
     /// In code units.
     pub len: u32 = 0
     /// 0: not computed.
     pub hash: u32 = 0
     /// The string's atom, 0 when it has none.
     pub atom: u32 = 0
-    pub left: Val = UNDEFINED
-    pub right: Val = UNDEFINED
     pub wide: bool = false
     pub depth: u8 = 0
     pub mark: bool = false
     pub live: bool = true
-    /// Made by concatenation: appending to it may take its buffer.
-    pub tail: bool = false
 }
-pub const STR_PREFIX: u8 = 255
+
+/// A block of string text. Many short strings share one of `TEXT_BLOCK` bytes; a text longer than
+/// `TEXT_LONG` has its `own`. Text is only ever added at the end, so strings can overlap: `s + t`
+/// and `s` when `s` was the last one, or a string and a part of it.
+pub struct Text {
+    pub b: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub own: bool = false
+    /// For the collector: bytes of live strings, where the last one ends, and that the block is
+    /// about to be emptied.
+    pub live: u64 = 0
+    pub end: u64 = 0
+    pub move_out: bool = false
+}
+/// Less than 64 KB with the allocator's guard bytes.
+pub const TEXT_BLOCK: u64 = 65528
+pub const TEXT_LONG: u64 = 4096
 
 pub const ATOM_FREE: u8 = 0
 pub const ATOM_STRING: u8 = 1
@@ -315,6 +328,13 @@ pub struct Rt {
     pub objs_free: Vec<u32> = []
     pub strs: Vec<Str> = []
     pub strs_free: Vec<u32> = []
+    /// Text of strings. Block 0 is empty.
+    pub texts: Vec<Text> = []
+    /// Entries of `texts` without a buffer, and empty shared blocks.
+    pub texts_free: Vec<u32> = []
+    pub texts_spare: Vec<u32> = []
+    /// The shared block that gets new text.
+    pub text_cur: u32 = 0
     pub slots: Vec<Val> = []
     /// Free property blocks by log2 size.
     pub slots_free: Vec<Vec<u32>> = []
@@ -425,7 +445,7 @@ pub fn Rt.keep_atom(mut cx: Rt, atom: u32) -> u32 {
 pub fn Rt.charge(mut cx: Rt, bytes: u64) { cx.alloc += bytes }
 
 pub const OBJ_BYTES: u64 = 64
-pub const STR_BYTES: u64 = 80
+pub const STR_BYTES: u64 = 28
 
 /// A new object with `shape`, which gets one more reference.
 pub fn Rt.new_obj(mut cx: Rt, shape: u32, class: u16) -> u32 {
@@ -437,6 +457,7 @@ pub fn Rt.new_obj(mut cx: Rt, shape: u32, class: u16) -> u32 {
         cx.objs[i] = move o
         h = i
     } else {
+        if cx.objs.len() == cx.objs.cap() { pool_grow(mut cx.objs) }
         cx.objs.push(move o)
         h = (cx.objs.len() - 1).to_u32()
     }
@@ -471,6 +492,7 @@ pub fn Rt.grow_slots(mut cx: Rt, h: u32, n: u64) {
         at = i
     } else {
         at = cx.slots.len().to_u32()
+        if cx.slots.len() + size > cx.slots.cap() { pool_grow(mut cx.slots) }
         for _ in 0..size { cx.slots.push(UNDEFINED) }
     }
     if old_cap != 0 {
@@ -535,6 +557,14 @@ pub fn Rt.new_nat(mut cx: Rt, r: NatInfo) -> u32 {
     (cx.nats.len() - 1).to_u32()
 }
 
+/// Makes room in a pool that is full. A big one gets much more room than it uses: memory that is
+/// never touched costs nothing, and every move to a larger block costs its size twice.
+@inline(never)
+fn pool_grow<T: ?Discard>(mut v: Vec<T>) {
+    let n = v.len()
+    if n >= 16384 { v.reserve(if n < 8388608 { n * 7 } else { n }) }
+}
+
 /// Appends `xs` to `v`.
 pub fn push_slice(mut v: Vec<u8>, xs: [u8]) {
     let at = v.len()
@@ -585,6 +615,8 @@ pub fn Rt.bare() -> Rt {
     let cx = Rt {}
     cx.objs.push(Obj {})
     cx.strs.push(Str {})
+    cx.texts.push(Text {})
+    text_next(mut cx)
     cx.slots.push(UNDEFINED)
     cx.vrefs.push(VarRef {})
     cx.getsets.push(GetSet {})
