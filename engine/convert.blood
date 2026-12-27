@@ -129,7 +129,7 @@ pub fn js_atof(mut cx: Rt, s: [u8], at: u32, radix1: i32, flags: u32) -> (Val, u
         }
         if found && to_digit(ch_at(s, p)) >= radix { return (nan, p.to_u32()) }
     } else if (flags & ATOD_INT_ONLY) == 0 && !big && starts_at(s, p, "Infinity") {
-        let d = 1.0 / 0.0
+        let d: f64 = 1.0 / 0.0
         return (mk_f64(if neg { -d } else { d }), (p + 8).to_u32())
     }
     if radix == 0 { radix = 10 }
@@ -276,7 +276,7 @@ pub fn js_to_int64(mut cx: Rt, v: Val) -> i64 needs { Host } fails { Throw } {
 }
 /// As `js_to_int64`, and accepts BigInts.
 pub fn js_to_int64_ext(mut cx: Rt, v: Val) -> i64 needs { Host } fails { Throw } {
-    if v.is_bigint() { return js_to_bigint64(mut cx, v)? }
+    if v.is_bigint() { return js_to_big_int64(mut cx, v)? }
     js_to_int64(mut cx, v)?
 }
 /// Truncated and limited to the i32 range.
@@ -324,7 +324,7 @@ pub fn js_to_uint8_clamp(mut cx: Rt, v: Val) -> i32 needs { Host } fails { Throw
 
 /// The value as an array length; throws a RangeError when it is not one.
 pub fn js_to_array_length(mut cx: Rt, v: Val, is_array_ctor: bool) -> u32 needs { Host } fails { Throw } {
-    let d = 0.0
+    let d: f64 = 0.0
     if v.is_number() {
         d = v.num()
     } else if is_array_ctor || v.is_bool() || v.is_null() {

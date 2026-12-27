@@ -300,7 +300,7 @@ fn js_run(mut cx: Rt) -> Val needs { Host } fails { Throw } {
                     cx.stack[sp - 2] = mk_i64(a.as_int().to_i64() - b.as_int().to_i64())
                 } else {
                     sync(mut cx, sp, pc)
-                    cx.stack[sp - 2] = js_arith_slow(mut cx, op, a, b)?
+                    cx.stack[sp - 2] = js_binary_arith_slow(mut cx, op, a, b)?
                 }
                 sp -= 1
             },
@@ -453,49 +453,4 @@ fn js_run(mut cx: Rt) -> Val needs { Host } fails { Throw } {
         }
     }
     UNDEFINED
-}
-
-@inline(never)
-fn js_add_slow(mut cx: Rt, a: Val, b: Val) -> Val needs { Host } fails { Throw } {
-    if a.is_str() || b.is_str() || a.is_obj() || b.is_obj() {
-        let x = js_to_string(mut cx, a)?
-        let y = js_to_string(mut cx, b)?
-        return js_concat_str(mut cx, x, y)?
-    }
-    let x = js_to_number(mut cx, a)?
-    let y = js_to_number(mut cx, b)?
-    mk_num(x.num() + y.num())
-}
-@inline(never)
-fn js_arith_slow(mut cx: Rt, op: u8, a: Val, b: Val) -> Val needs { Host } fails { Throw } {
-    let x = js_to_number(mut cx, a)?.num()
-    let y = js_to_number(mut cx, b)?.num()
-    mk_num(match op {
-        OP_sub => x - y,
-        OP_mul => x * y,
-        OP_div => x / y,
-        _ => x - (x / y).trunc() * y,
-    })
-}
-@inline(never)
-fn js_relational_slow(mut cx: Rt, op: u8, a: Val, b: Val) -> Val needs { Host } fails { Throw } {
-    let x = js_to_number(mut cx, a)?.num()
-    let y = js_to_number(mut cx, b)?.num()
-    mk_bool(match op {
-        OP_lt => x < y,
-        OP_lte => x <= y,
-        OP_gt => x > y,
-        _ => x >= y,
-    })
-}
-pub fn js_strict_eq(mut cx: Rt, a: Val, b: Val) -> bool {
-    if a.is_number() && b.is_number() { return a.num() == b.num() }
-    if a.is_str() && b.is_str() {
-        if a == b { return true }
-        if cx.str_len(a) != cx.str_len(b) { return false }
-        let _ = cx.flat(a)
-        let _ = cx.flat(b)
-        return sv_eq(cx.sv(a), cx.sv(b))
-    }
-    a == b
 }
