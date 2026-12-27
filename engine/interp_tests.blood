@@ -293,7 +293,7 @@ test "language" {
     check_script(LANGUAGE_SRC, LANGUAGE_OUT)
 }
 
-const ITERATORS_AND_CLASSES_SRC: [str; 59] = [
+const ITERATORS_AND_CLASSES_SRC: [str; 62] = [
     "function T(n,f){ try{ var r=f(); print(n,r) }catch(e){ print(n,'EX',typeof e=='object'?e.name+': '+e.message:e) } }\n",
     "T('dead',()=>{ var r; function* g(){ try{ yield 1 }finally{ yield 2 } } var i=g(); i.next(); r=i.return(5); return r.value+','+r.done+','+i.next().value });\n",
     "T('starret',()=>{ function* a(){ try{ yield 1 }finally{ print('af') } } function* b(){ yield* a() } var i=b(); i.next(); return i.return(3).value });\n",
@@ -353,8 +353,11 @@ const ITERATORS_AND_CLASSES_SRC: [str; 59] = [
     "T('bigops',()=>(5n*3n)+','+(-7n/2n)+','+(7n%4n)+','+(1n<<65n)+','+(5n&3n)+','+(-5n>>1n)+','+(~5n)+','+(5n==5)+','+(5n<6));\n",
     "T('comparechain',()=>1<2<3);\n",
     "T('void',()=>{ function f(){} ; return f() });\n",
+    "T('hoisted',()=>{ var r=[]; for(let i=0;i<3;i++){ let k=i; r[i]=hh; function hh(){ return k } } return r[0]()+','+r[1]()+','+r[2]() });\n",
+    "T('hoistedtdz',()=>{ { function hh(){ return k } var f=hh; try{ f() }catch(e){ print(e.message) } let k=4; return f() } });\n",
+    "T('usingc',()=>{ return typeof hh2; { function hh2(){} } });\n",
 ]
-const ITERATORS_AND_CLASSES_OUT: [str; 64] = [
+const ITERATORS_AND_CLASSES_OUT: [str; 68] = [
     "dead 2,false,5",
     "af",
     "starret 3",
@@ -419,6 +422,10 @@ const ITERATORS_AND_CLASSES_OUT: [str; 64] = [
     "bigops 15,-3,3,36893488147419103232,1,-3,-6,true,true",
     "comparechain true",
     "void undefined",
+    "hoisted 0,1,2",
+    "k is not initialized",
+    "hoistedtdz 4",
+    "usingc undefined",
 ]
 
 test "iterators and classes" {
