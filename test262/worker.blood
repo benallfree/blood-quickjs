@@ -55,12 +55,12 @@ fn run_test(w: Worker, filename: str, index: u64) -> Answer needs { std.sys.Stdi
     let ok = true
     let memory: u64 = 0
     if t.use_nostrict {
-        let o = run_test_buf(w, t, filename, harness, bytes, src, false, mut r, mut memory)
+        let o = run_test_buf(w, t, filename, harness, src, false, mut r, mut memory)
         ok = o.ok
         if w.conf.verbose { report_run(mut r, w.error_file, filename, src, false, t.is_negative, o) }
     }
     if t.use_strict && ok {
-        let o = run_test_buf(w, t, filename, harness, bytes, src, true, mut r, mut memory)
+        let o = run_test_buf(w, t, filename, harness, src, true, mut r, mut memory)
         ok = o.ok
         if w.conf.verbose { report_run(mut r, w.error_file, filename, src, true, t.is_negative, o) }
     }
@@ -79,7 +79,7 @@ fn run_fake(src: str) -> Outcome needs { std.sys.Clock } {
         return Outcome { ok: v[i] == 0 }
     }
     if s == "hang" {
-        while true { std.sys.Clock.sleep(std.time.Duration.from_secs(1)) }
+        while true { std.sys.Clock.sleep(std.time.seconds(1)) }
     }
     Outcome { ok: false, msg: .Some("Error: $s"), error_line: .Some(1) }
 }

@@ -1,0 +1,93 @@
+namespace run262
+
+const JS_HEAP_LIMIT: u64 = 2_000_000_000
+
+/// Runs a test once, in a runtime of its own.
+fn run_test_buf(w: Worker, t: TestInfo, filename: str, harness: str, src: str, is_strict: bool, mut r: Report, mut memory: u64) -> Outcome needs { std.sys.Fs, std.sys.Clock } {
+    if w.fake { return run_fake(src) }
+    let st = std.sync.Mutex.new(HostState { show: w.show, filename: filename.clone() })
+    let cx = js.js_new_runtime()
+    cx.mem_limit = JS_HEAP_LIMIT
+    let o = provide { TestHost(st) } { run_in(mut cx, st, t, filename, harness, src, is_strict) }
+    memory = std.num.max(memory, cx.live_bytes + cx.alloc)
+    let h = std.sync.Mutex.into_inner(move st)
+    r.text.push(h.out)
+    o
+}
+
+priv fn run_in(mut cx: js.Rt, st: std.sync.Mutex<HostState>, t: TestInfo, filename: str, harness: str, src: str, is_strict: bool) -> Outcome needs { std.sys.Fs, js.Host } {
+    let _ = js.js_new_context(mut cx)
+    let _ = add_helpers1(mut cx)
+    cx.release(0)
+    for i in 0..t.includes.len() {
+        let path = compose_path(harness, t.includes[i])
+        let b = std.sys.Fs.read(path) catch {
+            std.sys.IoError { .. } => { return Outcome { ok: false, msg: .Some("cannot load $path") } }
+        }
+        let inc = std.text.from_utf8_lossy(b)
+        try { let _ = js.js_eval(mut cx, inc, path, js.EVAL_TYPE_GLOBAL)? } catch {
+            js.Throw {} => {
+                let e = take_error(mut cx, path)
+                return Outcome { ok: false, msg: .Some("error including $path: ${e.msg ?? ""}") }
+            }
+        }
+        cx.release(0)
+    }
+    st.with { mut h => h.async_done = 0 }
+    let flags = if t.is_module { js.EVAL_TYPE_MODULE } else { js.EVAL_TYPE_GLOBAL }
+    if is_strict { flags |= js.EVAL_STRICT }
+    try {
+        eval_test(mut cx, st, t, filename, src, flags)?
+        Outcome { ok: !t.is_negative }
+    } catch {
+        js.Throw {} => {
+            let o = take_error(mut cx, filename)
+            if t.is_negative {
+                let msg = o.msg ?? ""
+                o.ok = match t.error_type { .Some(e) => error_class(msg) == e, .None => true }
+            }
+            o
+        }
+    }
+}
+
+/// Evaluates the test and runs its jobs.
+priv fn eval_test(mut cx: js.Rt, st: std.sync.Mutex<HostState>, t: TestInfo, filename: str, src: str, flags: u32) needs { js.Host } fails { js.Throw } {
+    let v = js.js_eval(mut cx, src, filename, flags)?
+    if !t.is_async && !t.is_module { return }
+    let promise = cx.root(v)
+    loop {
+        let ran = js.js_execute_pending_job(mut cx)?
+        cx.release(0)
+        let delay = js.js_atomics_poll_waiters(mut cx)
+        if ran { continue }
+        if delay < 0 { break }
+        js.Host.sleep_ns(std.num.min(delay.to_u64(), 10) * 1_000_000)
+    }
+    if t.is_async {
+        if st.with({ mut h => h.async_done }) != 1 { fail cx.type_error("$$DONE() not called") }
+        return
+    }
+    let p = cx.rooted(promise)
+    let state = js.js_promise_state(cx, p)
+    if state == js.PROMISE_REJECTED { fail cx.throw(js.js_promise_result(cx, p)) }
+    if state != js.PROMISE_FULFILLED { fail cx.type_error("promise is pending") }
+}
+
+/// The pending exception as a failed outcome.
+priv fn take_error(mut cx: js.Rt, filename: str) -> Outcome needs { js.Host } {
+    let e = cx.take_exc()
+    let o = Outcome { ok: false }
+    if cx.class_of(e) == js.CL_ERROR {
+        let a = cx.atom("stack")
+        let s = js.js_get_property(mut cx, e, a) catch { js.Throw {} => clear(mut cx) }
+        if s.is_str() { o.error_line = stack_line(cx.text(s), filename) }
+    }
+    let m = js.js_to_string(mut cx, e) catch { js.Throw {} => clear(mut cx) }
+    o.msg = .Some(if m.is_str() { cx.text(m) } else { "exception" })
+    o
+}
+priv fn clear(mut cx: js.Rt) -> js.Val {
+    let _ = cx.take_exc()
+    js.UNDEFINED
+}
