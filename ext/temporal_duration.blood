@@ -757,6 +757,10 @@ fn duration_sign(d: DurationData) -> i32 {
 }
 fn duration_is_too_long(ns: I128) -> bool { ns.abs().ge(i128(DURATION_MAX_SECONDS + 1).muli(1000000000)) }
 
+/// Halves go up in the mode "halfExpand", also for negative values.
+fn round_int128_to_increment(x: I128, increment: I128, mode: i32) -> I128 {
+    ti_round_to_increment128(x, increment, if mode == ROUND_HALF_EXPAND { ROUND_HALF_CEIL } else { mode })
+}
 fn js_duration_to_string(mut cx: js.Rt, s: DurationData, options: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
     ti_validate_options_object(mut cx, options)?
     let precision: i32 = -1
@@ -777,7 +781,7 @@ fn js_duration_to_string(mut cx: js.Rt, s: DurationData, options: js.Val) -> js.
         let increment: i64 = 1000000000
         for _ in 0..precision.to_u64() { increment = increment / 10 }
         let largest_unit = duration_get_largest_unit(d)
-        let rounded_ns = ti_round_to_increment128(day_time_to_ns(DurationData {
+        let rounded_ns = round_int128_to_increment(day_time_to_ns(DurationData {
             hours: d.hours, minutes: d.minutes, seconds: d.seconds, milliseconds: d.milliseconds, microseconds: d.microseconds, nanoseconds: d.nanoseconds
         }), i128(increment), mode)
         if duration_is_too_long(rounded_ns) { fail cx.range_error("rounded duration out of range") }
