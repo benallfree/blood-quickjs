@@ -614,7 +614,7 @@ priv const JS_STRING_FUNCS: [Def; 3] = [
     Def { name: "raw", id: STRING_ID + 3, len: 1 },
 ]
 
-priv const JS_STRING_PROTO_FUNCS: [Def; 52] = [
+priv const JS_STRING_PROTO_FUNCS: [Def; 50] = [
     Def { name: "length", kind: DEF_NUM, flags: PF_CONFIGURABLE },
     Def { name: "at", id: STRING_ID + 4, len: 1, magic: 1 },
     Def { name: "charCodeAt", id: STRING_ID + 5, len: 1 },
@@ -665,10 +665,12 @@ priv const JS_STRING_PROTO_FUNCS: [Def; 52] = [
     Def { name: "strike", id: STRING_ID + 47, magic: 10 },
     Def { name: "sub", id: STRING_ID + 48, magic: 11 },
     Def { name: "sup", id: STRING_ID + 49, magic: 12 },
+]
+
+priv const JS_STRING_PROTO_NORMALIZE: [Def; 2] = [
     Def { name: "normalize", id: STRING_ID + 50 },
     Def { name: "localeCompare", id: STRING_ID + 51, len: 1 },
 ]
-
 priv const JS_STRING_ITERATOR_PROTO_FUNCS: [Def; 2] = [
     Def { name: "next", id: STRING_ID + 52, cf: CF_ITERATOR_NEXT },
     Def { name: "[Symbol.toStringTag]", kind: DEF_STR, flags: PF_CONFIGURABLE, s: "String Iterator" },
@@ -718,6 +720,7 @@ priv const HTML_ATTRS: [str; 13] = ["name", "", "", "", "", "color", "size", "",
 pub fn b_string_init(mut cx: Rt) {
     let _ = js_new_cconstructor(mut cx, CL_STRING, "String", STRING_ID, 1, CF_CTOR_OR_FUNC, 0, UNDEFINED,
         JS_STRING_FUNCS, JS_STRING_PROTO_FUNCS, NEW_CTOR_PROTO_CLASS)
+    js_set_property_function_list(mut cx, cx.class_proto(CL_STRING), JS_STRING_PROTO_NORMALIZE)
     cx.objs[cx.class_proto(CL_STRING).payload()].vals = [cx.empty()]
     let p = js_new_object_proto(mut cx, cx.class_proto(CL_ITERATOR))
     js_set_property_function_list(mut cx, p, JS_STRING_ITERATOR_PROTO_FUNCS)
