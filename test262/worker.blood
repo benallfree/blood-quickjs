@@ -27,6 +27,7 @@ struct Worker {
     show: bool = false
     /// Files are commands to the worker, not JavaScript. It tests the pool.
     fake: bool = false
+    time_zone: str = "UTC"
 }
 
 /// Runs one test file, in the modes that the settings and the file ask for.

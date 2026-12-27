@@ -1,0 +1,1081 @@
+namespace temporal
+
+@overflow(wrap)
+fn duration_neg(d: DurationData) -> DurationData {
+    DurationData {
+        years: -d.years, months: -d.months, weeks: -d.weeks, days: -d.days, hours: -d.hours, minutes: -d.minutes, seconds: -d.seconds
+        milliseconds: -d.milliseconds, microseconds: d.microseconds.neg(), nanoseconds: d.nanoseconds.neg()
+    }
+}
+fn duration_is_zero(d: DurationData) -> bool { d == DurationData {} }
+/// Gives the fields that may exceed 2^53 the value they have as doubles.
+fn duration_round_fields_to_float64(mut d: DurationData) {
+    d.milliseconds = d.milliseconds.to_f64().to_i64()
+    d.microseconds = i128_from_f64(d.microseconds.f64())
+    d.nanoseconds = i128_from_f64(d.nanoseconds.f64())
+}
+fn duration_get_largest_unit(d: DurationData) -> i32 {
+    if d.years != 0 { return TI_UNIT_YEAR }
+    if d.months != 0 { return TI_UNIT_MONTH }
+    if d.weeks != 0 { return TI_UNIT_WEEK }
+    if d.days != 0 { return TI_UNIT_DAY }
+    if d.hours != 0 { return TI_UNIT_HOUR }
+    if d.minutes != 0 { return TI_UNIT_MINUTE }
+    if d.seconds != 0 { return TI_UNIT_SECOND }
+    if d.milliseconds != 0 { return TI_UNIT_MILLISECOND }
+    if !d.microseconds.is_zero() { return TI_UNIT_MICROSECOND }
+    TI_UNIT_NANOSECOND
+}
+pub fn js_create_duration(mut cx: js.Rt, d: DurationData) -> js.Val needs { js.Host } fails { js.Throw } { new_duration(mut cx, js.UNDEFINED, d)? }
+
+/// The integer a value converts to, below `limit` in size.
+fn integral(mut cx: js.Rt, v: js.Val, limit: f64) -> f64 needs { js.Host } fails { js.Throw } {
+    let d = js.js_to_float64(mut cx, v)?
+    if !is_finite(d) || d.floor() != d { fail cx.range_error("value must be an integer") }
+    if d >= limit || d < -limit { fail cx.range_error("value out of range") }
+    d
+}
+/// 0 if it is undefined.
+fn to_integer_if_integral(mut cx: js.Rt, v: js.Val) -> i64 needs { js.Host } fails { js.Throw } {
+    if v.is_undef() { return 0 }
+    integral(mut cx, v, 9223372036854775808.0)?.to_i64()
+}
+fn to_integer_if_integral128(mut cx: js.Rt, v: js.Val) -> I128 needs { js.Host } fails { js.Throw } {
+    if v.is_undef() { return I128_ZERO }
+    i128_from_f64(integral(mut cx, v, 170141183460469231731687303715884105728.0)?)
+}
+
+const DURATION_MAX_SECONDS: i64 = 9007199254740991
+
+/// The signs of the fields, from years to nanoseconds.
+fn field_signs(d: DurationData) -> [i32; 10] {
+    [sign_of(d.years), sign_of(d.months), sign_of(d.weeks), sign_of(d.days), sign_of(d.hours), sign_of(d.minutes), sign_of(d.seconds), sign_of(d.milliseconds), d.microseconds.sign(), d.nanoseconds.sign()]
+}
+pub fn duration_has_mixed_signs(d: DurationData) -> bool {
+    let sign: i32 = 0
+    for s in field_signs(d) {
+        if s != 0 {
+            if sign == 0 { sign = s } else if s != sign { return true }
+        }
+    }
+    false
+}
+fn outside(v: i64, max: i64) -> bool { v < -max || v > max }
+@overflow(wrap)
+fn abs64(v: i64) -> i64 { if v < 0 { -v } else { v } }
+/// Whether a field or the total is too large. The fields have no mixed signs.
+@overflow(wrap)
+pub fn duration_is_out_of_range(d: DurationData) -> bool {
+    if outside(d.years, 4294967295) || outside(d.months, 4294967295) || outside(d.weeks, 4294967295) { return true }
+    // these limits prevent overflow of the total
+    if outside(d.days, 104249991374) || outside(d.hours, 2501999792983) || outside(d.minutes, 150119987579016) || outside(d.seconds, DURATION_MAX_SECONDS) { return true }
+    let secs = abs64(d.days) * 86400 + abs64(d.hours) * 3600 + abs64(d.minutes) * 60 + abs64(d.seconds)
+    let abs_ms = abs64(d.milliseconds)
+    let (us_secs, us) = d.microseconds.abs().div_rem(i128(1000000))
+    let (ns_secs, ns) = d.nanoseconds.abs().div_rem(i128(1000000000))
+    let n = abs_ms % 1000 * 1000000 + us.i64() * 1000 + ns.i64()
+    secs += abs_ms / 1000 + us_secs.i64() + ns_secs.i64() + n / 1000000000
+    secs > DURATION_MAX_SECONDS
+}
+fn round_half_away_from_zero(x: f64) -> i64 { if x >= 0.0 { (x + 0.5).floor().to_i64() } else { (x - 0.5).ceil().to_i64() } }
+
+/// The whole part, and `frac` times the fraction.
+fn whole_and_rest(x: f64, frac: f64) -> (i64, f64) {
+    let w = x.floor().to_i64()
+    (w, (x - w.to_f64()) * frac)
+}
+/// `v` split into a carry in thousands and a rest of 0 to 999.
+@overflow(wrap)
+fn carry_1000(v: I128) -> (I128, I128) {
+    if v.ge(i128(1000)) { return v.div_rem(i128(1000)) }
+    if v.sign() >= 0 { return (I128_ZERO, v) }
+    let r = v.remi(1000).addi(1000)
+    let q = v.subi(999).divi(1000)
+    if r == i128(1000) { (q.addi(1), I128_ZERO) } else { (q, r) }
+}
+/// Moves the fractions of units to the units below them.
+@overflow(wrap)
+fn distribute_fractional_time(hours: f64, minutes: f64, seconds: f64, milliseconds: f64, microseconds: f64, nanoseconds: f64, mut out: DurationData) {
+    let (h, m1) = whole_and_rest(hours, 60.0)
+    let (m, s1) = whole_and_rest(minutes + m1, 60.0)
+    let (s, ms1) = whole_and_rest(seconds + s1, 1000.0)
+    let (ms, us1) = whole_and_rest(milliseconds + ms1, 1000.0)
+    let (us, ns1) = whole_and_rest(microseconds + us1, 1000.0)
+    let (c1, ns) = carry_1000(i128(round_half_away_from_zero(nanoseconds + ns1)))
+    let (c2, us2) = carry_1000(i128(us).add(c1))
+    let (c3, ms2) = carry_1000(i128(ms + c2.i64()))
+    out.hours = h
+    out.minutes = m
+    out.seconds = s + c3.i64()
+    out.milliseconds = ms2.i64()
+    out.microseconds = us2
+    out.nanoseconds = ns
+}
+
+/// The value of the digits at the start of `s`, or the largest integer.
+fn leading_int(s: str) -> i64 {
+    let n: i64 = 0
+    for i in 0..s.len() {
+        if !is_digit(s, i) { break }
+        let d = digit(s, i).to_i64()
+        if n > (std.i64.MAX - d) / 10 { return std.i64.MAX }
+        n = n * 10 + d
+    }
+    n
+}
+fn invalid_duration(mut cx: js.Rt) -> js.Throw { cx.range_error("invalid duration string") }
+/// Position of a unit letter in the order Y M W D T H M S, or -1.
+fn duration_unit_rank(c: u8, in_time: bool) -> i32 {
+    match lower(c) {
+        'h' if in_time => 4,
+        'm' if in_time => 5,
+        's' if in_time => 6,
+        'y' if !in_time => 0,
+        'm' if !in_time => 1,
+        'w' if !in_time => 2,
+        'd' if !in_time => 3,
+        _ => -1,
+    }
+}
+pub fn js_parse_duration_string(mut cx: js.Rt, s: str) -> DurationData fails { js.Throw } {
+    let out = DurationData {}
+    let has_t = false
+    let last_rank: i32 = -1
+    let hours = 0.0
+    let minutes = 0.0
+    let seconds = 0.0
+    let milliseconds = 0.0
+    let microseconds = 0.0
+    let nanoseconds = 0.0
+    let has_minutes = false
+    let has_seconds = false
+    let frac_hours = false
+    let frac_minutes = false
+    let negative = at(s, 0) == '-'
+    let p: u64 = if negative || at(s, 0) == '+' { 1 } else { 0 }
+    if lower(at(s, p)) != 'p' { fail invalid_duration(mut cx) }
+    p += 1
+    while at(s, p) != 0 {
+        if lower(at(s, p)) == 't' {
+            if has_t { fail invalid_duration(mut cx) }
+            has_t = true
+            p += 1
+            continue
+        }
+        if !is_digit(s, p) { fail invalid_duration(mut cx) }
+        let num_buf = ""
+        while is_digit(s, p) || at(s, p) == '.' || at(s, p) == ',' {
+            if num_buf.len() < 63 { num_buf.push(if is_digit(s, p) { s[p..p + 1] } else { "." }) }
+            p += 1
+        }
+        let num_len = num_buf.len()
+        if num_len >= 63 || num_buf.ends_with(".") { fail invalid_duration(mut cx) }
+        let dot = index_of(num_buf, 0, '.')
+        if dot is .Some(i) {
+            if index_of(num_buf, i + 1, '.').is_some() { fail invalid_duration(mut cx) }
+        }
+        let num = std.num.parse_f64(num_buf) ?? 0.0
+        let rank = duration_unit_rank(at(s, p), has_t)
+        if rank < 0 || rank <= last_rank { fail invalid_duration(mut cx) }
+        last_rank = rank
+        let whole = num.floor() == num
+        if rank < 4 && !whole { fail invalid_duration(mut cx) }
+        match rank {
+            0 => { out.years = num.to_i64() },
+            1 => { out.months = num.to_i64() },
+            2 => { out.weeks = num.to_i64() },
+            3 => { out.days = num.to_i64() },
+            4 => {
+                frac_hours = !whole
+                hours = num
+            },
+            5 => {
+                has_minutes = true
+                frac_minutes = !whole
+                minutes = num
+            },
+            _ => {
+                has_seconds = true
+                let int_len = num_len
+                let frac: i64 = 0
+                if dot is .Some(i) {
+                    let frac_digits = num_len - i - 1
+                    if frac_digits > 9 { fail invalid_duration(mut cx) }
+                    // the integer part is read apart, to avoid double rounding
+                    int_len = std.num.min(i, 31)
+                    let frac_buf = num_buf[int_len + 1..int_len + 1 + frac_digits].clone()
+                    while frac_buf.len() < 9 { frac_buf.push("0") }
+                    frac = leading_int(frac_buf)
+                }
+                let int_sec = leading_int(num_buf[0..int_len])
+                if int_sec > DURATION_MAX_SECONDS { fail cx.range_error("duration out of range") }
+                seconds = int_sec.to_f64()
+                milliseconds = (frac / 1000000).to_f64()
+                microseconds = (frac / 1000 % 1000).to_f64()
+                nanoseconds = (frac % 1000).to_f64()
+            },
+        }
+        p += 1
+    }
+    if last_rank < 0 || (has_t && last_rank < 4) { fail invalid_duration(mut cx) }
+    // nothing may follow a fractional unit
+    if (frac_hours && (has_minutes || has_seconds)) || (frac_minutes && has_seconds) { fail invalid_duration(mut cx) }
+    distribute_fractional_time(hours, minutes, seconds, milliseconds, microseconds, nanoseconds, mut out)
+    if negative { duration_neg(out) } else { out }
+}
+
+/// `old` if the property is undefined, else its value; `has_any` becomes true then.
+fn read_duration_property(mut cx: js.Rt, obj: js.Val, name: str, old: i64, mut has_any: bool) -> i64 needs { js.Host } fails { js.Throw } {
+    let v = get_prop(mut cx, obj, name)?
+    if v.is_undef() { return old }
+    has_any = true
+    to_integer_if_integral(mut cx, v)?
+}
+fn read_duration_property128(mut cx: js.Rt, obj: js.Val, name: str, old: I128, mut has_any: bool) -> I128 needs { js.Host } fails { js.Throw } {
+    let v = get_prop(mut cx, obj, name)?
+    if v.is_undef() { return old }
+    has_any = true
+    to_integer_if_integral128(mut cx, v)?
+}
+/// Replaces the fields of `d` that `obj` has. They are read in alphabetical order.
+fn read_duration_properties(mut cx: js.Rt, obj: js.Val, mut d: DurationData) needs { js.Host } fails { js.Throw } {
+    let has_any = false
+    d.days = read_duration_property(mut cx, obj, "days", d.days, mut has_any)?
+    d.hours = read_duration_property(mut cx, obj, "hours", d.hours, mut has_any)?
+    d.microseconds = read_duration_property128(mut cx, obj, "microseconds", d.microseconds, mut has_any)?
+    d.milliseconds = read_duration_property(mut cx, obj, "milliseconds", d.milliseconds, mut has_any)?
+    d.minutes = read_duration_property(mut cx, obj, "minutes", d.minutes, mut has_any)?
+    d.months = read_duration_property(mut cx, obj, "months", d.months, mut has_any)?
+    d.nanoseconds = read_duration_property128(mut cx, obj, "nanoseconds", d.nanoseconds, mut has_any)?
+    d.seconds = read_duration_property(mut cx, obj, "seconds", d.seconds, mut has_any)?
+    d.weeks = read_duration_property(mut cx, obj, "weeks", d.weeks, mut has_any)?
+    d.years = read_duration_property(mut cx, obj, "years", d.years, mut has_any)?
+    if !has_any { fail cx.type_error("no duration properties found") }
+}
+/// The range is not checked.
+pub fn js_to_temporal_duration(mut cx: js.Rt, item: js.Val) -> DurationData needs { js.Host } fails { js.Throw } {
+    if item.is_obj() {
+        if get_duration(cx, item) is .Some(s) { return s }
+        let d = DurationData {}
+        read_duration_properties(mut cx, item, mut d)?
+        if duration_has_mixed_signs(d) { fail cx.range_error("mixed-sign duration not allowed") }
+        return d
+    }
+    if item.is_str() { return js_parse_duration_string(mut cx, c_text(mut cx, item))? }
+    fail cx.type_error("cannot convert argument to Temporal.Duration")
+}
+fn check_duration(mut cx: js.Rt, d: DurationData) fails { js.Throw } {
+    if duration_has_mixed_signs(d) || duration_is_out_of_range(d) { fail duration_range_error(mut cx) }
+}
+fn duration_range_error(mut cx: js.Rt) -> js.Throw { cx.range_error("duration out of range") }
+
+fn js_duration_constructor(mut cx: js.Rt, new_target: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let d = DurationData {}
+    d.years = to_integer_if_integral(mut cx, cx.arg(args, 0))?
+    d.months = to_integer_if_integral(mut cx, cx.arg(args, 1))?
+    d.weeks = to_integer_if_integral(mut cx, cx.arg(args, 2))?
+    d.days = to_integer_if_integral(mut cx, cx.arg(args, 3))?
+    d.hours = to_integer_if_integral(mut cx, cx.arg(args, 4))?
+    d.minutes = to_integer_if_integral(mut cx, cx.arg(args, 5))?
+    d.seconds = to_integer_if_integral(mut cx, cx.arg(args, 6))?
+    d.milliseconds = to_integer_if_integral(mut cx, cx.arg(args, 7))?
+    d.microseconds = to_integer_if_integral128(mut cx, cx.arg(args, 8))?
+    d.nanoseconds = to_integer_if_integral128(mut cx, cx.arg(args, 9))?
+    check_duration(mut cx, d)?
+    new_duration(mut cx, new_target, d)?
+}
+fn js_duration_from(mut cx: js.Rt, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    ti_validate_options_object(mut cx, cx.arg(args, 1))?
+    let val = cx.arg(args, 0)
+    if !val.is_obj() && !val.is_str() { fail cx.type_error("unsupported argument type for Temporal.Duration.from") }
+    let d = js_to_temporal_duration(mut cx, val)?
+    check_duration(mut cx, d)?
+    js_create_duration(mut cx, d)?
+}
+fn js_duration_abs(mut cx: js.Rt, s: DurationData) -> js.Val needs { js.Host } fails { js.Throw } {
+    js_create_duration(mut cx, DurationData {
+        years: abs64(s.years), months: abs64(s.months), weeks: abs64(s.weeks), days: abs64(s.days), hours: abs64(s.hours), minutes: abs64(s.minutes), seconds: abs64(s.seconds)
+        milliseconds: abs64(s.milliseconds), microseconds: s.microseconds.abs(), nanoseconds: s.nanoseconds.abs()
+    })?
+}
+fn js_duration_with(mut cx: js.Rt, s: DurationData, val: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
+    if !val.is_obj() { fail cx.type_error("with argument must be an object") }
+    let d = s
+    read_duration_properties(mut cx, val, mut d)?
+    check_duration(mut cx, d)?
+    js_create_duration(mut cx, d)?
+}
+
+/// The nanoseconds of the fields below seconds and of `secs`.
+fn with_subseconds(secs: i64, d: DurationData) -> I128 {
+    i128(secs).muli(1000000000).add(i128(d.milliseconds).muli(1000000)).add(d.microseconds.muli(1000)).add(d.nanoseconds)
+}
+/// Days have 24 hours; larger units are ignored.
+@overflow(wrap)
+fn day_time_to_ns(d: DurationData) -> I128 { with_subseconds(d.days * 86400 + d.hours * 3600 + d.minutes * 60 + d.seconds, d) }
+/// Years have 365 days and months 30.
+@overflow(wrap)
+fn duration_to_total_ns(d: DurationData) -> I128 {
+    with_subseconds(d.years * 31536000 + d.months * 2592000 + d.weeks * 604800 + d.days * 86400 + d.hours * 3600 + d.minutes * 60 + d.seconds, d)
+}
+/// None if the milliseconds do not fit 64 bits.
+fn duration_from_total_ns(total_ns: I128, largest_unit: i32) -> Option<DurationData> {
+    let abs_ns = total_ns.abs()
+    let d = DurationData {}
+    if largest_unit <= TI_UNIT_SECOND {
+        let (secs, r) = abs_ns.div_rem(i128(1000000000))
+        let total_seconds = secs.i64()
+        let rem_ns = r.i64()
+        if largest_unit <= TI_UNIT_YEAR {
+            d.years = total_seconds / 31536000
+            total_seconds = total_seconds % 31536000
+        }
+        if largest_unit <= TI_UNIT_MONTH {
+            d.months = total_seconds / 2592000
+            total_seconds = total_seconds % 2592000
+        }
+        if largest_unit <= TI_UNIT_WEEK {
+            d.weeks = total_seconds / 604800
+            total_seconds = total_seconds % 604800
+        }
+        if largest_unit <= TI_UNIT_DAY {
+            d.days = total_seconds / 86400
+            total_seconds = total_seconds % 86400
+        }
+        if largest_unit <= TI_UNIT_HOUR {
+            d.hours = total_seconds / 3600
+            total_seconds = total_seconds % 3600
+        }
+        if largest_unit <= TI_UNIT_MINUTE {
+            d.minutes = total_seconds / 60
+            total_seconds = total_seconds % 60
+        }
+        d.seconds = total_seconds
+        d.milliseconds = rem_ns / 1000000
+        d.microseconds = i128(rem_ns / 1000 % 1000)
+        d.nanoseconds = i128(rem_ns % 1000)
+    } else {
+        let rest = abs_ns
+        if largest_unit <= TI_UNIT_MILLISECOND {
+            let (q, r) = rest.div_rem(i128(1000000))
+            if !q.fits_i64() { return .None }
+            d.milliseconds = q.i64()
+            rest = r
+        }
+        if largest_unit <= TI_UNIT_MICROSECOND {
+            let (q, r) = rest.div_rem(i128(1000))
+            d.microseconds = q
+            rest = r
+        }
+        d.nanoseconds = rest
+    }
+    .Some(if total_ns.sign() < 0 { duration_neg(d) } else { d })
+}
+/// The result of an operation: rounded to doubles and checked.
+fn finish_duration(mut cx: js.Rt, d: DurationData) -> js.Val needs { js.Host } fails { js.Throw } {
+    let r = d
+    duration_round_fields_to_float64(mut r)
+    if duration_is_out_of_range(r) { fail duration_range_error(mut cx) }
+    js_create_duration(mut cx, r)?
+}
+fn js_duration_add_subtract(mut cx: js.Rt, s: DurationData, arg: js.Val, subtract: bool) -> js.Val needs { js.Host } fails { js.Throw } {
+    let d = js_to_temporal_duration(mut cx, arg)?
+    if duration_has_calendar_units(s) || duration_has_calendar_units(d) { fail cx.range_error("duration contains calendar units") }
+    let largest_unit = std.num.min(duration_get_largest_unit(s), duration_get_largest_unit(d))
+    let total2 = duration_to_total_ns(d)
+    let sum = duration_to_total_ns(s).add(if subtract { total2.neg() } else { total2 })
+    let .Some(result) = duration_from_total_ns(sum, largest_unit) else { fail duration_range_error(mut cx) }
+    finish_duration(mut cx, result)?
+}
+
+fn is_zoneddatetime(cx: js.Rt, v: js.Val) -> bool { is_class(cx, v, CL_ZONED_DATE_TIME) }
+/// The PlainDate, PlainDateTime or ZonedDateTime of a `relativeTo` object: a PlainDateTime of an
+/// ISO-like calendar becomes a PlainDate, and a property bag is converted.
+fn relative_to_object(mut cx: js.Rt, v: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
+    if get_plaindatetime(cx, v) is .Some(p) { return if is_iso_like(p.calendar) { js_create_plaindate(mut cx, p.year, p.month, p.day)? } else { v } }
+    if is_zoneddatetime(cx, v) || get_plaindate(cx, v).is_some() { return v }
+    ti_convert_relative_to_property_bag(mut cx, v)?
+}
+/// The ISO date and time a `relativeTo` object starts at, and whether it has a time zone. None if
+/// its calendar is not ISO-like.
+@overflow(wrap)
+fn relative_to_iso(mut cx: js.Rt, v: js.Val) -> Option<(PlainDateTimeData, bool)> {
+    if get_plaindate(cx, v) is .Some(p) {
+        return if is_iso_like(p.calendar) { .Some((PlainDateTimeData { year: p.year, month: p.month, day: p.day }, false)) } else { .None }
+    }
+    if get_plaindatetime(cx, v) is .Some(p) { return if is_iso_like(p.calendar) { .Some((p, false)) } else { .None } }
+    let .Some(z) = get_zoneddatetime(mut cx, v) else { return .None }
+    if !is_iso_like(z.calendar) { return .None }
+    let r = ti_epoch_sec_to_date(z.ts.secs + zone_offset_sec(z.time_zone, z.ts.secs))
+    let nsec = z.ts.nsecs.to_i32()
+    r.millisecond = nsec / 1000000
+    r.microsecond = nsec / 1000 % 1000
+    r.nanosecond = nsec % 1000
+    .Some((r, true))
+}
+fn zone_offset_sec(time_zone: str, epoch_sec: i64) -> i64 {
+    let tz_id = ti_tz_find_id(time_zone)
+    if tz_id >= 0 { ti_tz_offset_at_sec(tz_id, epoch_sec).to_i64() } else { (ti_parse_temporal_timezone_string(time_zone) ?? 0) / 1000000000 }
+}
+/// The nanoseconds from year 1 to an ISO date and time.
+fn datetime_to_ns(d: PlainDateTimeData) -> I128 { i128(pdt_to_ordinal_days(d.year, d.month, d.day)).muli(NS_PER_DAY).addi(time_to_ns(d)) }
+fn has_date_units(d: DurationData) -> bool { duration_has_calendar_units(d) || d.days != 0 }
+
+fn add_for_compare(mut cx: js.Rt, rel: PlainDateTimeData, d: DurationData) -> I128 fails { js.Throw } {
+    let .Some(r) = ti_iso_datetime_add_duration(rel, d) else { fail duration_range_error(mut cx) }
+    if !ti_is_date_within_iso_limits(r.year, r.month, r.day) { fail duration_range_error(mut cx) }
+    datetime_to_ns(r)
+}
+fn add_zoned_for_compare(mut cx: js.Rt, rel: js.Val, d: DurationData) -> I128 needs { js.Host } fails { js.Throw } {
+    let obj = js_create_duration(mut cx, d)?
+    let after = js_zoneddatetime_add(mut cx, rel, [obj])?
+    ti_timespec_to_ns(js_zoneddatetime_get_timespec(mut cx, after) ?? TimeSpec {})
+}
+fn js_duration_compare(mut cx: js.Rt, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let d1 = js_to_temporal_duration(mut cx, cx.arg(args, 0))?
+    let d2 = js_to_temporal_duration(mut cx, cx.arg(args, 1))?
+    duration_round_fields_to_float64(mut d1)
+    duration_round_fields_to_float64(mut d2)
+    if duration_is_out_of_range(d1) || duration_is_out_of_range(d2) { fail duration_range_error(mut cx) }
+    let options = cx.arg(args, 2)
+    ti_validate_options_object(mut cx, options)?
+    let relative_to = js.UNDEFINED
+    if !options.is_undef() {
+        relative_to = get_prop(mut cx, options, "relativeTo")?
+        if relative_to.is_obj() {
+            relative_to = relative_to_object(mut cx, relative_to)?
+        } else if relative_to.is_str() { relative_to = ti_to_temporal_relative_to_string(mut cx, c_text(mut cx, relative_to))? }
+    }
+    if d1 == d2 { return js.mk_int(0) }
+    if (duration_has_calendar_units(d1) || duration_has_calendar_units(d2)) && relative_to.is_undef() { fail cx.range_error("relativeTo is required") }
+    let total1 = duration_to_total_ns(d1)
+    let total2 = duration_to_total_ns(d2)
+    if has_date_units(d1) || has_date_units(d2) {
+        if is_zoneddatetime(cx, relative_to) {
+            total1 = add_zoned_for_compare(mut cx, relative_to, d1)?
+            total2 = add_zoned_for_compare(mut cx, relative_to, d2)?
+        } else if relative_to_iso(mut cx, relative_to) is .Some((rel, _)) {
+            total1 = add_for_compare(mut cx, rel, d1)?
+            total2 = add_for_compare(mut cx, rel, d2)?
+        }
+    }
+    js.mk_int(total1.sub(total2).sign())
+}
+
+fn duration_has_calendar_units(d: DurationData) -> bool { d.years != 0 || d.months != 0 || d.weeks != 0 }
+
+/// A time duration with no unit above `largest_unit`, which is a time unit.
+@overflow(wrap)
+fn duration_format_time_ns(total_ns: I128, largest_unit: i32) -> DurationData {
+    let out = DurationData {}
+    let abs_ns = total_ns.abs()
+    if largest_unit > TI_UNIT_MICROSECOND {
+        // the sign is lost, as in the C code
+        out.nanoseconds = abs_ns
+        return out
+    }
+    let (secs, r) = abs_ns.div_rem(i128(1000000000))
+    let total_seconds = secs.i64()
+    let rem_ns = r.i64()
+    if largest_unit == TI_UNIT_MICROSECOND {
+        out.microseconds = i128(total_seconds * 1000000 + rem_ns / 1000)
+        out.nanoseconds = i128(rem_ns % 1000)
+        return if total_ns.sign() < 0 { duration_neg(out) } else { out }
+    }
+    out.milliseconds = rem_ns / 1000000
+    out.microseconds = i128(rem_ns / 1000 % 1000)
+    out.nanoseconds = i128(rem_ns % 1000)
+    match largest_unit {
+        TI_UNIT_HOUR => {
+            out.hours = total_seconds / 3600
+            out.minutes = total_seconds / 60 % 60
+            out.seconds = total_seconds % 60
+        },
+        TI_UNIT_MINUTE => {
+            out.minutes = total_seconds / 60
+            out.seconds = total_seconds % 60
+        },
+        TI_UNIT_SECOND => { out.seconds = total_seconds },
+        _ => { out.milliseconds += total_seconds * 1000 },
+    }
+    if total_ns.sign() < 0 { duration_neg(out) } else { out }
+}
+
+/// `a` / 2^`n`, half to even; the lowest bit of `a` is set if bits below it were lost. `n` is at least 2.
+fn shr_rnd128(a: I128, n: i32) -> I128 {
+    a.add(i128(1).shl(n - 1).subi(1).addi((a.shr(n).lo & 1).to_i64())).shr(n)
+}
+/// `a` / `b` as the nearest double.
+@overflow(wrap)
+fn duration_total_div(a: I128, b: i64) -> f64 {
+    let limit: i64 = 1 << 53
+    if a.gt(i128(-limit)) && a.lt(i128(limit)) && b > -limit && b < limit { return a.i64().to_f64() / b.to_f64() }
+    if a.is_zero() { return 0.0 }
+    let negative = (b < 0) != (a.sign() < 0)
+    let a1 = a.abs()
+    let b1 = I128 { hi: 0, lo: abs64(b).to_u64() }
+    let a_exp = 127 - clz128(a1)
+    let b_exp = 127 - clz128(b1)
+    // scaled so that the quotient is at least 2^54
+    let scale = std.num.max(54 - (a_exp - b_exp - 1), 0)
+    let (q, r) = udiv_rem128(a1.shl(scale), b1)
+    if !r.is_zero() { q.lo = q.lo | 1 }
+    let q_exp = 127 - clz128(q)
+    let m = shr_rnd128(q, q_exp - 52).lo
+    let e = q_exp - scale - 1
+    if m >= 1 << 53 { e += 1 }
+    let bits = ((e + 1024).to_u64() << 52) | (m & 0xf_ffff_ffff_ffff)
+    let d = std.f64.from_bits(bits)
+    if negative { -d } else { d }
+}
+
+@overflow(wrap)
+fn add_to_unit(mut d: DurationData, unit: i32, n: i64) {
+    match unit {
+        TI_UNIT_YEAR => { d.years += n },
+        TI_UNIT_MONTH => { d.months += n },
+        TI_UNIT_WEEK => { d.weeks += n },
+        _ => { d.days += n },
+    }
+}
+fn add_zoned_ns(z: ZonedDateTimeData, d: DurationData) -> Option<I128> {
+    let .Some(ts) = ti_zoneddatetime_add_duration_iso(z.time_zone, z.calendar, z.ts, d, true) else { return .None }
+    .Some(ti_timespec_to_ns(ts))
+}
+/// The total of `diff`, the difference from `z` to `dest`, in `unit`, a date unit, with its
+/// fraction measured in the local days of the time zone. None if a date is out of range.
+@overflow(wrap)
+fn duration_total_nudge(z: ZonedDateTimeData, dest: TimeSpec, diff: DurationData, unit: i32) -> Option<f64> {
+    let sign: i64 = if duration_sign(diff) < 0 { -1 } else { 1 }
+    let start_d = DurationData { years: diff.years }
+    let r1 = diff.years
+    if unit >= TI_UNIT_MONTH {
+        start_d.months = diff.months
+        r1 = diff.months
+    }
+    if unit >= TI_UNIT_WEEK {
+        start_d.weeks = diff.weeks
+        r1 = diff.weeks
+    }
+    if unit == TI_UNIT_WEEK {
+        // the C code balances days into weeks from year 0, but reads the wrong result, always 0
+        let .Some((y, m, d)) = ti_iso_calendar_date_add(0, 1, 1, diff.years, diff.months, 0, 0) else { return .None }
+        if ti_iso_calendar_date_add(y, m, d, 0, 0, 0, diff.days).is_none() { return .None }
+    }
+    if unit >= TI_UNIT_DAY {
+        start_d.days = diff.days
+        r1 = diff.days
+    }
+    let end_d = start_d
+    add_to_unit(mut end_d, unit, sign)
+    let .Some(start_ns) = add_zoned_ns(z, start_d) else { return .None }
+    let .Some(end_ns) = add_zoned_ns(z, end_d) else { return .None }
+    let dest_ns = ti_timespec_to_ns(dest)
+    let inside = if sign == 1 { start_ns.le(dest_ns) && dest_ns.le(end_ns) } else { end_ns.le(dest_ns) && dest_ns.le(start_ns) }
+    if !inside {
+        r1 += sign
+        add_to_unit(mut start_d, unit, sign)
+        add_to_unit(mut end_d, unit, sign)
+        let .Some(s2) = add_zoned_ns(z, start_d) else { return .None }
+        let .Some(e2) = add_zoned_ns(z, end_d) else { return .None }
+        start_ns = s2
+        end_ns = e2
+    }
+    let denominator = end_ns.sub(start_ns).i64()
+    if denominator == 0 { return .Some(r1.to_f64()) }
+    .Some(duration_total_div(i128(r1).muli(denominator).add(dest_ns.sub(start_ns).muli(sign)), denominator))
+}
+
+/// Whether `sign` days from `z` are still valid. True for zones other than UTC.
+fn ti_zoneddatetime_day_boundary_in_range(z: ZonedDateTimeData, sign: i64) -> bool {
+    if z.time_zone != "UTC" { return true }
+    in_instant_limits(ti_timespec_to_ns(z.ts).add(i128(sign).muli(NS_PER_DAY)))
+}
+fn in_instant_limits(ns: I128) -> bool {
+    let limit = i128(INSTANT_MAX_SECS).muli(1000000000)
+    ns.ge(limit.neg()) && ns.le(limit)
+}
+/// A PlainDate, or a ZonedDateTime if the string names a time zone.
+fn ti_to_temporal_relative_to_string(mut cx: js.Rt, s: str) -> js.Val needs { js.Host } fails { js.Throw } {
+    let .Some(r) = ti_parse_iso_datetime_string(s, TI_PARSE_DEFAULT) else { fail cx.range_error("invalid relativeTo string") }
+    if !r.has_date || (r.has_utc && !r.has_tz_annotation) { fail cx.range_error("invalid relativeTo string") }
+    if r.has_tz_annotation {
+        let v = cx.str(s)
+        return js_zoneddatetime_from(mut cx, js.UNDEFINED, [v])?
+    }
+    if r.has_calendar && r.calendar != CAL_ISO8601 { fail cx.range_error("invalid calendar ID") }
+    js_create_plaindate(mut cx, r.year, r.month, r.day)?
+}
+/// A PlainDate, or a ZonedDateTime if the object has a time zone.
+fn ti_convert_relative_to_property_bag(mut cx: js.Rt, obj: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
+    let mask = TI_FIELD_YEAR | TI_FIELD_MONTH | TI_FIELD_MONTH_CODE | TI_FIELD_DAY | TI_FIELD_HOUR | TI_FIELD_MINUTE | TI_FIELD_SECOND | TI_FIELD_MILLISECOND | TI_FIELD_MICROSECOND | TI_FIELD_NANOSECOND | TI_FIELD_OFFSET | TI_FIELD_TIMEZONE
+    let cal = ti_resolve_calendar_from_object(mut cx, obj)?
+    let fields = ti_prepare_calendar_fields(mut cx, obj, mask, 0, false, cal)?
+    if fields.present_mask & TI_FIELD_TIMEZONE != 0 { return ti_create_zoneddatetime_from_fields(mut cx, mut fields, true, js.UNDEFINED)? }
+    ti_create_plaindate_from_fields(mut cx, mut fields, true)?
+}
+
+/// The day count of `rel` plus `n` years, months or weeks.
+fn ordinal_after(rel: PlainDateTimeData, unit: i32, n: i64) -> i64 {
+    let d = DurationData {}
+    add_to_unit(mut d, unit, n)
+    let (y, m, day) = ti_iso_calendar_date_add(rel.year, rel.month, rel.day, d.years, d.months, d.weeks, 0) ?? (rel.year, rel.month, rel.day)
+    pdt_to_ordinal_days(y, m, day)
+}
+/// The exact number of years, months or weeks from `rel` to `target`.
+@overflow(wrap)
+fn ti_iso_total_in_unit(rel: PlainDateTimeData, target: PlainDateTimeData, unit: i32) -> f64 {
+    let target_ord = pdt_to_ordinal_days(target.year, target.month, target.day)
+    let (years, months, weeks, days) = ti_iso_calendar_date_until(rel.year, rel.month, rel.day, target.year, target.month, target.day, unit)
+    let sign: i64 = 1
+    for v in [years, months, weeks, days] {
+        if v != 0 {
+            if v < 0 { sign = -1 }
+            break
+        }
+    }
+    let r1 = match unit {
+        TI_UNIT_YEAR => years,
+        TI_UNIT_MONTH => years * 12 + months,
+        _ => weeks,
+    }
+    let start_ord = ordinal_after(rel, unit, r1)
+    let end_ord = ordinal_after(rel, unit, r1 + sign)
+    let time_ns = time_to_ns(target) - time_to_ns(rel)
+    if unit == TI_UNIT_MONTH {
+        let to_dest = i128(target_ord - start_ord).muli(NS_PER_DAY).addi(time_ns)
+        let to_end = i128(end_ord - start_ord).muli(NS_PER_DAY)
+        let inside = if sign == 1 { to_dest.sign() >= 0 && to_dest.le(to_end) } else { to_end.le(to_dest) && to_dest.sign() <= 0 }
+        if !inside {
+            r1 += sign
+            start_ord = ordinal_after(rel, unit, r1)
+            end_ord = ordinal_after(rel, unit, r1 + sign)
+        }
+    }
+    if end_ord == start_ord { end_ord = start_ord + sign }
+    let den = (end_ord - start_ord) * NS_PER_DAY
+    duration_total_div(i128(r1).muli(den).add(i128(target_ord - start_ord).muli(NS_PER_DAY).addi(time_ns).muli(sign)), den)
+}
+/// The total in a day or a time unit.
+fn total_in_time_unit(ns: I128, unit: i32) -> f64 { if unit == TI_UNIT_NANOSECOND { ns.f64() } else { duration_total_div(ns, ti_unit_to_ns(unit)) } }
+
+fn js_duration_total(mut cx: js.Rt, this: js.Val, arg: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
+    if !arg.is_str() && !arg.is_obj() { fail cx.type_error("total requires a unit argument") }
+    let .Some(s) = get_duration(cx, this) else { fail not_a(mut cx, "Duration") }
+    let unit: i32 = TI_UNIT_INVALID
+    let relative_to = js.UNDEFINED
+    if arg.is_str() {
+        unit = ti_string_to_unit(c_text(mut cx, arg))
+        if unit == TI_UNIT_INVALID { fail cx.range_error("invalid unit") }
+    } else {
+        relative_to = get_prop(mut cx, arg, "relativeTo")?
+        if !relative_to.is_undef() {
+            relative_to = if relative_to.is_str() {
+                ti_to_temporal_relative_to_string(mut cx, c_text(mut cx, relative_to))?
+            } else if relative_to.is_obj() { relative_to_object(mut cx, relative_to)? } else { fail cx.type_error("invalid relativeTo") }
+        }
+        unit = ti_parse_unit_option(mut cx, arg, "unit", 0, 0)?
+    }
+    js.mk_num(duration_total(mut cx, s, unit, relative_to)?)
+}
+@overflow(wrap)
+fn duration_total(mut cx: js.Rt, s: DurationData, unit: i32, relative_to: js.Val) -> f64 fails { js.Throw } {
+    let is_calendar_unit = unit >= TI_UNIT_YEAR && unit <= TI_UNIT_WEEK
+    let iso = relative_to_iso(mut cx, relative_to)
+    if relative_to.is_undef() && (duration_has_calendar_units(s) || is_calendar_unit) {
+        fail cx.range_error("a starting point is required for durations with calendar units")
+    }
+    let zdt = get_zoneddatetime(mut cx, relative_to)
+    if duration_is_zero(s) {
+        if zdt is .Some(z) {
+            if unit == TI_UNIT_DAY && !ti_zoneddatetime_day_boundary_in_range(z, 1) { fail cx.range_error("relativeTo outside valid instant range") }
+        }
+        return 0.0
+    }
+    if zdt is .Some(z) {
+        if is_iso_like(z.calendar) {
+            let .Some(target) = ti_zoneddatetime_add_duration_iso(z.time_zone, z.calendar, z.ts, s, true) else { fail total_range_error(mut cx) }
+            if unit > TI_UNIT_DAY { return total_in_time_unit(ti_timespec_to_ns(target).sub(ti_timespec_to_ns(z.ts)), unit) }
+            let .Some(diff) = ti_zoneddatetime_difference_iso(z.time_zone, z.calendar, z.ts, target, unit) else { fail total_range_error(mut cx) }
+            let .Some(total) = duration_total_nudge(z, target, diff, unit) else { fail total_range_error(mut cx) }
+            return total
+        }
+    }
+    let is_date = get_plaindate(cx, relative_to).is_some()
+    let total_ns = day_time_to_ns(s)
+    if iso is .Some((rel, _)) {
+        if has_date_units(s) || is_calendar_unit {
+            let .Some(t) = ti_iso_datetime_add_duration(rel, s) else { fail total_range_error(mut cx) }
+            if !ti_is_date_within_iso_limits(t.year, t.month, t.day) { fail total_range_error(mut cx) }
+            if is_date && !(pdt_is_within_limits(rel) && pdt_is_within_limits(t)) { fail relative_range_error(mut cx) }
+            total_ns = datetime_to_ns(t).sub(datetime_to_ns(rel))
+            if is_calendar_unit && is_date && !total_ns.is_zero() {
+                let d = DurationData {}
+                add_to_unit(mut d, unit, total_ns.sign().to_i64())
+                let .Some((y, m, day)) = ti_iso_calendar_date_add(rel.year, rel.month, rel.day, d.years, d.months, d.weeks, 0) else { fail total_range_error(mut cx) }
+                if !ti_is_date_within_iso_limits(y, m, day) { fail total_range_error(mut cx) }
+            }
+            if is_calendar_unit { return ti_iso_total_in_unit(rel, t, unit) }
+        } else if is_date { check_time_after(mut cx, rel, s)? }
+    }
+    if zdt is .Some(z) {
+        if !has_date_units(s) && !in_instant_limits(ti_timespec_to_ns(z.ts).add(total_ns)) { fail cx.range_error("epoch nanoseconds outside valid limits") }
+    }
+    if is_calendar_unit { fail cx.range_error("unit out of range") }
+    total_in_time_unit(total_ns, unit)
+}
+fn total_range_error(mut cx: js.Rt) -> js.Throw { cx.range_error("total result outside valid ISO range") }
+fn relative_range_error(mut cx: js.Rt) -> js.Throw { cx.range_error("relativeTo outside valid ISO range") }
+/// Checks `rel` and `rel` plus the time fields of `s`.
+fn check_time_after(mut cx: js.Rt, rel: PlainDateTimeData, s: DurationData) fails { js.Throw } {
+    let d = s
+    d.years = 0
+    d.months = 0
+    d.weeks = 0
+    d.days = 0
+    let .Some(end) = ti_iso_datetime_add_duration(rel, d) else { fail relative_range_error(mut cx) }
+    if !pdt_is_within_limits(rel) || !pdt_is_within_limits(end) { fail relative_range_error(mut cx) }
+}
+
+/// Carries the fields below seconds up to the seconds.
+@overflow(wrap)
+fn duration_balance_subseconds(mut d: DurationData) {
+    let (us, ns) = d.nanoseconds.div_rem(i128(1000))
+    let (ms, us_rest) = d.microseconds.add(us).div_rem(i128(1000))
+    let total_ms = d.milliseconds + ms.i64()
+    d.nanoseconds = ns
+    d.microseconds = us_rest
+    d.milliseconds = total_ms % 1000
+    d.seconds += total_ms / 1000
+}
+/// The sign of the first field that is not 0.
+fn duration_sign(d: DurationData) -> i32 {
+    for s in field_signs(d) {
+        if s != 0 { return s }
+    }
+    0
+}
+fn duration_is_too_long(ns: I128) -> bool { ns.abs().ge(i128(DURATION_MAX_SECONDS + 1).muli(1000000000)) }
+
+fn js_duration_to_string(mut cx: js.Rt, s: DurationData, options: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
+    ti_validate_options_object(mut cx, options)?
+    let precision: i32 = -1
+    let mode: i32 = ROUND_TRUNC
+    if !options.is_undef() {
+        precision = ti_get_fractional_second_digits_option(mut cx, options)?
+        mode = ti_get_rounding_mode_option_default(mut cx, options, ROUND_TRUNC)?
+        let unit = ti_parse_unit_option(mut cx, options, "smallestUnit", TI_UNIT_OPT_ALLOW_UNDEFINED, TI_UNIT_INVALID)?
+        if unit != TI_UNIT_INVALID {
+            if unit < TI_UNIT_SECOND || unit > TI_UNIT_NANOSECOND { fail cx.range_error("invalid smallestUnit") }
+            precision = (unit - TI_UNIT_SECOND) * 3
+        }
+    }
+    let d = s
+    duration_round_fields_to_float64(mut d)
+    duration_balance_subseconds(mut d)
+    if precision >= 0 && precision < 9 {
+        let increment: i64 = 1000000000
+        for _ in 0..precision.to_u64() { increment = increment / 10 }
+        let largest_unit = duration_get_largest_unit(d)
+        let rounded_ns = ti_round_to_increment128(day_time_to_ns(DurationData {
+            hours: d.hours, minutes: d.minutes, seconds: d.seconds, milliseconds: d.milliseconds, microseconds: d.microseconds, nanoseconds: d.nanoseconds
+        }), i128(increment), mode)
+        if duration_is_too_long(rounded_ns) { fail cx.range_error("rounded duration out of range") }
+        d = DurationData { years: d.years, months: d.months, weeks: d.weeks, days: d.days, nanoseconds: rounded_ns }
+        ti_balance_time_duration(mut d, std.num.min(largest_unit, TI_UNIT_SECOND))
+        if duration_is_out_of_range(d) { fail cx.range_error("rounded duration out of range") }
+    }
+    cx.str(duration_text(d, precision))
+}
+fn push_field(mut out: str, v: i64, unit: str) {
+    if v != 0 { out.push("${abs64(v)}$unit") }
+}
+/// The ISO 8601 text; `precision` is the number of fraction digits, or -1 for as many as needed.
+fn duration_text(d: DurationData, precision: i32) -> str {
+    let out = if duration_sign(d) < 0 { "-P" } else { "P" }
+    push_field(mut out, d.years, "Y")
+    push_field(mut out, d.months, "M")
+    push_field(mut out, d.weeks, "W")
+    push_field(mut out, d.days, "D")
+    let time = ""
+    push_field(mut time, d.hours, "H")
+    push_field(mut time, d.minutes, "M")
+    let seconds = with_subseconds(d.seconds, d).abs()
+    if !seconds.is_zero() || duration_get_largest_unit(d) >= TI_UNIT_SECOND || precision != -1 {
+        let (sec, subsec) = seconds.div_rem(i128(1000000000))
+        time.push("${sec.i64()}")
+        let digits = "${subsec.i64() + 1000000000}"
+        let n: u64 = 10
+        if precision == -1 {
+            while n > 1 && digits.byte(n - 1) == '0' { n -= 1 }
+        } else { n = precision.to_u64() + 1 }
+        if n > 1 { time.push(".${digits[1..n]}") }
+        time.push("S")
+    }
+    if time.len() > 0 { out.push("T$time") }
+    out
+}
+fn js_duration_to_locale_string(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let ctor = intl.js_get_context_value(cx, intl.JS_INTL_CTOR_DURATIONFORMAT)
+    let _ = cx.keep(ctor)
+    let format = js.js_call_constructor(mut cx, ctor, [cx.arg(args, 0), cx.arg(args, 1)])?
+    let format_fn = get_prop(mut cx, format, "format")?
+    js.js_call(mut cx, format_fn, format, [this])?
+}
+
+fn js_duration_round(mut cx: js.Rt, s: DurationData, arg: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
+    if arg.is_undef() { fail cx.type_error("roundTo is required") }
+    let mode: i32 = ROUND_HALF_EXPAND
+    let increment: i64 = 1
+    let unit: i32 = TI_UNIT_INVALID
+    let largest_unit: i32 = TI_UNIT_INVALID
+    let relative_to = js.UNDEFINED
+    if arg.is_str() {
+        unit = ti_string_to_unit(cx.text(arg))
+        if unit == TI_UNIT_INVALID { fail cx.range_error("invalid smallestUnit") }
+    } else if arg.is_obj() {
+        largest_unit = ti_parse_unit_option(mut cx, arg, "largestUnit", TI_UNIT_OPT_ALLOW_UNDEFINED | TI_UNIT_OPT_ALLOW_AUTO, TI_UNIT_INVALID)?
+        relative_to = get_prop(mut cx, arg, "relativeTo")?
+        if relative_to.is_str() {
+            let text = c_text(mut cx, relative_to)
+            if ti_is_minus_zero_year(text) { fail cx.range_error("minus zero year is not allowed") }
+            relative_to = ti_to_temporal_relative_to_string(mut cx, text)?
+        } else if relative_to.is_obj() {
+            relative_to = relative_to_object(mut cx, relative_to)?
+        } else if !relative_to.is_undef() { fail cx.type_error("invalid relativeTo") }
+        increment = ti_get_rounding_increment_option(mut cx, arg)?
+        mode = ti_get_rounding_mode_option(mut cx, arg)?
+        unit = ti_parse_unit_option(mut cx, arg, "smallestUnit", TI_UNIT_OPT_ALLOW_UNDEFINED, TI_UNIT_INVALID)?
+        if unit == TI_UNIT_INVALID {
+            if largest_unit == TI_UNIT_INVALID { fail cx.range_error("smallestUnit or largestUnit is required") }
+            unit = TI_UNIT_NANOSECOND
+        }
+    } else { fail cx.type_error("roundTo must be a string or object") }
+
+    let existing_largest_unit = duration_get_largest_unit(s)
+    if largest_unit == TI_UNIT_INVALID || largest_unit == TI_UNIT_AUTO { largest_unit = std.num.min(existing_largest_unit, unit) }
+    if relative_to.is_undef() && (existing_largest_unit <= TI_UNIT_WEEK || largest_unit <= TI_UNIT_WEEK) {
+        fail cx.range_error("a starting point is required for durations with calendar units")
+    }
+    if unit < largest_unit { fail cx.range_error("smallestUnit must not be larger than largestUnit") }
+    let maximum: i64 = if unit == TI_UNIT_HOUR { 24 } else if unit == TI_UNIT_MINUTE || unit == TI_UNIT_SECOND { 60 } else if unit >= TI_UNIT_MILLISECOND { 1000 } else { 0 }
+    if maximum > 0 && (increment >= maximum || maximum % increment != 0) { fail cx.range_error("invalid roundingIncrement") }
+    if increment > 1 && unit <= TI_UNIT_DAY && unit != largest_unit { fail cx.range_error("invalid roundingIncrement") }
+
+    let o = RoundOptions { largest_unit: largest_unit, unit: unit, increment: increment, mode: mode }
+    let result = duration_round_to(mut cx, s, relative_to, o)?
+    finish_duration(mut cx, result)?
+}
+@derive(Copy)
+struct RoundOptions {
+    largest_unit: i32
+    unit: i32
+    increment: i64
+    mode: i32
+}
+/// The rounding increment in nanoseconds.
+fn RoundOptions.increment_ns(o: RoundOptions) -> I128 { i128(ti_unit_to_ns(o.unit)).muli(o.increment) }
+
+@overflow(wrap)
+fn duration_round_to(mut cx: js.Rt, s: DurationData, relative_to: js.Val, o: RoundOptions) -> DurationData fails { js.Throw } {
+    let is_calendar_unit = o.largest_unit <= TI_UNIT_DAY
+    if relative_to_iso(mut cx, relative_to) is .Some((rel, _)) {
+        let zdt = get_zoneddatetime(mut cx, relative_to)
+        if duration_is_zero(s) {
+            if zdt is .Some(z) {
+                if is_calendar_unit && (o.unit != TI_UNIT_NANOSECOND || o.increment != 1) && !ti_zoneddatetime_day_boundary_in_range(z, 1) {
+                    fail cx.range_error("relativeTo outside valid instant range")
+                }
+            }
+            return s
+        }
+        if zdt is .Some(z) {
+            let .Some(r) = duration_round_zoned(z, s, o) else { fail cx.range_error("round result outside valid range") }
+            return r
+        }
+        if !has_date_units(s) && !is_calendar_unit {
+            check_time_after(mut cx, rel, s)?
+            return round_time_only(s, o)
+        }
+        let .Some(t) = ti_iso_datetime_add_duration(rel, s) else { fail iso_range_error(mut cx) }
+        if !ti_is_date_within_iso_limits(t.year, t.month, t.day) { fail iso_range_error(mut cx) }
+        if !pdt_is_within_limits(rel) || !pdt_is_within_limits(t) { fail relative_range_error(mut cx) }
+        let diff = ti_iso_datetime_difference(rel, t, o.largest_unit)
+        return ti_round_relative_duration_iso(mut cx, rel, diff, o.largest_unit, o.unit, o.increment, o.mode, .None)?
+    }
+    if o.unit <= TI_UNIT_WEEK {
+        // other calendars: only the approximate number of days
+        return DurationData { days: s.years * 365 + s.months * 30 + s.weeks * 7 + s.days + duration_to_total_ns(s).divi(NS_PER_DAY).i64() }
+    }
+    let rounded = ti_round_to_increment128(duration_to_total_ns(s), o.increment_ns(), o.mode)
+    let .Some(r) = duration_from_total_ns(rounded, o.largest_unit) else { fail cx.range_error("result out of range") }
+    r
+}
+/// Rounds a duration without date units. With a largest unit below seconds, the C code drops the
+/// fields between it and the seconds.
+@overflow(wrap)
+fn round_time_only(s: DurationData, o: RoundOptions) -> DurationData {
+    let rounded = ti_round_to_increment128(day_time_to_ns(s), o.increment_ns(), o.mode)
+    let (secs, r) = rounded.abs().div_rem(i128(1000000000))
+    let sec = secs.i64()
+    let ns = r.i64() % 1000
+    let us = r.i64() / 1000 % 1000
+    let ms = r.i64() / 1000000
+    let d = DurationData {}
+    match o.largest_unit {
+        TI_UNIT_NANOSECOND => { d.nanoseconds = i128(sec * 1000000000 + ns) },
+        TI_UNIT_MICROSECOND => { d.microseconds = i128(sec * 1000000 + us) },
+        TI_UNIT_MILLISECOND => { d.milliseconds = sec * 1000 + ms },
+        _ => {
+            d.seconds = sec
+            d.milliseconds = ms
+            d.microseconds = i128(us)
+            d.nanoseconds = i128(ns)
+            if o.largest_unit <= TI_UNIT_MINUTE {
+                d.minutes = sec / 60
+                d.seconds = sec % 60
+            }
+            if o.largest_unit <= TI_UNIT_HOUR {
+                d.hours = d.minutes / 60
+                d.minutes = d.minutes % 60
+            }
+        },
+    }
+    if rounded.sign() < 0 { duration_neg(d) } else { d }
+}
+fn round_quotient(q: f64, mode: i32) -> f64 {
+    match mode {
+        ROUND_CEIL => q.ceil(),
+        ROUND_FLOOR => q.floor(),
+        ROUND_EXPAND => if q >= 0.0 { q.ceil() } else { q.floor() },
+        ROUND_TRUNC => if q >= 0.0 { q.floor() } else { q.ceil() },
+        ROUND_HALF_CEIL => (q + 0.5).floor(),
+        ROUND_HALF_FLOOR => (q - 0.5).ceil(),
+        ROUND_HALF_TRUNC => if q >= 0.0 { (q - 0.5).ceil() } else { (q + 0.5).floor() },
+        _ => if q >= 0.0 { (q + 0.5).floor() } else { (q - 0.5).ceil() },
+    }
+}
+/// Rounds relative to a ZonedDateTime of an ISO-like calendar. None if a date is out of range.
+@overflow(wrap)
+fn duration_round_zoned(z: ZonedDateTimeData, s: DurationData, o: RoundOptions) -> Option<DurationData> {
+    let .Some(target) = ti_zoneddatetime_add_duration_iso(z.time_zone, z.calendar, z.ts, s, true) else { return .None }
+    let total_ns = ti_timespec_to_ns(target).sub(ti_timespec_to_ns(z.ts))
+    if o.largest_unit > TI_UNIT_DAY {
+        return .Some(duration_format_time_ns(ti_round_to_increment128(total_ns, o.increment_ns(), o.mode), o.largest_unit))
+    }
+    let .Some(diff) = ti_zoneddatetime_difference_iso(z.time_zone, z.calendar, z.ts, target, o.largest_unit) else { return .None }
+    if o.unit == TI_UNIT_NANOSECOND && o.increment == 1 { return .Some(diff) }
+    if o.unit <= TI_UNIT_DAY {
+        let .Some(total) = duration_total_nudge(z, target, diff, o.unit) else { return .None }
+        let inc = o.increment.to_f64()
+        let units = (round_quotient(total / inc, o.mode) * inc).to_i32().to_i64()
+        let d = DurationData {}
+        if o.unit > TI_UNIT_YEAR { d.years = diff.years }
+        if o.unit > TI_UNIT_MONTH { d.months = diff.months }
+        if o.unit > TI_UNIT_WEEK { d.weeks = diff.weeks }
+        add_to_unit(mut d, o.unit, units)
+        return .Some(d)
+    }
+    let time_ns = ti_duration_time_fields_to_ns(diff).i64()
+    if time_ns == 0 { return .Some(diff) }
+    let sign: i64 = if duration_sign(diff) < 0 { -1 } else { 1 }
+    // the length of the local day the time is in
+    let tz_id = ti_tz_find_id(z.time_zone)
+    let origin = ti_epoch_sec_to_date(z.ts.secs + zone_offset_sec(z.time_zone, z.ts.secs))
+    let (y, m, day) = ti_iso_calendar_date_add(origin.year, origin.month, origin.day, diff.years, diff.months, diff.weeks, diff.days) ?? (origin.year, origin.month, origin.day)
+    let start_local = (pdt_to_ordinal_days(y, m, day) - EPOCH_ORDINAL) * 86400 + origin.hour.to_i64() * 3600 + origin.minute.to_i64() * 60 + origin.second.to_i64()
+    let end_local = start_local + sign * 86400
+    let day_span = end_local - start_local
+    if tz_id >= 0 {
+        let (start_utc, _) = ti_tz_local_to_utc(tz_id, start_local, 2) ?? (start_local, 0)
+        let (end_utc, _) = ti_tz_local_to_utc(tz_id, end_local, 2) ?? (end_local, 0)
+        day_span = end_utc - start_utc
+    }
+    let rounded_ns = ti_round_to_increment128(i128(time_ns), o.increment_ns(), o.mode)
+    let beyond = rounded_ns.sub(i128(day_span * 1000000000))
+    let r = diff
+    if beyond.sign().to_i64() != -sign {
+        rounded_ns = ti_round_to_increment128(beyond, o.increment_ns(), o.mode)
+        r.days += sign
+    }
+    let t = split_time(rounded_ns, TI_UNIT_HOUR)
+    r.hours = t.hours
+    r.minutes = t.minutes
+    r.seconds = t.seconds
+    r.milliseconds = t.milliseconds
+    r.microseconds = t.microseconds
+    r.nanoseconds = t.nanoseconds
+    .Some(r)
+}
+
+pub fn duration_call(mut cx: js.Rt, i: u32, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let a0 = cx.arg(args, 0)
+    match i {
+        0 => { return js_duration_constructor(mut cx, this, args)? },
+        1 => { return js_duration_from(mut cx, args)? },
+        2 => { return js_duration_compare(mut cx, args)? },
+        20 => { return js_duration_total(mut cx, this, a0)? },
+        25 => { fail cx.type_error("cannot compare Temporal.Duration with < or >") },
+        _ => {},
+    }
+    let .Some(s) = get_duration(cx, this) else { fail not_a(mut cx, "Duration") }
+    match i {
+        3 => js.mk_num(s.years.to_f64()),
+        4 => js.mk_num(s.months.to_f64()),
+        5 => js.mk_num(s.weeks.to_f64()),
+        6 => js.mk_num(s.days.to_f64()),
+        7 => js.mk_num(s.hours.to_f64()),
+        8 => js.mk_num(s.minutes.to_f64()),
+        9 => js.mk_num(s.seconds.to_f64()),
+        10 => js.mk_num(s.milliseconds.to_f64()),
+        11 => js.mk_num(s.microseconds.f64()),
+        12 => js.mk_num(s.nanoseconds.f64()),
+        13 => js.mk_bool(duration_is_zero(s)),
+        14 => js_create_duration(mut cx, duration_neg(s))?,
+        15 => js_duration_abs(mut cx, s)?,
+        16 => js.mk_int(duration_sign(s)),
+        17 => js_duration_with(mut cx, s, a0)?,
+        18 => js_duration_add_subtract(mut cx, s, a0, false)?,
+        19 => js_duration_add_subtract(mut cx, s, a0, true)?,
+        21 => js_duration_round(mut cx, s, a0)?,
+        22 => js_duration_to_string(mut cx, s, a0)?,
+        23 => js_duration_to_string(mut cx, s, js.UNDEFINED)?,
+        24 => js_duration_to_locale_string(mut cx, this, args)?,
+        _ => { fail unknown_function(mut cx) },
+    }
+}
+
+const JS_DURATION_PROTO_FUNCS: [js.Def; 24] = [
+    js.Def { name: "years", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_DURATION + 3 }
+    js.Def { name: "months", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_DURATION + 4 }
+    js.Def { name: "weeks", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_DURATION + 5 }
+    js.Def { name: "days", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_DURATION + 6 }
+    js.Def { name: "hours", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_DURATION + 7 }
+    js.Def { name: "minutes", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_DURATION + 8 }
+    js.Def { name: "seconds", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_DURATION + 9 }
+    js.Def { name: "milliseconds", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_DURATION + 10 }
+    js.Def { name: "microseconds", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_DURATION + 11 }
+    js.Def { name: "nanoseconds", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_DURATION + 12 }
+    js.Def { name: "blank", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_DURATION + 13 }
+    js.Def { name: "negated", id: FN_DURATION + 14 }
+    js.Def { name: "abs", id: FN_DURATION + 15 }
+    js.Def { name: "sign", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_DURATION + 16 }
+    js.Def { name: "with", len: 1, id: FN_DURATION + 17 }
+    js.Def { name: "add", len: 1, id: FN_DURATION + 18 }
+    js.Def { name: "subtract", len: 1, id: FN_DURATION + 19 }
+    js.Def { name: "total", len: 1, id: FN_DURATION + 20 }
+    js.Def { name: "round", len: 1, id: FN_DURATION + 21 }
+    js.Def { name: "toString", id: FN_DURATION + 22 }
+    js.Def { name: "toJSON", id: FN_DURATION + 23 }
+    js.Def { name: "toLocaleString", id: FN_DURATION + 24 }
+    js.Def { name: "valueOf", id: FN_DURATION + 25 }
+    js.Def { name: "[Symbol.toStringTag]", kind: js.DEF_STR, flags: js.PF_CONFIGURABLE, s: "Temporal.Duration" }
+]
+const JS_DURATION_STATIC_FUNCS: [js.Def; 2] = [
+    js.Def { name: "from", len: 1, id: FN_DURATION + 1 }
+    js.Def { name: "compare", len: 2, id: FN_DURATION + 2 }
+]
+pub fn js_add_duration(mut cx: js.Rt, temporal_obj: js.Val) needs { js.Host } fails { js.Throw } {
+    let ctor = js.js_new_cconstructor(mut cx, CL_DURATION, "Duration", FN_DURATION, 0, js.CF_CTOR, 0, js.UNDEFINED, JS_DURATION_STATIC_FUNCS, JS_DURATION_PROTO_FUNCS, js.NEW_CTOR_NO_GLOBAL)
+    let _ = js.js_define_property_value_str(mut cx, temporal_obj, "Duration", ctor, js.PF_WRITABLE | js.PF_CONFIGURABLE)?
+}

@@ -16,6 +16,8 @@ layer CliHost(st: view std.sync.Mutex<CliState>, sig: view std.sys.SignalWatcher
         (s / 60).to_i32()
     }
     fn random_seed() -> u64 { std.sys.Clock.now() | 1 }
+    fn wall_ns() -> i64 { std.sys.Clock.wall().ns }
+    fn time_zone() -> str { time_zone_name(st.with({ mut h => h.getenv("TZ") }) ?? "") }
     fn extension(mut cx: js.Rt, id: u32, this: js.Val, args: js.Args) -> js.Val fails { js.Throw } {
         provide { CliHost(st, sig) } { intl.extension_call(mut cx, id, this, args)? }
     }
@@ -31,6 +33,14 @@ layer CliHost(st: view std.sync.Mutex<CliState>, sig: view std.sys.SignalWatcher
         if real_path(full_path(st, name)) is .Ok(p) { "file://$p" } else { "file://$name" }
     }
     fn sleep_ns(ns: u64) { std.sys.Clock.sleep(std.time.nanos(ns)) }
+}
+
+fn time_zone_name(tz: str) -> str needs { std.sys.Fs, std.sys.FsSys, std.sys.Clock } {
+    let buf = Vec.filled<u8>(512, 0)
+    let n = std.sys.FsSys.readlink("/etc/localtime", mut buf) catch { std.os.Errno { .. } => 0 }
+    let link = std.text.from_utf8_lossy(buf.view_of()[0..n.to_u64()])
+    let file = std.sys.Fs.read_text("/etc/timezone") catch { _ => "" }
+    temporal.system_time_zone(tz, link, file, std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0)
 }
 
 /// Moves arrived signals to `pending`.

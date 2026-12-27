@@ -98,6 +98,20 @@ pub fn ti_parse_temporal_timezone_string(s: str) -> Option<i64> {
 
 /// The default time zone of the system.
 pub fn ti_get_default_timezone() -> str needs { js.Host } { cut_time_zone(js.Host.time_zone()) }
+/// The name for `Host.time_zone` from what the system has: the variable TZ, the target of the link
+/// /etc/localtime, the text of /etc/timezone (each empty if there is none) and local time minus UTC in seconds.
+pub fn system_time_zone(tz: str, link: str, timezone: str, offset_sec: i64) -> str {
+    if tz.len() > 0 { return tz.clone() }
+    let i = link.find("/zoneinfo/") ?? link.len()
+    if i < link.len() { return link[i + 10..link.len()].clone() }
+    let line = timezone.split("\n")[0].clone()
+    if line.len() > 0 { return line }
+    let min = -offset_sec / 60
+    let sign = if min <= 0 { "+" } else { "-" }
+    let abs_min = if min < 0 { -min } else { min }
+    if min % 60 == 0 { return "Etc/GMT${if min < 0 { "-" } else { "+" }}${abs_min / 60}" }
+    "$sign${pad2(abs_min / 60)}:${pad2(abs_min % 60)}"
+}
 
 fn to_lower(s: str) -> str {
     let b = std.bytes.Bytes.with_capacity(s.len())

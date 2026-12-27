@@ -13,6 +13,7 @@ struct HostState {
     filename: str = ""
     /// Files that the module loader read.
     loaded: str = ""
+    time_zone: str = "UTC"
 }
 
 const H_PRINT: u32 = 1
@@ -34,6 +35,8 @@ layer TestHost(st: view std.sync.Mutex<HostState>): js.Host needs { std.sys.Fs, 
     fn now_ns() -> u64 { std.sys.Clock.now() }
     fn tz_offset(ms: f64) -> i32 { tz_minutes(ms) }
     fn random_seed() -> u64 { std.sys.Clock.now() | 1 }
+    fn wall_ns() -> i64 { std.sys.Clock.wall().ns }
+    fn time_zone() -> str { st.with({ mut h => h.time_zone.clone() }) }
     fn extension(mut cx: js.Rt, id: u32, this: js.Val, args: js.Args) -> js.Val fails { js.Throw } {
         provide { TestHost(st) } { intl.extension_call(mut cx, id, this, args)? }
     }
@@ -46,6 +49,15 @@ layer TestHost(st: view std.sync.Mutex<HostState>): js.Host needs { std.sys.Fs, 
         std.text.from_utf8_lossy(b)
     }
     fn sleep_ns(ns: u64) { std.sys.Clock.sleep(std.time.nanos(ns)) }
+}
+
+/// The name of the system's time zone.
+fn time_zone_name() -> str needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Clock } {
+    let buf = Vec.filled<u8>(512, 0)
+    let n = std.sys.FsSys.readlink("/etc/localtime", mut buf) catch { std.os.Errno { .. } => 0 }
+    let link = std.text.from_utf8_lossy(buf.view_of()[0..n.to_u64()])
+    let file = std.sys.Fs.read_text("/etc/timezone") catch { _ => "" }
+    temporal.system_time_zone(std.sys.Env.var("TZ") ?? "", link, file, std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0)
 }
 
 /// Local time minus UTC, in minutes.

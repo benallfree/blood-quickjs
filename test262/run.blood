@@ -5,7 +5,7 @@ const JS_HEAP_LIMIT: u64 = 2_000_000_000
 /// Runs a test once, in a runtime of its own.
 fn run_test_buf(w: Worker, t: TestInfo, filename: str, harness: str, src: str, is_strict: bool, mut r: Report, mut memory: u64) -> Outcome needs { std.sys.Fs, std.sys.Clock } {
     if w.fake { return run_fake(src) }
-    let st = std.sync.Mutex.new(HostState { show: w.show, filename: filename.clone() })
+    let st = std.sync.Mutex.new(HostState { show: w.show, filename: filename.clone(), time_zone: w.time_zone.clone() })
     let cx = js.js_new_runtime()
     cx.mem_limit = JS_HEAP_LIMIT
     js.js_set_can_block(mut cx, t.can_block)
