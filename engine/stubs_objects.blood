@@ -5,17 +5,13 @@ namespace js
 fn no_function(mut cx: Rt, i: u32) -> Throw { cx.internal_error("unknown native function $i") }
 
 pub fn b_date_init(mut _cx: Rt) {}
-pub fn b_map_init(mut _cx: Rt) {}
-pub fn b_weakref_init(mut _cx: Rt) {}
 pub fn b_typed_array_init(mut _cx: Rt) {}
 pub fn b_atomics_init(mut _cx: Rt) {}
 
 pub fn b_date_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
-pub fn b_map_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 pub fn b_typed_array_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 pub fn b_atomics_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 
-pub fn js_object_group_by(mut cx: Rt, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, 0) }
 
 /// Number of elements now: 0 when the buffer is detached or the array is out of bounds.
 pub fn js_typed_array_count(_cx: Rt, _o: u32) -> u32 { 0 }

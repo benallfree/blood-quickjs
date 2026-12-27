@@ -2,14 +2,6 @@ namespace js
 
 // Functions other files will own. Whoever adds the real one deletes the stub.
 
-/// PromiseResolve, or PromiseReject.
-pub fn js_promise_resolve(mut cx: Rt, _ctor: Val, _v: Val, _is_reject: bool) -> Val needs { Host } fails { Throw } {
-    fail cx.internal_error("js_promise_resolve is not implemented")
-}
-/// PerformPromiseThen: `cap` has the resolving functions of the result promise, or undefined.
-pub fn perform_promise_then(mut cx: Rt, _promise: Val, _resolve_reject: [Val], _cap: [Val]) needs { Host } fails { Throw } {
-    fail cx.internal_error("perform_promise_then is not implemented")
-}
 /// The length of a typed array; throws when it is out of bounds.
 pub fn js_typed_array_get_length_unsafe(mut cx: Rt, _obj: Val) -> i32 fails { Throw } {
     fail cx.type_error("not a TypedArray")

@@ -52,6 +52,7 @@ fn gc_mark_slow(mut cx: Rt, v: Val, t: u64) {
 }
 pub fn gc_mark_atom(mut cx: Rt, a: u32) {
     if atom_is_int(a) || a < A_END { return }
+    if cx.ext.map.waiting_atoms.len() != 0 && !cx.atoms[a].mark { cx.gray.push(mk_symbol(a)) }
     cx.atoms[a].mark = true
 }
 fn gc_mark_shape(mut cx: Rt, s: u32) {
@@ -69,6 +70,8 @@ fn gc_trace(mut cx: Rt, v: Val) {
         for i in 0..n { gc_mark(mut cx, cx.slots[at + i]) }
         for i in 0..cx.objs[h].vals.len() { gc_mark(mut cx, cx.objs[h].vals[i]) }
         let c = cx.objs[h].class
+        if (c >= CL_MAP && c <= CL_WEAKSET) || c == CL_FINALIZATION_REGISTRY { gc_trace_map(mut cx, h) }
+        if cx.ext.map.waiting_objs.len() != 0 { gc_mark_waiting(mut cx, v) }
         if c == CL_BYTECODE_FUNCTION || (c >= CL_GENERATOR_FUNCTION && c == CL_GENERATOR_FUNCTION) || c == CL_ASYNC_FUNCTION || c == CL_ASYNC_GENERATOR_FUNCTION {
             if cx.objs[h].a != 0 { gc_mark(mut cx, mk_cell(CELL_FUNCB, cx.objs[h].a)) }
             if cx.objs[h].b != 0 { gc_mark(mut cx, mk_obj(cx.objs[h].b)) }
@@ -76,6 +79,8 @@ fn gc_trace(mut cx: Rt, v: Val) {
     } else if v.is_str() {
         gc_mark(mut cx, cx.strs[h].left)
         gc_mark(mut cx, cx.strs[h].right)
+    } else if v.is_symbol() {
+        gc_mark_waiting(mut cx, v)
     } else if v.cell_kind() == CELL_ASYNC {
         gc_trace_async(mut cx, h)
     } else {
@@ -160,6 +165,7 @@ pub fn js_run_gc(mut cx: Rt) {
     cx.gc_count += 1
     gc_mark_roots(mut cx)
     gc_drain(mut cx)
+    gc_clear_weak(mut cx)
     gc_sweep(mut cx)
     cx.alloc = 0
     let t = cx.live_bytes + cx.live_bytes / 2
@@ -205,6 +211,7 @@ fn gc_sweep(mut cx: Rt) {
         }
     }
     live += gc_sweep_async(mut cx)
+    live += gc_map_bytes(cx)
     let unlinked = false
     for i in 1..cx.atoms.len() {
         let a = cx.atoms[i]
@@ -251,6 +258,7 @@ fn gc_free_obj(mut cx: Rt, h: u32) {
         cx.nats[n].live = false
         cx.nats_free.push(n)
     }
+    if (class >= CL_MAP && class <= CL_WEAKSET) || class == CL_MAP_ITERATOR || class == CL_SET_ITERATOR || class == CL_FINALIZATION_REGISTRY { gc_free_map(mut cx, h) }
     js_free_shape(mut cx, s)
     cx.objs[h] = Obj {}
     cx.objs_free.push(h)

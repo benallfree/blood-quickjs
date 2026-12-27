@@ -318,7 +318,7 @@ fn js_append_enumerate(mut cx: Rt) needs { Host } fails { Throw } {
     let src = cx.top(1)
     let pos = cx.top(2).as_int().to_u32()
     let iterator = js_get_property(mut cx, src, A_Symbol_iterator)?
-    let is_array_iterator = js_is_cfunction(cx, iterator, NF_CREATE_ARRAY_ITERATOR, JS_ITERATOR_KIND_VALUE)
+    let is_array_iterator = js_is_cfunction(cx, iterator, NF_CREATE_ARRAY_ITERATOR, ITERATOR_KIND_VALUE)
     let enumobj = js_get_iterator2(mut cx, src, iterator)?
     let method = js_get_property(mut cx, enumobj, A_next)?
     if is_array_iterator && js_is_cfunction(cx, method, NF_ARRAY_ITERATOR_NEXT, 0) && js_get_fast_array(cx, src)
