@@ -154,7 +154,9 @@ fn call_fast(mut cx: Rt, room: u64, f: Val, this: Val, n: u32, base: u32, sp: u3
     cx.sp = op
     cx.pc = cx.funcs[fb].code
     let realm = cx.realm
-    let tmp = cx.tmp.len().to_u32()
+    // All that the caller still needs is on its stack.
+    let tmp = cx.frames[top - 1].tmp
+    cx.tmp.truncate(tmp.to_u64())
     cx.frames.push(Frame { func: f, this, nt: UNDEFINED, fb, pc: cx.pc, ap, bp, op, sp: op, argc: n, tmp, realm })
     cx.realm = cx.funcs[fb].realm
     true
