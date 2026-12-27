@@ -36,8 +36,23 @@ pub fn js_iterator_next3(mut cx: Rt, enum_obj: Val, method: Val, args: [Val], ch
 pub fn js_iterator_next2(mut cx: Rt, enum_obj: Val, method: Val, args: [Val]) -> (Val, u8) needs { Host } fails { Throw } {
     js_iterator_next3(mut cx, enum_obj, method, args, true)?
 }
+/// The next value of an iterator over the values of a fast array, when it has one; else UNINIT, and
+/// `method` must be called.
+@inline(never)
+fn array_iterator_leaf(mut cx: Rt, it: Val, method: Val) -> Val {
+    if cx.class_of(it) != CL_ARRAY_ITERATOR || cx.class_of(method) != CL_C_FUNCTION { return UNINIT }
+    let h = it.payload()
+    let arr = cx.objs[h].vals[0]
+    if cx.nats[cx.objs[method.payload()].a].id != NF_ARRAY_ITERATOR_NEXT || cx.objs[h].b != ITERATOR_KIND_VALUE.to_u32() || cx.class_of(arr) != CL_ARRAY { return UNINIT }
+    let i = cx.objs[h].a
+    if i.to_u64() >= cx.objs[arr.payload()].vals.len() { return UNINIT }
+    cx.objs[h].a = i + 1
+    cx.objs[arr.payload()].vals[i]
+}
 /// One step of an iterator: the value and "done". The value is undefined when done.
 pub fn js_iterator_next(mut cx: Rt, enum_obj: Val, method: Val) -> (Val, bool) needs { Host } fails { Throw } {
+    let v = array_iterator_leaf(mut cx, enum_obj, method)
+    if !v.is_uninit() { return (cx.keep(v), false) }
     let r = js_iterator_next2(mut cx, enum_obj, method, [])?
     if r.1 == ITER_VALUE { return (r.0, false) }
     if r.1 != ITER_RESULT { return (UNDEFINED, true) }
@@ -79,10 +94,10 @@ pub fn js_iterator_get_complete_value(mut cx: Rt, obj: Val) -> (Val, bool) needs
 }
 /// A new `{ value, done }` object.
 pub fn js_create_iterator_result(mut cx: Rt, val: Val, done: bool) -> Val {
-    let o = js_new_object(mut cx)
-    add_property(mut cx, o.payload(), A_value, PF_C_W_E, val)
-    add_property(mut cx, o.payload(), A_done, PF_C_W_E, mk_bool(done))
-    o
+    let h = cx.new_obj(cx.realms[cx.realm].iter_result_shape, CL_OBJECT)
+    set_prop_value(mut cx, h, 0, val)
+    set_prop_value(mut cx, h, 1, mk_bool(done))
+    mk_obj(h)
 }
 /// An array whose elements are all in `vals`.
 pub fn js_get_fast_array(cx: Rt, obj: Val) -> bool {

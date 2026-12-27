@@ -2,6 +2,8 @@ namespace js
 
 /// A heap string. Flat strings hold Latin-1 bytes, or UTF-16 code units as little-endian pairs
 /// when `wide`. A rope (`depth > 0`) has empty `bytes` and two halves; `Rt.flat` flattens it.
+/// A string of depth `STR_PREFIX` has empty `bytes` too: its text is the start of that of `left`,
+/// which got its buffer to append to it. `Rt.sv` reads it like a flat one.
 pub struct Str {
     pub bytes: Vec<u8> = []
     /// In code units.
@@ -16,7 +18,10 @@ pub struct Str {
     pub depth: u8 = 0
     pub mark: bool = false
     pub live: bool = true
+    /// Made by concatenation: appending to it may take its buffer.
+    pub tail: bool = false
 }
+pub const STR_PREFIX: u8 = 255
 
 pub const ATOM_FREE: u8 = 0
 pub const ATOM_STRING: u8 = 1
@@ -275,6 +280,8 @@ pub struct Realm {
     pub mapped_arguments_shape: u32 = 0
     pub regexp_shape: u32 = 0
     pub regexp_result_shape: u32 = 0
+    /// `{ value, done }`
+    pub iter_result_shape: u32 = 0
     pub random_state: u64 = 1
     /// Legacy static properties of RegExp: the subject of the last match (undefined: not
     /// available), the value set for `input` (undefined: none), and the captures of the match.

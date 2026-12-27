@@ -16,7 +16,8 @@ fn gc_mark_slow(mut cx: Rt, v: Val, t: u64) {
     } else if t == TAG_STRING {
         if !cx.strs[h].mark {
             cx.strs[h].mark = true
-            if cx.strs[h].depth > 0 { cx.gray.push(v) }
+            // A prefix does not keep the longer string: `gc_sweep` looks after it.
+            if cx.strs[h].depth > 0 && cx.strs[h].depth != STR_PREFIX { cx.gray.push(v) }
         }
     } else if t == TAG_SYMBOL {
         gc_mark_atom(mut cx, h)
@@ -157,7 +158,7 @@ fn gc_mark_realm(mut cx: Rt, r: u32) {
     gc_mark(mut cx, cx.realms[r].eval_obj)
     gc_mark(mut cx, cx.realms[r].regexp_legacy_str)
     gc_mark(mut cx, cx.realms[r].regexp_legacy_str_set)
-    let shapes: [u32; 5] = [cx.realms[r].array_shape, cx.realms[r].arguments_shape,
+    let shapes: [u32; 6] = [cx.realms[r].iter_result_shape, cx.realms[r].array_shape, cx.realms[r].arguments_shape,
         cx.realms[r].mapped_arguments_shape, cx.realms[r].regexp_shape, cx.realms[r].regexp_result_shape]
     for s in shapes { if s != 0 { gc_mark_shape(mut cx, s) } }
 }
@@ -251,6 +252,7 @@ fn gc_sweep(mut cx: Rt) {
         cx.atoms_free.push(i.to_u32())
     }
     if unlinked { atoms_rehash(mut cx) }
+    gc_settle_prefixes(mut cx)
     for i in 1..cx.strs.len() {
         if cx.strs[i].mark {
             cx.strs[i].mark = false
@@ -283,6 +285,23 @@ fn gc_cut_code(mut cx: Rt) {
     // `js_loop` reads 8 bytes at a time.
     cx.xcode.truncate(code.to_u64() + 8)
     cx.ics.truncate(ics.to_u64())
+}
+/// Live strings that are a prefix of a dead one get their own text.
+fn gc_settle_prefixes(mut cx: Rt) {
+    for i in 1..cx.strs.len() {
+        if !cx.strs[i].mark || cx.strs[i].depth != STR_PREFIX { continue }
+        let o = str_holder(cx, i.to_u32())
+        if cx.strs[o].mark {
+            cx.strs[i].left = mk_str(o)
+            continue
+        }
+        let text = cx.sv(mk_str(i.to_u32())).b
+        let own = Vec.with_capacity<u8>(text.len())
+        push_slice(mut own, text)
+        cx.strs[i].bytes = move own
+        cx.strs[i].depth = 0
+        cx.strs[i].left = UNDEFINED
+    }
 }
 /// Captured variables, accessor pairs, atoms, shapes and temporary roots.
 fn gc_table_bytes(cx: Rt) -> u64 {

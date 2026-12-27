@@ -631,6 +631,7 @@ pub fn js_try_get_property(mut cx: Rt, obj: Val, atom: u32) -> Option<Val> needs
     .Some(js_get_property(mut cx, obj, atom)?)
 }
 pub fn js_try_get_property_int64(mut cx: Rt, obj: Val, idx: i64) -> Option<Val> needs { Host } fails { Throw } {
+    if cx.class_of(obj) == CL_ARRAY && idx >= 0 && idx.to_u64() < cx.objs[obj.payload()].vals.len() { return .Some(cx.keep(cx.objs[obj.payload()].vals[idx.to_u64()])) }
     if idx >= 0 && idx <= ATOM_MAX_INT.to_i64() {
         if !js_has_property(mut cx, obj, atom_from_u32(idx.to_u32()))? { return .None }
         return .Some(js_get_property_value(mut cx, obj, mk_i64(idx))?)
@@ -1201,6 +1202,9 @@ pub fn js_define_property_value_uint32(mut cx: Rt, obj: Val, idx: u32, v: Val, f
     js_define_property_value_value(mut cx, obj, mk_u32(idx), v, flags)?
 }
 pub fn js_define_property_value_int64(mut cx: Rt, obj: Val, idx: i64, v: Val, flags: u32) -> bool needs { Host } fails { Throw } {
+    // The next element of a fast array.
+    if js_get_fast_array(cx, obj) && (flags & 0xffff) == (PF_C_W_E | PF_THROW) && idx < INT32_MAX.to_i64() && idx == cx.objs[obj.payload()].vals.len().to_i64()
+        && (cx.objs[obj.payload()].flags & OF_EXTENSIBLE) != 0 { return add_fast_array_element(mut cx, obj.payload(), v, flags)? }
     js_define_property_value_value(mut cx, obj, mk_i64(idx), v, flags)?
 }
 pub fn js_define_property_value_str(mut cx: Rt, obj: Val, prop: str, v: Val, flags: u32) -> bool needs { Host } fails { Throw } {

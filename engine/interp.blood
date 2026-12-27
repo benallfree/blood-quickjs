@@ -32,6 +32,21 @@ fn get_char_fast(cx: Rt, s: Val, k: u32) -> Val {
     let v = cx.char_strs[cx.strs[h].bytes[k]]
     if v.is_str() { v } else { UNINIT }
 }
+/// The concatenation of two strings, or of a string and an int; UNINIT for other operands and when
+/// it is too long.
+@inline(never)
+fn add_str_fast(mut cx: Rt, a: Val, b: Val) -> Val {
+    let x = a
+    let y = b
+    let top = cx.tmp.len()
+    if a.is_str() {
+        if b.is_int() { y = js_int_to_str(mut cx, b.as_int()) } else if !b.is_str() { return UNINIT }
+    } else if a.is_int() && b.is_str() { x = js_int_to_str(mut cx, a.as_int()) } else { return UNINIT }
+    if cx.str_len(x).to_u64() + cx.str_len(y).to_u64() > STR_MAX_LEN || cx.mem_limit != 0 { return UNINIT }
+    let r = try js_concat_str(mut cx, x, y)
+    cx.tmp.truncate(top)
+    if r is .Ok(v) { v } else { UNINIT }
+}
 /// The same for elements of typed arrays.
 @inline(never)
 fn get_typed_fast(cx: Rt, o: u32, i: u32) -> Val {
@@ -664,7 +679,14 @@ fn js_loop(mut cx: Rt) -> u8 {
                         } else if a.is_number() && b.is_number() {
                             s[sp - 2] = mk_f64(a.num() + b.num())
                         } else {
-                            break
+                            let r = add_str_fast(mut cx, a, b)
+                            if r.is_uninit() { break }
+                            s[sp - 2] = r
+                            if cx.alloc > cx.gc_threshold {
+                                sp -= 1
+                                op = 0
+                                break
+                            }
                         }
                         sp -= 1
                     },
@@ -1003,10 +1025,31 @@ fn js_loop(mut cx: Rt) -> u8 {
                         } else if a.is_number() && b.is_number() {
                             s[at] = mk_f64(a.num() + b.num())
                         } else {
-                            break
+                            let r = add_str_fast(mut cx, a, b)
+                            if r.is_uninit() { break }
+                            s[at] = r
+                            if cx.alloc > cx.gc_threshold {
+                                pc += 1
+                                sp -= 1
+                                op = 0
+                                break
+                            }
                         }
                         pc += 1
                         sp -= 1
+                    },
+                    XOP_for_of_next => {
+                        let at = sp - 3 - w_u8(w, 1).to_u64()
+                        let v = array_iterator_leaf(mut cx, s[at], s[at + 1])
+                        if v.is_uninit() { break }
+                        s[sp] = v
+                        s[sp + 1] = FALSE
+                        sp += 2
+                        pc += 1
+                    },
+                    XOP_to_propkey => {
+                        let k = s[sp - 1]
+                        if !k.is_int() && !k.is_str() { break }
                     },
                     OP_neg => {
                         let a = s[sp - 1]
@@ -1582,7 +1625,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                         sp += 1
                     },
                     // The unused numbers too: with 256 cases the jump needs no range check.
-                    0 | XOP_slow | 3 | 4 | 5 | 12 | 13 | 16 | 18 | 20 | 23 | 24 | 25 | 26 | 28 | 29 | 30 | 31 | 32 | 33 | 35 | 37 | 38 | 39 | 42 | 43 | 44 | 45 | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 59 | 60 | 64 | 65 | 66 | 69 | 71 | 72 | 78 | 79 | 80 | 81 | 82 | 83 | 84 | 137 | 149 | 150 | 151 | 157 | 165 | 166 | 175 | 176 | 177 | 178 | 179 | 180 | 181 | 182 | 195 | 208 | 209 | 250 | 251 | 252 | 253 | 254 => { break },
+                    0 | XOP_slow | 3 | 4 | 5 | 12 | 13 | 16 | 18 | 20 | 23 | 24 | 25 | 26 | 28 | 29 | 30 | 31 | 32 | 33 | 35 | 37 | 38 | 39 | 42 | 43 | 44 | 45 | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 59 | 60 | 64 | 65 | 66 | 69 | 71 | 72 | 80 | 81 | 82 | 83 | 84 | 137 | 149 | 150 | 151 | 157 | 165 | 166 | 175 | 176 | 177 | 178 | 179 | 180 | 181 | 182 | 195 | 208 | 209 | 250 | 251 | 252 | 253 | 254 => { break },
                 }
             }
             if below != 0 {

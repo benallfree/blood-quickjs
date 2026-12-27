@@ -18,8 +18,22 @@ pub fn SV.at(s: SV, i: u64) -> u32 {
 @inline(always)
 pub fn Rt.sv(cx: Rt, v: Val) -> SV {
     let h = v.payload()
-    assert cx.strs[h].depth == 0
+    if cx.strs[h].depth != 0 { return str_prefix_sv(cx, h) }
     SV { b: cx.strs[h].bytes, wide: cx.strs[h].wide }
+}
+@inline(never)
+fn str_prefix_sv(cx: Rt, h: u32) -> SV {
+    let o = str_holder(cx, h)
+    let n = cx.strs[h].len.to_u64()
+    let wide = cx.strs[o].wide
+    SV { b: cx.strs[o].bytes[0..if wide { 2 * n } else { n }], wide }
+}
+/// The string with the buffer of a prefix.
+fn str_holder(cx: Rt, h: u32) -> u32 {
+    let o = h
+    while cx.strs[o].depth == STR_PREFIX { o = cx.strs[o].left.payload() }
+    assert cx.strs[o].depth == 0
+    o
 }
 @inline(always)
 pub fn Rt.str_len(cx: Rt, v: Val) -> u32 { cx.strs[v.payload()].len }
@@ -188,11 +202,16 @@ pub fn sv_hash(s: SV, seed: u32) -> u32 {
 /// Flattens a rope in place and returns the same value; other values are returned as they are.
 pub fn Rt.flat(mut cx: Rt, v: Val) -> Val {
     if !v.is_str() || cx.strs[v.payload()].depth == 0 { return v }
+    if cx.strs[v.payload()].depth == STR_PREFIX {
+        // The next reader has a short way.
+        cx.strs[v.payload()].left = mk_str(str_holder(cx, v.payload()))
+        return v
+    }
     let out = StrBuf { b: std.bytes.Bytes.with_capacity(cx.str_len(v).to_u64()) }
     let todo: Vec<Val> = [v]
     while todo.try_pop() is .Some(x) {
         let h = x.payload()
-        if cx.strs[h].depth > 0 {
+        if is_rope(cx, x) {
             todo.push(cx.strs[h].right)
             todo.push(cx.strs[h].left)
         } else {
@@ -216,7 +235,12 @@ pub const ROPE_MAX_DEPTH: u8 = 60
 pub const STR_MAX_LEN: u64 = 1073741823
 
 @inline(always)
-priv fn is_rope(cx: Rt, v: Val) -> bool { cx.strs[v.payload()].depth > 0 }
+priv fn is_rope(cx: Rt, v: Val) -> bool { rope_depth(cx, v) > 0 }
+@inline(always)
+fn rope_depth(cx: Rt, v: Val) -> u8 {
+    let d = cx.strs[v.payload()].depth
+    if d == STR_PREFIX { 0 } else { d }
+}
 
 /// Concatenates two string values (JS_ConcatString).
 pub fn js_concat_str(mut cx: Rt, a: Val, b: Val) -> Val fails { Throw } {
@@ -231,7 +255,7 @@ pub fn js_concat_str(mut cx: Rt, a: Val, b: Val) -> Val fails { Throw } {
     let rb = is_rope(cx, b)
     if !rb && lb <= ROPE_SHORT_LEN {
         if !ra {
-            if la <= ROPE_SHORT2_LEN { return str_join(mut cx, a, b) }
+            if la <= ROPE_SHORT2_LEN || can_append(cx, a, b) { return str_join(mut cx, a, b) }
         } else {
             let r = cx.strs[a.payload()].right
             if !is_rope(cx, r) && cx.str_len(r) <= ROPE_SHORT_LEN {
@@ -264,7 +288,30 @@ pub fn js_concat_string3(mut cx: Rt, a: str, b: Val, c: str) -> Val needs { Host
     s.put(c)
     s.end(mut cx)
 }
+/// `a` can give its buffer to `a + b`.
+@inline(always)
+fn can_append(cx: Rt, a: Val, b: Val) -> bool {
+    let x = a.payload()
+    let y = b.payload()
+    cx.strs[x].tail && cx.strs[x].depth == 0 && cx.strs[y].depth == 0 && x != y && cx.strs[x].wide == cx.strs[y].wide
+}
+/// `a + b`, neither of them a rope.
 fn str_join(mut cx: Rt, a: Val, b: Val) -> Val {
+    if can_append(cx, a, b) {
+        let x = a.payload()
+        let y = b.payload()
+        let bytes = std.mem.take(mut cx.strs[x].bytes)
+        let n = cx.strs[y].bytes.len()
+        if n == 1 { bytes.push(cx.strs[y].bytes[0]) } else { push_slice(mut bytes, cx.strs[y].bytes) }
+        let len = cx.strs[x].len + cx.strs[y].len
+        let wide = cx.strs[x].wide
+        let before = cx.alloc
+        let r = cx.new_str(Str { bytes: move bytes, len, wide, tail: true })
+        cx.alloc = before + STR_BYTES + n
+        cx.strs[x].left = r
+        cx.strs[x].depth = STR_PREFIX
+        return r
+    }
     let sa = cx.sv(a)
     let sb = cx.sv(b)
     let wide = sa.wide || sb.wide
@@ -272,14 +319,16 @@ fn str_join(mut cx: Rt, a: Val, b: Val) -> Val {
     let out = StrBuf { b: std.bytes.Bytes.with_capacity(if wide { n * 2 } else { n }), wide }
     out.put_sv(sa, 0, sa.len())
     out.put_sv(sb, 0, sb.len())
-    out.end(mut cx)
+    let r = out.end(mut cx)
+    cx.strs[r.payload()].tail = true
+    r
 }
 
 /// A rope of two not empty strings whose total length is allowed.
 fn js_new_string_rope(mut cx: Rt, a: Val, b: Val) -> Val {
     let len = cx.str_len(a) + cx.str_len(b)
-    let da = cx.strs[a.payload()].depth
-    let db = cx.strs[b.payload()].depth
+    let da = rope_depth(cx, a)
+    let db = rope_depth(cx, b)
     let depth = (if da > db { da } else { db }) + 1
     let r = cx.new_str(Str { len, left: a, right: b, depth })
     if depth > ROPE_MAX_DEPTH { return js_rebalance_string_rope(mut cx, r) }

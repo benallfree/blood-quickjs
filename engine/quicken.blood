@@ -43,6 +43,8 @@ pub const XOP_skip_1: u8 = 74
 const XOP_skip_2: u8 = 75
 const XOP_skip_3: u8 = 76
 const XOP_skip_4: u8 = 77
+pub const XOP_to_propkey: u8 = 78
+pub const XOP_for_of_next: u8 = 79
 pub const XOP_v_v: u8 = 108
 /// `v.name`. The number of the cache follows.
 pub const XOP_v_field: u8 = 109
@@ -330,7 +332,7 @@ fn quicken(mut cx: Rt, code: [u8]) {
         let n = q.1
         for i in 1..n { if pc + i >= len || targets[pc + i] { n = 0 } }
         if n == 0 {
-            if XOP_FAST[op] == 0 { w[pc] = XOP_slow }
+            if op == OP_to_propkey { w[pc] = XOP_to_propkey } else if op == OP_for_of_next { w[pc] = XOP_for_of_next } else if XOP_FAST[op] == 0 { w[pc] = XOP_slow }
             pc += OPI_SIZE[op].to_u64()
             continue
         }

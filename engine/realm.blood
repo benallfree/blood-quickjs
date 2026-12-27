@@ -49,6 +49,7 @@ fn js_add_intrinsic_basic_objects(mut cx: Rt) {
     let ap = cx.realms[r].class_proto[CL_ARRAY].payload()
     cx.objs[ap].flags |= OF_STD_ARRAY_PROTO
     if cx.realms[r].array_shape == 0 { cx.realms[r].array_shape = js_new_shape_with(mut cx, ap, [(A_length, PF_WRITABLE | PF_LENGTH)]) }
+    cx.realms[r].iter_result_shape = js_new_shape_with(mut cx, op.payload(), [(A_value, PF_C_W_E), (A_done, PF_C_W_E)])
     let wc = PF_WRITABLE | PF_CONFIGURABLE
     cx.realms[r].arguments_shape = js_new_shape_with(mut cx, op.payload(), [(A_length, wc), (A_Symbol_iterator, wc), (A_callee, PF_GETSET)])
     cx.realms[r].mapped_arguments_shape = js_new_shape_with(mut cx, op.payload(), [(A_length, wc), (A_Symbol_iterator, wc), (A_callee, wc)])
