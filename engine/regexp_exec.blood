@@ -1,0 +1,19 @@
+namespace js.regexp
+
+pub const LRE_RET_MEMORY_ERROR: i32 = -1
+pub const LRE_RET_TIMEOUT: i32 = -2
+/// A capture that did not take part in the match.
+pub const NIL: u32 = 0xffffffff
+
+/// The state of the executor. Reuse it: it keeps its buffers.
+pub struct ReExec {
+    /// The start and end of each capture, then the registers.
+    pub capture: Vec<u32> = []
+    stack: Vec<u32> = []
+}
+
+/// Runs bytecode on `s` from index `cindex`. 1: match, 0: no match, or `LRE_RET_*`. `deadline` is
+/// in the clock of `Host.now_ns` (0: none) and `max_mem` is in bytes (0: none).
+pub fn lre_exec(mut _x: ReExec, _bc: [u8], _s: js.SV, _cindex: u32, _deadline: u64, _max_mem: u64) -> i32 needs { js.Host } {
+    0
+}

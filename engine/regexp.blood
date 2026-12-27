@@ -1,0 +1,21 @@
+namespace js.regexp
+
+pub const LRE_FLAG_GLOBAL: u32 = 1 << 0
+pub const LRE_FLAG_IGNORECASE: u32 = 1 << 1
+pub const LRE_FLAG_MULTILINE: u32 = 1 << 2
+pub const LRE_FLAG_DOTALL: u32 = 1 << 3
+pub const LRE_FLAG_UNICODE: u32 = 1 << 4
+pub const LRE_FLAG_STICKY: u32 = 1 << 5
+/// Not used by the executor.
+pub const LRE_FLAG_INDICES: u32 = 1 << 6
+/// Named groups are present: their names follow the bytecode.
+pub const LRE_FLAG_NAMED_GROUPS: u32 = 1 << 7
+pub const LRE_FLAG_UNICODE_SETS: u32 = 1 << 8
+
+pub struct LreError { pub msg: str }
+
+/// Compiles the pattern `buf`, in UTF-8 (CESU-8 without the unicode flags), to bytecode of at most
+/// about `max_size` bytes.
+pub fn lre_compile(_buf: [u8], _re_flags: u32, _max_size: u64) -> Vec<u8> fails { LreError } {
+    fail LreError { msg: "lre_compile" }
+}

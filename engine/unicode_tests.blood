@@ -1,0 +1,7 @@
+namespace js.unicode
+
+test "case conversion" {
+    let r: [u32; 3] = [0; 3]
+    assert lre_case_conv(mut r, 0xdf, TO_UPPER) == 2 && r[0] == 'S' && r[1] == 'S'
+    assert lre_case_conv(mut r, 'A', TO_LOWER) == 1 && r[0] == 'a'
+}

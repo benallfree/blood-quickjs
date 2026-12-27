@@ -30,14 +30,6 @@ pub fn js_atof(mut cx: Rt, s: [u8], at: u32, _radix: i32, _flags: u32) -> (Val, 
     (mk_num(d), p.to_u32())
 }
 
-pub fn lre_js_is_ident_first(c: u32) -> bool {
-    if c < 128 { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' } else { !lre_is_space(c) }
-}
-pub fn lre_js_is_ident_next(c: u32) -> bool { lre_js_is_ident_first(c) || (c >= '0' && c <= '9') }
-pub fn lre_is_space(c: u32) -> bool {
-    (c >= 9 && c <= 13) || c == 32 || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff
-}
-
 /// Compiles a regular expression to its bytecode, a string value.
 pub fn js_compile_regexp(mut cx: Rt, _pattern: Val, _flags: Val) -> Val fails { Throw } {
     fail cx.internal_error("js_compile_regexp")

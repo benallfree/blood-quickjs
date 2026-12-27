@@ -1,0 +1,8 @@
+namespace js
+
+@inline(always)
+pub fn lre_js_is_ident_first(c: u32) -> bool { js.unicode.lre_js_is_ident_first(c) }
+@inline(always)
+pub fn lre_js_is_ident_next(c: u32) -> bool { js.unicode.lre_js_is_ident_next(c) }
+@inline(always)
+pub fn lre_is_space(c: u32) -> bool { js.unicode.lre_is_space(c) }
