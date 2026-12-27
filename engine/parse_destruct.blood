@@ -1,0 +1,20 @@
+namespace js
+
+pub fn js_define_var(mut cx: Rt, mut s: Parser, name: u32, tok: i32) fails { Throw } {
+    fail cx.internal_error("js_define_var")
+}
+/// Reports a parameter name that is already used.
+pub fn js_parse_check_duplicate_parameter(mut cx: Rt, mut s: Parser, name: u32) fails { Throw } {
+    fail cx.internal_error("js_parse_check_duplicate_parameter")
+}
+/// Whether a `with` scope or a global variable makes a reference to a variable declared with `tok`
+/// necessary.
+pub fn need_var_reference(s: Parser, tok: i32) -> bool { false }
+pub fn js_parse_destructuring_var(mut cx: Rt, mut s: Parser, tok: i32, is_arg: bool) -> u32 fails { Throw } {
+    fail cx.internal_error("js_parse_destructuring_var")
+}
+/// Parses a destructuring pattern. `tok` is TOK_VAR, TOK_LET, TOK_CONST, or 0 for an assignment.
+/// `has_ellipsis` is 0, 1 or -1 (not known). Returns whether it has an initializer.
+pub fn js_parse_destructuring_element(mut cx: Rt, mut s: Parser, tok: i32, is_arg: bool, hasval: bool, has_ellipsis: i32, allow_initializer: bool, export_flag: bool) -> bool fails { Throw } {
+    fail cx.internal_error("js_parse_destructuring_element")
+}

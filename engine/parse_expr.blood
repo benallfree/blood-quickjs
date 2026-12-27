@@ -1,0 +1,72 @@
+namespace js
+
+/// What js_parse_property_name found. PROP_TYPE_PRIVATE is a flag.
+pub const PROP_TYPE_IDENT: i32 = 0
+pub const PROP_TYPE_VAR: i32 = 1
+pub const PROP_TYPE_GET: i32 = 2
+pub const PROP_TYPE_SET: i32 = 3
+pub const PROP_TYPE_STAR: i32 = 4
+pub const PROP_TYPE_ASYNC: i32 = 5
+pub const PROP_TYPE_ASYNC_STAR: i32 = 6
+pub const PROP_TYPE_PRIVATE: i32 = 16
+
+/// Flags from js_parse_skip_parens_token.
+pub const SKIP_HAS_SEMI: i32 = 1
+pub const SKIP_HAS_ELLIPSIS: i32 = 2
+pub const SKIP_HAS_ASSIGNMENT: i32 = 4
+
+/// Parses a property name. Returns a `PROP_TYPE_*` and the name's atom, 0 for a computed name (left
+/// on the stack).
+pub fn js_parse_property_name(mut cx: Rt, mut s: Parser, allow_method: bool, allow_var: bool, allow_private: bool) -> (i32, u32) fails { Throw } {
+    fail cx.internal_error("js_parse_property_name")
+}
+@derive(Copy)
+pub struct ParsePos { pub got_lf: bool, pub ptr: u32 }
+pub fn js_parse_get_pos(s: Parser) -> ParsePos { ParsePos { got_lf: s.got_lf, ptr: s.token.ptr } }
+/// Goes back to a position and reads its token again.
+pub fn js_parse_seek_token(mut cx: Rt, mut s: Parser, pos: ParsePos) fails { Throw } {
+    s.at = pos.ptr
+    s.got_lf = pos.got_lf
+    next_token(mut cx, mut s)?
+}
+/// Looks past a bracketed group (or one token) without consuming it. Returns the token after it
+/// ('\n' for a line break when `no_line_terminator`) and `SKIP_*` flags.
+pub fn js_parse_skip_parens_token(mut cx: Rt, mut s: Parser, no_line_terminator: bool) -> (i32, i32) fails { Throw } {
+    fail cx.internal_error("js_parse_skip_parens_token")
+}
+/// Names the function or class whose code was just emitted.
+pub fn set_object_name(mut s: Parser, name: u32) {}
+pub fn set_object_name_computed(mut s: Parser) {}
+/// Whether `scope_level` of `fd` is inside a `with` statement.
+pub fn has_with_scope(s: Parser, fd: u64, scope_level: i32) -> bool { false }
+/// Turns the expression just emitted into an assignment target. With `keep`, its value is left on
+/// the stack. `tok` selects the error message.
+pub fn get_lvalue(mut cx: Rt, mut s: Parser, keep: bool, tok: i32) -> LValue fails { Throw } {
+    fail cx.internal_error("get_lvalue")
+}
+/// Stores into a target; `special` is a `PLV_*`.
+pub fn put_lvalue(mut s: Parser, lv: LValue, special: u8, is_let: bool) {}
+pub fn js_parse_expr_paren(mut cx: Rt, mut s: Parser) fails { Throw } {
+    fail cx.internal_error("js_parse_expr_paren")
+}
+pub fn js_unsupported_keyword(mut cx: Rt, mut s: Parser, atom: u32) -> Throw {
+    let n = cx.atom_text(atom)
+    js_parse_error(mut cx, mut s, "unsupported keyword: $n")
+}
+pub fn js_parse_left_hand_side_expr(mut cx: Rt, mut s: Parser) fails { Throw } {
+    fail cx.internal_error("js_parse_left_hand_side_expr")
+}
+/// `parse_flags`: PE_POW_ALLOWED or PE_POW_FORBIDDEN.
+pub fn js_parse_unary(mut cx: Rt, mut s: Parser, parse_flags: u32) fails { Throw } {
+    fail cx.internal_error("js_parse_unary")
+}
+/// `parse_flags`: PE_IN_ACCEPTED.
+pub fn js_parse_assign_expr2(mut cx: Rt, mut s: Parser, parse_flags: u32) fails { Throw } {
+    fail cx.internal_error("js_parse_assign_expr2")
+}
+pub fn js_parse_assign_expr(mut cx: Rt, mut s: Parser) fails { Throw } { js_parse_assign_expr2(mut cx, mut s, PE_IN_ACCEPTED)? }
+/// `parse_flags`: PE_IN_ACCEPTED.
+pub fn js_parse_expr2(mut cx: Rt, mut s: Parser, parse_flags: u32) fails { Throw } {
+    fail cx.internal_error("js_parse_expr2")
+}
+pub fn js_parse_expr(mut cx: Rt, mut s: Parser) fails { Throw } { js_parse_expr2(mut cx, mut s, PE_IN_ACCEPTED)? }
