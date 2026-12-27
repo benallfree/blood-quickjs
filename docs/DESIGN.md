@@ -118,7 +118,7 @@ A native function with data (`js_new_cfunction_data`) reads it with `cx.func_dat
 
 `js_iterator_close(mut cx, iter, true)?` throws the pending exception again.
 
-Variables captured by a closure live in a `VarRef` from function entry on. The compiler emits `*_ref` variants of the local and argument opcodes for them (`get_loc_ref`, ...), whose slot holds a `CELL_VREF`. `set_loc_uninitialized_ref` makes a fresh `VarRef`. `close_loc` replaces the `VarRef` by a fresh one with the same value. So a generator's frame can be copied out of the stack and back.
+Variables captured by a closure live in a `VarRef` from function entry on. The compiler emits `*_ref` variants of the local and argument opcodes for them (`get_loc_ref`, ...), whose slot holds a `CELL_VREF`. `set_loc_uninitialized_ref` writes into the existing `VarRef`, as C does: function declarations are created before it runs, and their closures already hold that `VarRef`. The fresh `VarRef` of each loop turn comes from `close_loc`. `close_loc` replaces the `VarRef` by a fresh one with the same value. So a generator's frame can be copied out of the stack and back.
 
 Which form an access gets is decided in one place, `put_short_code` in `compile_labels.blood`, once every capture is known: children are compiled before their parent, `eval` marks captures in `resolve_variables`, and a mapped `arguments` object captures all arguments before the first opcode is emitted.
 

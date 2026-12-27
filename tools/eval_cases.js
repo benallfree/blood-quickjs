@@ -14,3 +14,8 @@ with ({ w: 1 }) { eval("w + 1; var w2 = w; w = 3") }
 for (let i = 0; i < 2; i++) { eval("i++; () => i") }
 (0, eval)("var gl = 1; let gm = 2; function gf() {}");
 try { throw 1 } catch (ex) { eval("var ex = 2") }
+(function () { const self = this; function h() { return self } if (h() !== this) throw_me() }).call({});
+var r = "", f0, f1, f2, h0, h2;
+// C QuickJS shares a captured loop variable with the next turn after `continue`: 21, not 11
+for (let i = 0; i < 3; i++) { let k = i; if (i == 0) f0 = () => i * 10 + k; if (i == 1) { f1 = () => i * 10 + k; continue } function hh() { return k } if (i == 0) h0 = hh; else { f2 = () => i * 10 + k; h2 = hh } }
+r = f0() + "," + h0() + "," + f1() + "," + f2() + "," + h2(); if (r != "0,0,21,22,2") throw_me(r);
