@@ -34,8 +34,8 @@ layer TestHost(st: view std.sync.Mutex<HostState>): js.Host needs { std.sys.Fs, 
     fn now_ns() -> u64 { std.sys.Clock.now() }
     fn tz_offset(ms: f64) -> i32 { tz_minutes(ms) }
     fn random_seed() -> u64 { std.sys.Clock.now() | 1 }
-    fn extension(mut cx: js.Rt, _id: u32, _this: js.Val, _args: js.Args) -> js.Val fails { js.Throw } {
-        fail cx.type_error("no such extension")
+    fn extension(mut cx: js.Rt, id: u32, this: js.Val, args: js.Args) -> js.Val fails { js.Throw } {
+        provide { TestHost(st) } { intl.extension_call(mut cx, id, this, args)? }
     }
     fn call(mut cx: js.Rt, id: u32, this: js.Val, args: js.Args) -> js.Val fails { js.Throw } {
         provide { TestHost(st) } { host_call(mut cx, st, id, this, args)? }
@@ -102,6 +102,8 @@ fn host_call(mut cx: js.Rt, st: std.sync.Mutex<HostState>, id: u32, _this: js.Va
     if id == H_CREATE_REALM {
         let old = cx.realm
         let _ = js.js_new_context(mut cx)
+        temporal.add_intrinsic(mut cx)?
+        intl.add_intrinsic(mut cx)?
         let v = add_helpers1(mut cx)
         cx.realm = old
         return v

@@ -10,6 +10,8 @@ struct CmdLine {
     module: Option<bool> = .None
     strict: bool = false
     load_std: bool = false
+    /// Temporal and Intl.
+    experimental: bool = false
     track_rejections: bool = true
     /// 0: no limit.
     memory_limit: u64 = 0
@@ -31,7 +33,7 @@ struct Stop {
     status: u8
 }
 
-const HELP: str = "QuickJS version 2026-06-04\nusage: qjs [options] [file [args]]\n-h  --help         list options\n-e  --eval EXPR    evaluate EXPR\n-i  --interactive  go to interactive mode\n-m  --module       load as ES6 module (default=autodetect)\n    --script       load as ES6 script (default=autodetect)\n    --strict       force strict mode\n-I  --include file include an additional file\n    --std          make 'std' and 'os' available to the loaded script\n-d  --dump         dump the memory usage stats\n    --memory-limit n  limit the memory usage to 'n' bytes (SI suffixes allowed)\n    --stack-size n    limit the stack size to 'n' bytes (SI suffixes allowed)\n    --time-limit n    stop after 'n' milliseconds\n    --no-unhandled-rejection  ignore unhandled promise rejections\n-q  --quit         just instantiate the interpreter and quit\n"
+const HELP: str = "QuickJS version 2026-06-04\nusage: qjs [options] [file [args]]\n-h  --help         list options\n-e  --eval EXPR    evaluate EXPR\n-i  --interactive  go to interactive mode\n-m  --module       load as ES6 module (default=autodetect)\n    --script       load as ES6 script (default=autodetect)\n    --strict       force strict mode\n-I  --include file include an additional file\n    --std          make 'std' and 'os' available to the loaded script\n    --experimental    enable experimental Temporal and Intl support\n-d  --dump         dump the memory usage stats\n    --memory-limit n  limit the memory usage to 'n' bytes (SI suffixes allowed)\n    --stack-size n    limit the stack size to 'n' bytes (SI suffixes allowed)\n    --time-limit n    stop after 'n' milliseconds\n    --no-unhandled-rejection  ignore unhandled promise rejections\n-q  --quit         just instantiate the interpreter and quit\n"
 
 /// A size: a number with an optional suffix `k`, `m` or `g`.
 fn get_suffixed_size(s: str) -> u64 fails { Stop } {
@@ -123,6 +125,8 @@ priv fn long_option(mut o: CmdLine, name: str, args: Vec<str>, mut i: u64) fails
         o.dump_memory = true
     } else if name == "std" {
         o.load_std = true
+    } else if name == "experimental" {
+        o.experimental = true
     } else if name == "no-unhandled-rejection" {
         o.track_rejections = false
     } else if name == "quit" {

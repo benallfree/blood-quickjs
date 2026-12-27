@@ -3,5 +3,5 @@ Package {
     name: "run_test262"
     version: "0.1.0"
     entry: "run262.main"
-    deps: [Dep { name: "quickjs" }]
+    deps: [Dep { name: "quickjs" }, Dep { name: "quickjs_ext" }]
 }

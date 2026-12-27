@@ -17,6 +17,8 @@ fn run_test_buf(w: Worker, t: TestInfo, filename: str, harness: str, src: str, i
 
 priv fn run_in(mut cx: js.Rt, st: std.sync.Mutex<HostState>, t: TestInfo, filename: str, harness: str, src: str, is_strict: bool) -> Outcome needs { std.sys.Fs, js.Host } {
     let _ = js.js_new_context(mut cx)
+    let _ = try temporal.add_intrinsic(mut cx)
+    let _ = try intl.add_intrinsic(mut cx)
     let _ = add_helpers1(mut cx)
     cx.release(0)
     for i in 0..t.includes.len() {

@@ -49,6 +49,10 @@ priv fn run(o: CmdLine, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher
         cx.max_depth = std.num.max((cx.max_depth.to_f64() * std.num.min(k, 1.0)).to_u32(), 10)
     }
     let _ = js.js_new_context(mut cx)
+    if o.experimental {
+        let _ = try temporal.add_intrinsic(mut cx)
+        let _ = try intl.add_intrinsic(mut cx)
+    }
     cx.ext.rejection.on = o.track_rejections
     let ok = o.empty_run || run_files(mut cx, o, st, sig)
     if ok && o.dump_memory {
