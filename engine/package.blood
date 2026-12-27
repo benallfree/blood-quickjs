@@ -1,0 +1,7 @@
+/// A JavaScript engine: a port of QuickJS to Blood. No host access: everything outside the
+/// engine goes through the `js.Host` service.
+Package {
+    name: "quickjs"
+    version: "0.1.0"
+    caps: []
+}

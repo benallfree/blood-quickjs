@@ -1,0 +1,224 @@
+namespace js
+
+/// Marks a value and queues it for tracing.
+@inline(always)
+pub fn gc_mark(mut cx: Rt, v: Val) {
+    let t = v.tag()
+    if t >= TAG_OBJECT { gc_mark_slow(mut cx, v, t) }
+}
+fn gc_mark_slow(mut cx: Rt, v: Val, t: u64) {
+    let h = v.payload()
+    if t == TAG_OBJECT {
+        if !cx.objs[h].mark {
+            cx.objs[h].mark = true
+            cx.gray.push(v)
+        }
+    } else if t == TAG_STRING {
+        if !cx.strs[h].mark {
+            cx.strs[h].mark = true
+            if cx.strs[h].depth > 0 { cx.gray.push(v) }
+        }
+    } else if t == TAG_SYMBOL {
+        gc_mark_atom(mut cx, h)
+    } else if t == TAG_CELL {
+        let k = v.cell_kind()
+        if k == CELL_VREF {
+            if !cx.vrefs[h].mark {
+                cx.vrefs[h].mark = true
+                gc_mark(mut cx, cx.vrefs[h].v)
+            }
+        } else if k == CELL_GETSET {
+            if !cx.getsets[h].mark {
+                cx.getsets[h].mark = true
+                gc_mark(mut cx, cx.getsets[h].getter)
+                gc_mark(mut cx, cx.getsets[h].setter)
+            }
+        } else if k == CELL_FUNCB {
+            if !cx.funcs[h].mark {
+                cx.funcs[h].mark = true
+                cx.gray.push(v)
+            }
+        } else if k == CELL_ATOM {
+            gc_mark_atom(mut cx, h)
+        }
+    }
+}
+pub fn gc_mark_atom(mut cx: Rt, a: u32) {
+    if atom_is_int(a) || a < A_END { return }
+    cx.atoms[a].mark = true
+}
+fn gc_mark_shape(mut cx: Rt, s: u32) {
+    let p = cx.shapes[s].proto
+    if p != 0 { gc_mark(mut cx, mk_obj(p)) }
+    for i in 0..cx.shapes[s].props.len() { gc_mark_atom(mut cx, cx.shapes[s].props[i].atom) }
+}
+
+fn gc_trace(mut cx: Rt, v: Val) {
+    let h = v.payload()
+    if v.is_obj() {
+        gc_mark_shape(mut cx, cx.objs[h].shape)
+        let n = cx.shapes[cx.objs[h].shape].props.len()
+        let at = cx.objs[h].slots.to_u64()
+        for i in 0..n { gc_mark(mut cx, cx.slots[at + i]) }
+        for i in 0..cx.objs[h].vals.len() { gc_mark(mut cx, cx.objs[h].vals[i]) }
+        let c = cx.objs[h].class
+        if c == CL_BYTECODE_FUNCTION || (c >= CL_GENERATOR_FUNCTION && c == CL_GENERATOR_FUNCTION) || c == CL_ASYNC_FUNCTION || c == CL_ASYNC_GENERATOR_FUNCTION {
+            if cx.objs[h].a != 0 { gc_mark(mut cx, mk_cell(CELL_FUNCB, cx.objs[h].a)) }
+            if cx.objs[h].b != 0 { gc_mark(mut cx, mk_obj(cx.objs[h].b)) }
+        }
+    } else if v.is_str() {
+        gc_mark(mut cx, cx.strs[h].left)
+        gc_mark(mut cx, cx.strs[h].right)
+    } else {
+        for i in 0..cx.funcs[h].cpool.len() { gc_mark(mut cx, cx.funcs[h].cpool[i]) }
+        for i in 0..cx.funcs[h].atoms.len() { gc_mark_atom(mut cx, cx.funcs[h].atoms[i]) }
+        for i in 0..cx.funcs[h].vardefs.len() { gc_mark_atom(mut cx, cx.funcs[h].vardefs[i].name) }
+        for i in 0..cx.funcs[h].closure.len() { gc_mark_atom(mut cx, cx.funcs[h].closure[i].name) }
+        gc_mark_atom(mut cx, cx.funcs[h].name)
+        gc_mark_atom(mut cx, cx.funcs[h].filename)
+    }
+}
+fn gc_drain(mut cx: Rt) {
+    while cx.gray.try_pop() is .Some(v) { gc_trace(mut cx, v) }
+}
+
+fn gc_mark_roots(mut cx: Rt) {
+    for i in 0..cx.sp.to_u64() { gc_mark(mut cx, cx.stack[i]) }
+    for i in 0..cx.tmp.len() { gc_mark(mut cx, cx.tmp[i]) }
+    for i in 0..cx.roots.len() { gc_mark(mut cx, cx.roots[i]) }
+    gc_mark(mut cx, cx.exc)
+    for i in 0..cx.frames.len() {
+        let f = cx.frames[i]
+        gc_mark(mut cx, f.func)
+        gc_mark(mut cx, f.this)
+        gc_mark(mut cx, f.nt)
+        if f.fb != 0 { gc_mark(mut cx, mk_cell(CELL_FUNCB, f.fb)) }
+    }
+    for r in 1..cx.realms.len() {
+        if cx.realms[r].live { gc_mark_realm(mut cx, r.to_u32()) }
+    }
+}
+fn gc_mark_realm(mut cx: Rt, r: u32) {
+    for i in 0..cx.realms[r].class_proto.len() { gc_mark(mut cx, cx.realms[r].class_proto[i]) }
+    for i in 0..cx.realms[r].native_error_proto.len() { gc_mark(mut cx, cx.realms[r].native_error_proto[i]) }
+    gc_mark(mut cx, cx.realms[r].global_obj)
+    gc_mark(mut cx, cx.realms[r].global_var_obj)
+    gc_mark(mut cx, cx.realms[r].function_proto)
+    gc_mark(mut cx, cx.realms[r].function_ctor)
+    gc_mark(mut cx, cx.realms[r].array_ctor)
+    gc_mark(mut cx, cx.realms[r].regexp_ctor)
+    gc_mark(mut cx, cx.realms[r].promise_ctor)
+    gc_mark(mut cx, cx.realms[r].async_iterator_proto)
+    gc_mark(mut cx, cx.realms[r].array_proto_values)
+    gc_mark(mut cx, cx.realms[r].throw_type_error)
+    gc_mark(mut cx, cx.realms[r].eval_obj)
+    let shapes: [u32; 5] = [cx.realms[r].array_shape, cx.realms[r].arguments_shape,
+        cx.realms[r].mapped_arguments_shape, cx.realms[r].regexp_shape, cx.realms[r].regexp_result_shape]
+    for s in shapes { if s != 0 { gc_mark_shape(mut cx, s) } }
+}
+
+/// Collects garbage. Only call it where every live value is on the VM stack (below `cx.sp`), in
+/// `cx.tmp`, or reachable from them.
+pub fn js_run_gc(mut cx: Rt) {
+    cx.gc_count += 1
+    gc_mark_roots(mut cx)
+    gc_drain(mut cx)
+    gc_sweep(mut cx)
+    cx.alloc = 0
+    let t = cx.live_bytes + cx.live_bytes / 2
+    cx.gc_threshold = if t < 8388608 { 8388608 } else { t }
+}
+
+fn gc_sweep(mut cx: Rt) {
+    let live: u64 = 0
+    for i in 1..cx.objs.len() {
+        if cx.objs[i].class == CL_FREE { continue }
+        if cx.objs[i].mark {
+            cx.objs[i].mark = false
+            live += OBJ_BYTES + cx.objs[i].vals.len() * 8
+            continue
+        }
+        gc_free_obj(mut cx, i.to_u32())
+    }
+    for i in 1..cx.funcs.len() {
+        if !cx.funcs[i].live { continue }
+        if cx.funcs[i].mark {
+            cx.funcs[i].mark = false
+            live += 256 + cx.funcs[i].code_len.to_u64()
+            continue
+        }
+        cx.code_dead += cx.funcs[i].code_len
+        cx.funcs[i] = FuncB { live: false }
+        cx.funcs_free.push(i.to_u32())
+    }
+    for i in 1..cx.vrefs.len() {
+        if cx.vrefs[i].mark {
+            cx.vrefs[i].mark = false
+        } else if cx.vrefs[i].live {
+            cx.vrefs[i] = VarRef { live: false }
+            cx.vrefs_free.push(i.to_u32())
+        }
+    }
+    for i in 1..cx.getsets.len() {
+        if cx.getsets[i].mark {
+            cx.getsets[i].mark = false
+        } else if cx.getsets[i].live {
+            cx.getsets[i] = GetSet { live: false }
+            cx.getsets_free.push(i.to_u32())
+        }
+    }
+    let unlinked = false
+    for i in 1..cx.atoms.len() {
+        let a = cx.atoms[i]
+        if a.kind == ATOM_FREE { continue }
+        if a.mark || i < A_END.to_u64() {
+            cx.atoms[i].mark = false
+            if a.str != 0 { cx.strs[a.str].mark = true }
+            continue
+        }
+        if a.kind == ATOM_STRING { cx.strs[a.str].atom = 0 }
+        unlinked = true
+        cx.atoms[i] = Atom {}
+        cx.atoms_free.push(i.to_u32())
+    }
+    if unlinked { atoms_rehash(mut cx) }
+    for i in 1..cx.strs.len() {
+        if cx.strs[i].mark {
+            cx.strs[i].mark = false
+            live += STR_BYTES + cx.strs[i].bytes.len()
+        } else if cx.strs[i].live {
+            cx.strs[i] = Str { live: false }
+            cx.strs_free.push(i.to_u32())
+        }
+    }
+    cx.live_bytes = live + cx.slots.len() * 8
+}
+
+fn gc_free_obj(mut cx: Rt, h: u32) {
+    let class = cx.objs[h].class
+    let cap = cx.objs[h].cap
+    let at = cx.objs[h].slots
+    let s = cx.objs[h].shape
+    // Delayed values die with their property.
+    for i in 0..cx.shapes[s].props.len() {
+        if (cx.shapes[s].props[i].flags & PF_TMASK) == PF_AUTOINIT {
+            let c = cx.slots[at.to_u64() + i].payload()
+            cx.autoinits[c].live = false
+            cx.autoinits_free.push(c)
+        }
+    }
+    if cap != 0 { cx.slots_free[cap].push(at) }
+    if class == CL_C_FUNCTION || class == CL_C_FUNCTION_DATA {
+        let n = cx.objs[h].a
+        cx.nats[n].live = false
+        cx.nats_free.push(n)
+    }
+    js_free_shape(mut cx, s)
+    cx.objs[h] = Obj {}
+    cx.objs_free.push(h)
+}
+
+/// Called at function entry and loop back-edges with the frame saved.
+fn safepoint_gc(mut cx: Rt) {
+    if cx.gc_stress || cx.alloc > cx.gc_threshold { js_run_gc(mut cx) }
+}

@@ -1,0 +1,265 @@
+namespace js
+
+/// A new ordinary object with prototype `proto` (0: null).
+pub fn js_new_object_proto_class(mut cx: Rt, proto: u32, class: u16) -> Val {
+    let s = js_new_shape(mut cx, proto)
+    let h = cx.new_obj(s, class)
+    if class != CL_OBJECT { cx.objs[h].flags |= class_flags(class) }
+    mk_obj(h)
+}
+pub fn js_new_object_proto(mut cx: Rt, proto: Val) -> Val {
+    js_new_object_proto_class(mut cx, proto.obj(), CL_OBJECT)
+}
+/// A new object of `class` with the current realm's prototype for it.
+pub fn js_new_object_class(mut cx: Rt, class: u16) -> Val {
+    let p = cx.class_proto(class).obj()
+    js_new_object_proto_class(mut cx, p, class)
+}
+pub fn js_new_object(mut cx: Rt) -> Val { js_new_object_class(mut cx, CL_OBJECT) }
+pub fn Rt.class_proto(cx: Rt, class: u16) -> Val {
+    if cx.realms[cx.realm].class_proto.len() <= class.to_u64() { return NULL }
+    cx.realms[cx.realm].class_proto[class]
+}
+pub fn Rt.class_of(cx: Rt, v: Val) -> u16 { if v.is_obj() { cx.objs[v.payload()].class } else { 0 } }
+
+/// Flags a new object of the class starts with, besides extensible.
+fn class_flags(class: u16) -> u16 {
+    if class == CL_ARGUMENTS || class == CL_MAPPED_ARGUMENTS { return OF_EXOTIC | OF_FAST_ARRAY }
+    if class >= CL_UINT8C_ARRAY && class <= CL_FLOAT64_ARRAY { return OF_EXOTIC | OF_FAST_ARRAY }
+    if class == CL_STRING || class == CL_PROXY || class == CL_MODULE_NS { return OF_EXOTIC }
+    0
+}
+
+/// A new empty array.
+pub fn js_new_array(mut cx: Rt) -> Val {
+    let r = cx.realm
+    if cx.realms[r].array_shape == 0 {
+        let p = cx.class_proto(CL_ARRAY).obj()
+        let s = js_new_shape_nohash(mut cx, p)
+        shape_push(mut cx, s, A_length, PF_WRITABLE | PF_LENGTH)
+        cx.shapes[s].hash = shape_mix(shape_mix(shape_initial_hash(p), A_length), PF_WRITABLE | PF_LENGTH)
+        shape_link(mut cx, s)
+        cx.shapes[s].refs = 1
+        cx.realms[r].array_shape = s
+    }
+    let s = cx.realms[r].array_shape
+    let h = cx.new_obj(s, CL_ARRAY)
+    cx.objs[h].flags = OF_EXTENSIBLE | OF_EXOTIC | OF_FAST_ARRAY
+    set_prop_value(mut cx, h, 0, mk_int(0))
+    mk_obj(h)
+}
+/// A new array that holds `n` values from the VM stack at `base`.
+pub fn js_array_from_stack(mut cx: Rt, base: u32, n: u32) -> Val {
+    let a = js_new_array(mut cx)
+    let h = a.payload()
+    let v = Vec.with_capacity<Val>(n.to_u64())
+    for i in 0..n { v.push(cx.stack[base + i]) }
+    cx.objs[h].vals = move v
+    cx.alloc += n.to_u64() * 8
+    set_prop_value(mut cx, h, 0, mk_u32(n))
+    a
+}
+/// A new array of `vals`.
+pub fn js_create_array(mut cx: Rt, move vals: Vec<Val>) -> Val {
+    let a = js_new_array(mut cx)
+    let n = vals.len()
+    cx.alloc += n * 8
+    cx.objs[a.payload()].vals = move vals
+    set_prop_value(mut cx, a.payload(), 0, mk_i64(n.to_i64()))
+    a
+}
+
+fn js_auto_init_property(mut cx: Rt, o: u32, i: u32) needs { Host } fails { Throw } {
+    let cell = prop_value(cx, o, i)
+    let ai = cx.autoinits[cell.payload()]
+    let atom = cx.shapes[cx.objs[o].shape].props[i].atom
+    let saved = cx.realm
+    cx.realm = ai.realm
+    let v = UNDEFINED
+    if ai.kind == AI_PROTOTYPE { v = js_instantiate_prototype(mut cx, o) }
+    cx.realm = saved
+    js_shape_prepare_update(mut cx, o)
+    let j = find_own_property(cx, o, atom)
+    let s = cx.objs[o].shape
+    cx.shapes[s].props[j].flags &= ~PF_TMASK
+    set_prop_value(mut cx, o, j, v)
+    cx.autoinits[cell.payload()].live = false
+    cx.autoinits_free.push(cell.payload())
+}
+fn js_instantiate_prototype(mut cx: Rt, o: u32) -> Val {
+    let p = js_new_object(mut cx)
+    add_property(mut cx, p.payload(), A_constructor, PF_WRITABLE | PF_CONFIGURABLE, mk_obj(o))
+    p
+}
+
+/// JS_GetPropertyInternal: `this` is what getters receive.
+pub fn js_get_property_internal(mut cx: Rt, obj: Val, atom: u32, this: Val, throw_ref: bool) -> Val needs { Host } fails { Throw } {
+    let p: u32 = 0
+    if obj.is_obj() {
+        p = obj.payload()
+    } else {
+        if obj.is_nullish() {
+            let n = cx.atom_text(atom)
+            let w = if obj.is_null() { "null" } else { "undefined" }
+            fail cx.type_error("cannot read property '$n' of $w")
+        }
+        if obj.is_str() {
+            if atom_is_int(atom) {
+                let i = atom_to_u32(atom)
+                if i < cx.str_len(obj) {
+                    let _ = cx.flat(obj)
+                    let c = cx.sv(obj).at(i.to_u64())
+                    return cx.str_char(c)
+                }
+            } else if atom == A_length {
+                return mk_u32(cx.str_len(obj))
+            }
+        }
+        p = js_get_prototype_primitive(cx, obj).obj()
+    }
+    while p != 0 {
+        let i = find_own_property(cx, p, atom)
+        if i != NO_PROP {
+            let v = prop_value(cx, p, i)
+            let t = prop_flags(cx, p, i) & PF_TMASK
+            if t == 0 { return cx.keep(v) }
+            if t == PF_GETSET {
+                let g = cx.getsets[v.payload()].getter
+                if !g.is_obj() { return UNDEFINED }
+                return js_call(mut cx, g, this, [])?
+            }
+            if t == PF_VARREF {
+                let x = cx.vrefs[v.payload()].v
+                if x.is_uninit() { fail cx.uninitialized_error(atom) }
+                return cx.keep(x)
+            }
+            js_auto_init_property(mut cx, p, i)?
+            continue
+        }
+        if (cx.objs[p].flags & OF_EXOTIC) != 0 {
+            if (cx.objs[p].flags & OF_FAST_ARRAY) != 0 && atom_is_int(atom) {
+                let i = atom_to_u32(atom)
+                if i.to_u64() < cx.objs[p].vals.len() { return cx.keep(cx.objs[p].vals[i]) }
+            }
+        }
+        p = cx.proto(p)
+    }
+    if throw_ref { fail cx.not_defined_error(atom) }
+    UNDEFINED
+}
+pub fn js_get_property(mut cx: Rt, obj: Val, atom: u32) -> Val needs { Host } fails { Throw } {
+    js_get_property_internal(mut cx, obj, atom, obj, false)?
+}
+
+/// The prototype object of a primitive value's wrapper class.
+pub fn js_get_prototype_primitive(cx: Rt, v: Val) -> Val {
+    let c = if v.is_number() { CL_NUMBER } else if v.is_str() { CL_STRING } else if v.is_bool() { CL_BOOLEAN } else if v.is_symbol() { CL_SYMBOL } else if v.is_bigint() { CL_BIG_INT } else { CL_OBJECT }
+    cx.class_proto(c)
+}
+
+/// The atom for a property key value.
+pub fn js_value_to_atom(mut cx: Rt, v: Val) -> u32 needs { Host } fails { Throw } {
+    if v.is_int() && v.as_int() >= 0 { return atom_from_u32(v.as_int().to_u32()) }
+    if v.is_symbol() { return cx.keep_atom(v.payload()) }
+    let s = js_to_property_key_string(mut cx, v)?
+    if s.is_symbol() { return cx.keep_atom(s.payload()) }
+    cx.atom_of(s)
+}
+
+/// JS_GetPropertyValue
+pub fn js_get_property_value(mut cx: Rt, obj: Val, prop: Val) -> Val needs { Host } fails { Throw } {
+    if obj.is_obj() && prop.is_int() {
+        let o = obj.payload()
+        if cx.objs[o].class == CL_ARRAY && prop.as_int() >= 0 && prop.as_int().to_u64() < cx.objs[o].vals.len() {
+            return cx.keep(cx.objs[o].vals[prop.as_int().to_u32()])
+        }
+    }
+    let a = js_value_to_atom(mut cx, prop)?
+    js_get_property(mut cx, obj, a)?
+}
+
+/// JS_SetPropertyInternal: false when the property cannot be set and `flags` does not ask to throw.
+pub fn js_set_property_internal(mut cx: Rt, obj: Val, atom: u32, v: Val, this: Val, flags: u32) -> bool needs { Host } fails { Throw } {
+    if obj.is_nullish() {
+        let n = cx.atom_text(atom)
+        let w = if obj.is_null() { "null" } else { "undefined" }
+        fail cx.type_error("cannot set property '$n' of $w")
+    }
+    if !obj.is_obj() { return false }
+    let o = obj.payload()
+    let p = o
+    while p != 0 {
+        let i = find_own_property(cx, p, atom)
+        if i != NO_PROP {
+            let f = prop_flags(cx, p, i)
+            let t = f & PF_TMASK
+            if t == PF_GETSET {
+                let s = cx.getsets[prop_value(cx, p, i).payload()].setter
+                if !s.is_obj() { return js_throw_read_only(mut cx, flags, atom)? }
+                let _ = js_call(mut cx, s, this, [v])?
+                return true
+            }
+            if t == PF_AUTOINIT {
+                js_auto_init_property(mut cx, p, i)?
+                continue
+            }
+            if (f & PF_WRITABLE) == 0 { return js_throw_read_only(mut cx, flags, atom)? }
+            if p == o {
+                if (f & PF_LENGTH) != 0 {
+                    let n = v.num()
+                    cx.objs[o].vals.truncate(n.to_u64())
+                    set_prop_value(mut cx, o, i, v)
+                    return true
+                }
+                if t == PF_VARREF {
+                    let r = prop_value(cx, p, i).payload()
+                    cx.vrefs[r].v = v
+                } else {
+                    set_prop_value(mut cx, o, i, v)
+                }
+                return true
+            }
+            break
+        }
+        if (cx.objs[p].flags & OF_FAST_ARRAY) != 0 && atom_is_int(atom) && p == o {
+            let i = atom_to_u32(atom).to_u64()
+            if i < cx.objs[p].vals.len() {
+                cx.objs[p].vals[i] = v
+                return true
+            }
+            if i == cx.objs[p].vals.len() && cx.objs[p].class == CL_ARRAY {
+                add_fast_array_element(mut cx, o, v)
+                return true
+            }
+        }
+        p = cx.proto(p)
+    }
+    if (cx.objs[o].flags & OF_EXTENSIBLE) == 0 { fail cx.type_error("object is not extensible") }
+    add_property(mut cx, o, atom, PF_C_W_E, v)
+    true
+}
+/// Appends to a fast array and updates `length`.
+pub fn add_fast_array_element(mut cx: Rt, o: u32, v: Val) {
+    cx.objs[o].vals.push(v)
+    cx.alloc += 8
+    let n = cx.objs[o].vals.len()
+    let len = prop_value(cx, o, 0)
+    if len.num() < n.to_f64() { set_prop_value(mut cx, o, 0, mk_i64(n.to_i64())) }
+}
+/// Throws or returns false, as `flags` asks (JS_ThrowTypeErrorReadOnly).
+pub fn js_throw_read_only(mut cx: Rt, flags: u32, atom: u32) -> bool fails { Throw } {
+    if (flags & PF_THROW) != 0 || ((flags & PF_THROW_STRICT) != 0 && is_strict_mode(cx)) {
+        let n = cx.atom_text(atom)
+        fail cx.type_error("'$n' is read-only")
+    }
+    false
+}
+pub fn js_set_property(mut cx: Rt, obj: Val, atom: u32, v: Val) -> bool needs { Host } fails { Throw } {
+    js_set_property_internal(mut cx, obj, atom, v, obj, PF_THROW)?
+}
+
+/// The running function is strict mode code.
+pub fn is_strict_mode(cx: Rt) -> bool {
+    let n = cx.frames.len()
+    n > 0 && (cx.frames[n - 1].flags & FR_NATIVE) == 0 && cx.funcs[cx.frames[n - 1].fb].strict
+}

@@ -1,0 +1,279 @@
+namespace js
+
+/// A flat view of a string's code units.
+pub struct SV {
+    pub b: [u8]
+    pub wide: bool
+}
+
+@inline(always)
+pub fn SV.len(s: SV) -> u64 { if s.wide { s.b.len() / 2 } else { s.b.len() } }
+/// The code unit at `i`.
+@inline(always)
+pub fn SV.at(s: SV, i: u64) -> u32 {
+    if s.wide { s.b[2 * i].to_u32() | (s.b[2 * i + 1].to_u32() << 8) } else { s.b[i].to_u32() }
+}
+
+/// The text of a flat string value. Trap: a rope; call `cx.flat(v)` first.
+@inline(always)
+pub fn Rt.sv(cx: Rt, v: Val) -> SV {
+    let h = v.payload()
+    assert cx.strs[h].depth == 0
+    SV { b: cx.strs[h].bytes, wide: cx.strs[h].wide }
+}
+@inline(always)
+pub fn Rt.str_len(cx: Rt, v: Val) -> u32 { cx.strs[v.payload()].len }
+
+pub fn Rt.new_str(mut cx: Rt, move s: Str) -> Val {
+    cx.alloc += STR_BYTES + s.bytes.len()
+    let h: u32 = 0
+    if cx.strs_free.try_pop() is .Some(i) {
+        cx.strs[i] = move s
+        h = i
+    } else {
+        cx.strs.push(move s)
+        h = (cx.strs.len() - 1).to_u32()
+    }
+    let v = mk_str(h)
+    cx.tmp.push(v)
+    v
+}
+/// A string of Latin-1 bytes.
+pub fn Rt.str8(mut cx: Rt, move b: Vec<u8>) -> Val {
+    let len = b.len().to_u32()
+    cx.new_str(Str { bytes: move b, len })
+}
+/// A string of UTF-16 code units, little-endian.
+pub fn Rt.str16(mut cx: Rt, move b: Vec<u8>) -> Val {
+    let len = (b.len() / 2).to_u32()
+    cx.new_str(Str { bytes: move b, len, wide: true })
+}
+/// A string from Blood text.
+pub fn Rt.str(mut cx: Rt, s: str) -> Val {
+    let b = StrBuf {}
+    b.put(s)
+    b.end(mut cx)
+}
+/// The empty string.
+pub fn Rt.empty(cx: Rt) -> Val { mk_str(cx.atoms[A_empty_string].str) }
+/// A one-unit string.
+pub fn Rt.str_char(mut cx: Rt, c: u32) -> Val {
+    if c < 256 { return cx.str8([c.to_u8()]) }
+    cx.str16([c.to_u8(), (c >> 8).to_u8()])
+}
+
+/// Builds a string; switches to 16-bit units when one needs it.
+pub struct StrBuf {
+    pub b: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub wide: bool = false
+}
+pub fn StrBuf.widen(mut s: StrBuf) {
+    if s.wide { return }
+    let w = std.bytes.Bytes.with_capacity(s.b.len() * 2 + 16)
+    for i in 0..s.b.len() {
+        w.push_byte(s.b.byte(i))
+        w.push_byte(0)
+    }
+    s.b = move w
+    s.wide = true
+}
+/// Appends a UTF-16 code unit.
+pub fn StrBuf.put16(mut s: StrBuf, c: u32) {
+    if !s.wide {
+        if c < 256 {
+            s.b.push_byte(c.to_u8())
+            return
+        }
+        s.widen()
+    }
+    s.b.push_byte(c.to_u8())
+    s.b.push_byte((c >> 8).to_u8())
+}
+/// Appends a code point.
+pub fn StrBuf.putc(mut s: StrBuf, c: u32) {
+    if c >= 0x10000 {
+        s.put16(0xd800 + ((c - 0x10000) >> 10))
+        s.put16(0xdc00 + ((c - 0x10000) & 0x3ff))
+    } else {
+        s.put16(c)
+    }
+}
+/// Appends Blood text.
+pub fn StrBuf.put(mut s: StrBuf, t: str) {
+    for c in t.chars() { s.putc(c) }
+}
+/// Appends units `[from, to)`.
+pub fn StrBuf.put_sv(mut s: StrBuf, v: SV, from: u64, to: u64) {
+    if from >= to { return }
+    if v.wide {
+        if !s.wide {
+            for i in from..to { s.put16(v.at(i)) }
+            return
+        }
+        s.b.push_bytes(v.b[2 * from..2 * to])
+    } else if s.wide {
+        for i in from..to {
+            s.b.push_byte(v.b[i])
+            s.b.push_byte(0)
+        }
+    } else {
+        s.b.push_bytes(v.b[from..to])
+    }
+}
+pub fn StrBuf.len(s: StrBuf) -> u64 { if s.wide { s.b.len() / 2 } else { s.b.len() } }
+pub fn StrBuf.end(move s: StrBuf, mut cx: Rt) -> Val {
+    let wide = s.wide
+    if s.b.len() == 0 { return cx.empty() }
+    if wide { cx.str16(std.bytes.Bytes.into_vec(move s.b)) } else { cx.str8(std.bytes.Bytes.into_vec(move s.b)) }
+}
+
+pub fn sv_eq(a: SV, b: SV) -> bool {
+    if a.wide == b.wide { return a.b == b.b }
+    let n = a.len()
+    if n != b.len() { return false }
+    for i in 0..n {
+        if a.at(i) != b.at(i) { return false }
+    }
+    true
+}
+/// Negative, zero or positive, by code units.
+pub fn sv_cmp(a: SV, b: SV) -> i32 {
+    let la = a.len()
+    let lb = b.len()
+    let n = if la < lb { la } else { lb }
+    for i in 0..n {
+        let x = a.at(i)
+        let y = b.at(i)
+        if x != y { return if x < y { -1 } else { 1 } }
+    }
+    if la == lb { 0 } else if la < lb { -1 } else { 1 }
+}
+@overflow(wrap)
+pub fn sv_hash(s: SV, seed: u32) -> u32 {
+    let h = seed
+    for i in 0..s.len() { h = h * 263 + s.at(i) }
+    h
+}
+
+/// Flattens a rope in place and returns the same value; other values are returned as they are.
+pub fn Rt.flat(mut cx: Rt, v: Val) -> Val {
+    if !v.is_str() || cx.strs[v.payload()].depth == 0 { return v }
+    let out = StrBuf { b: std.bytes.Bytes.with_capacity(cx.str_len(v).to_u64()) }
+    let todo: Vec<Val> = [v]
+    while todo.try_pop() is .Some(x) {
+        let h = x.payload()
+        if cx.strs[h].depth > 0 {
+            todo.push(cx.strs[h].right)
+            todo.push(cx.strs[h].left)
+        } else {
+            let s = cx.sv(x)
+            out.put_sv(s, 0, s.len())
+        }
+    }
+    let h = v.payload()
+    cx.alloc += out.b.len()
+    cx.strs[h].wide = out.wide
+    cx.strs[h].bytes = std.bytes.Bytes.into_vec(move out.b)
+    cx.strs[h].depth = 0
+    cx.strs[h].left = UNDEFINED
+    cx.strs[h].right = UNDEFINED
+    v
+}
+
+pub const ROPE_MIN_LEN: u32 = 512
+pub const ROPE_MAX_DEPTH: u8 = 60
+pub const STR_MAX_LEN: u64 = 1073741823
+
+/// Concatenates two string values.
+pub fn js_concat_str(mut cx: Rt, a: Val, b: Val) -> Val fails { Throw } {
+    let la = cx.str_len(a)
+    let lb = cx.str_len(b)
+    if la == 0 { return b }
+    if lb == 0 { return a }
+    let n = la.to_u64() + lb.to_u64()
+    if n > STR_MAX_LEN { fail cx.range_error("string too long") }
+    if n >= ROPE_MIN_LEN.to_u64() {
+        let da = cx.strs[a.payload()].depth
+        let db = cx.strs[b.payload()].depth
+        let d = (if da > db { da } else { db }) + 1
+        // A short tail on a rope whose right half is short: extend the half, not the depth.
+        if d > ROPE_MAX_DEPTH {
+            let _ = cx.flat(a)
+            let _ = cx.flat(b)
+            return cx.new_str(Str { len: n.to_u32(), left: a, right: b, depth: 1 })
+        }
+        if da > 0 && lb < ROPE_MIN_LEN {
+            let r = cx.strs[a.payload()].right
+            if cx.str_len(r) < ROPE_MIN_LEN && cx.strs[r.payload()].depth == 0 {
+                let l = cx.strs[a.payload()].left
+                let r2 = str_join(mut cx, r, b)
+                return cx.new_str(Str { len: n.to_u32(), left: l, right: r2, depth: da })
+            }
+        }
+        return cx.new_str(Str { len: n.to_u32(), left: a, right: b, depth: d })
+    }
+    str_join(mut cx, a, b)
+}
+fn str_join(mut cx: Rt, a: Val, b: Val) -> Val {
+    let _ = cx.flat(a)
+    let _ = cx.flat(b)
+    let sa = cx.sv(a)
+    let sb = cx.sv(b)
+    let out = StrBuf { b: std.bytes.Bytes.with_capacity(sa.b.len() + sb.b.len()), wide: sa.wide }
+    out.put_sv(sa, 0, sa.len())
+    out.put_sv(sb, 0, sb.len())
+    out.end(mut cx)
+}
+
+/// Units `[from, to)` of a string.
+pub fn js_sub_string(mut cx: Rt, v: Val, from: u32, to: u32) -> Val {
+    let _ = cx.flat(v)
+    if from == 0 && to == cx.str_len(v) { return v }
+    if from >= to { return cx.empty() }
+    let out = StrBuf {}
+    out.put_sv(cx.sv(v), from.to_u64(), to.to_u64())
+    out.end(mut cx)
+}
+
+/// The text as UTF-8; unpaired surrogates become U+FFFD.
+pub fn Rt.text(mut cx: Rt, v: Val) -> str {
+    let _ = cx.flat(v)
+    sv_text(cx.sv(v))
+}
+pub fn sv_text(s: SV) -> str {
+    let out = std.bytes.Bytes.new()
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let c = s.at(i)
+        i += 1
+        if c >= 0xd800 && c < 0xe000 {
+            if c < 0xdc00 && i < n && (s.at(i) & 0xfc00) == 0xdc00 {
+                c = 0x10000 + ((c - 0xd800) << 10) + (s.at(i) - 0xdc00)
+                i += 1
+            } else {
+                c = 0xfffd
+            }
+        }
+        put_utf8(mut out, c)
+    }
+    out.to_str() ?? ""
+}
+/// Appends the UTF-8 (or, for a surrogate, CESU-style) bytes of `c`.
+pub fn put_utf8(mut out: std.bytes.Bytes, c: u32) {
+    if c < 0x80 {
+        out.push_byte(c.to_u8())
+    } else if c < 0x800 {
+        out.push_byte((0xc0 | (c >> 6)).to_u8())
+        out.push_byte((0x80 | (c & 63)).to_u8())
+    } else if c < 0x10000 {
+        out.push_byte((0xe0 | (c >> 12)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 63)).to_u8())
+        out.push_byte((0x80 | (c & 63)).to_u8())
+    } else {
+        out.push_byte((0xf0 | (c >> 18)).to_u8())
+        out.push_byte((0x80 | ((c >> 12) & 63)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 63)).to_u8())
+        out.push_byte((0x80 | (c & 63)).to_u8())
+    }
+}

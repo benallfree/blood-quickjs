@@ -1,0 +1,126 @@
+namespace js
+
+/// Arguments of a native function: values on the VM stack.
+@derive(Copy)
+pub struct Args {
+    pub base: u32 = 0
+    /// Number of arguments passed.
+    pub n: u32 = 0
+    /// new.target, or undefined for a plain call.
+    pub nt: Val = UNDEFINED
+    pub magic: i32 = 0
+    /// The function object called.
+    pub func: Val = UNDEFINED
+}
+/// Argument `i`, or undefined.
+@inline(always)
+pub fn Rt.arg(cx: Rt, a: Args, i: u32) -> Val { if i < a.n { cx.stack[a.base + i] } else { UNDEFINED } }
+
+/// Kinds of native functions (JSCFunctionEnum).
+pub const CF_FUNC: u8 = 0
+/// Only callable with `new`; `this` is new.target.
+pub const CF_CTOR: u8 = 1
+/// Callable both ways; `this` is new.target, undefined for a plain call.
+pub const CF_CTOR_OR_FUNC: u8 = 2
+
+/// Definition list entry kinds.
+pub const DEF_FUNC: u8 = 0
+pub const DEF_GETSET: u8 = 1
+pub const DEF_STR: u8 = 2
+pub const DEF_NUM: u8 = 3
+pub const DEF_UNDEFINED: u8 = 4
+pub const DEF_ALIAS: u8 = 5
+pub const DEF_ATOM: u8 = 6
+pub const DEF_BOOL: u8 = 7
+
+/// One property of a built-in object (JSCFunctionListEntry).
+pub struct Def {
+    /// "name", or "[Symbol.name]".
+    pub name: str
+    /// `DEF_*`
+    pub kind: u8 = 0
+    pub flags: u32 = 3
+    pub len: u8 = 0
+    /// Native function id; the getter for `DEF_GETSET` (0: none).
+    pub id: u32 = 0
+    /// Setter id (0: none).
+    pub set: u32 = 0
+    pub magic: i32 = 0
+    /// `CF_*`
+    pub cf: u8 = 0
+    /// Text of a `DEF_STR`, target of a `DEF_ALIAS`.
+    pub s: str = ""
+    pub num: f64 = 0.0
+}
+
+/// Defines every entry of `defs` on object `o`.
+pub fn js_set_property_function_list(mut cx: Rt, o: Val, defs: [Def]) {
+    for d in defs {
+        let atom = def_atom(mut cx, d.name)
+        let v = UNDEFINED
+        let flags = d.flags
+        if d.kind == DEF_FUNC {
+            v = js_new_cfunction(mut cx, d.id, d.name, d.len, d.cf, d.magic)
+        } else if d.kind == DEF_GETSET {
+            let g = if d.id == 0 { UNDEFINED } else { js_new_cfunction(mut cx, d.id, "get ${d.name}", 0, CF_FUNC, d.magic) }
+            let s = if d.set == 0 { UNDEFINED } else { js_new_cfunction(mut cx, d.set, "set ${d.name}", 1, CF_FUNC, d.magic) }
+            flags = (flags & (PF_CONFIGURABLE | PF_ENUMERABLE)) | PF_GETSET
+            v = mk_cell(CELL_GETSET, cx.new_getset(g, s))
+        } else if d.kind == DEF_STR {
+            v = cx.str(d.s)
+        } else if d.kind == DEF_NUM {
+            v = mk_num(d.num)
+        } else if d.kind == DEF_BOOL {
+            v = mk_bool(d.num != 0.0)
+        } else if d.kind == DEF_ATOM {
+            v = cx.atom_value(d.id)
+        } else if d.kind == DEF_ALIAS {
+            let a = def_atom(mut cx, d.s)
+            let i = find_own_property(cx, o.obj(), a)
+            if i != NO_PROP { v = prop_value(cx, o.obj(), i) }
+        }
+        add_property(mut cx, o.obj(), atom, flags, v)
+    }
+}
+/// The atom for a definition's name; "[Symbol.x]" is the symbol.
+pub fn def_atom(mut cx: Rt, name: str) -> u32 {
+    if name.starts_with("[Symbol.") {
+        for a in A_Symbol_toPrimitive..A_END {
+            if ATOM_INIT[a - 1] == name[1..name.len() - 1] { return a }
+        }
+    }
+    cx.atom(name)
+}
+
+/// A native function object (JS_NewCFunction3).
+pub fn js_new_cfunction(mut cx: Rt, id: u32, name: str, len: u8, kind: u8, magic: i32) -> Val {
+    let p = cx.realms[cx.realm].function_proto.obj()
+    let f = js_new_object_proto_class(mut cx, p, CL_C_FUNCTION)
+    let nat = cx.new_nat(NatInfo { id, realm: cx.realm, magic, kind, len })
+    cx.objs[f.payload()].a = nat
+    if kind != CF_FUNC { cx.objs[f.payload()].flags |= OF_CONSTRUCTOR }
+    let n = if name.starts_with("[Symbol.") { cx.str(name) } else { cx.str(name) }
+    js_function_set_properties(mut cx, f, n, len.to_u32())
+    f
+}
+/// A function that runs `Host.call(id, ..)`.
+pub fn js_new_host_function(mut cx: Rt, id: u32, name: str, len: u8) -> Val {
+    js_new_cfunction(mut cx, (MOD_HOST << 16) | id, name, len, CF_FUNC, 0)
+}
+/// Defines `length` and `name`.
+pub fn js_function_set_properties(mut cx: Rt, f: Val, name: Val, len: u32) {
+    add_property(mut cx, f.payload(), A_length, PF_CONFIGURABLE, mk_u32(len))
+    add_property(mut cx, f.payload(), A_name, PF_CONFIGURABLE, name)
+}
+
+/// Native function ids are `module << 16 | index`; each module's file has the `match`.
+pub const MOD_HOST: u32 = 255
+pub const MOD_TEST: u32 = 254
+
+pub fn native_dispatch(mut cx: Rt, id: u32, this: Val, args: Args) -> Val needs { Host } fails { Throw } {
+    let i = id & 0xffff
+    match id >> 16 {
+        255 => Host.call(mut cx, i, this, args)?,
+        _ => { fail cx.internal_error("unknown native function $id") },
+    }
+}

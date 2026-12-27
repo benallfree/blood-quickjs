@@ -1,0 +1,45 @@
+namespace js
+
+pub fn js_to_bool(cx: Rt, v: Val) -> bool {
+    if v.is_int() { return v.as_int() != 0 }
+    if v.is_f64() {
+        let d = v.as_f64()
+        return d == d && d != 0.0
+    }
+    if v.is_str() { return cx.str_len(v) != 0 }
+    if v.is_obj() { return (cx.objs[v.payload()].flags & OF_HTMLDDA) == 0 }
+    if v.is_bigint() { return v.bits != mk_bigint32(0).bits }
+    v == TRUE || v.is_symbol()
+}
+pub fn js_to_string(mut cx: Rt, v: Val) -> Val needs { Host } fails { Throw } {
+    if v.is_str() { return v }
+    if v.is_int() { return cx.str("${v.as_int()}") }
+    if v.is_f64() { return cx.str("${v.as_f64()}") }
+    if v.is_undef() { return cx.str("undefined") }
+    if v.is_null() { return cx.str("null") }
+    if v == TRUE { return cx.str("true") }
+    if v == FALSE { return cx.str("false") }
+    if v.is_symbol() { fail cx.type_error("cannot convert symbol to string") }
+    let ts = js_get_property(mut cx, v, A_toString)?
+    if ts.is_obj() {
+        let r = js_call(mut cx, ts, v, [])?
+        return js_to_string(mut cx, r)?
+    }
+    cx.str("[object Object]")
+}
+pub fn js_to_property_key_string(mut cx: Rt, v: Val) -> Val needs { Host } fails { Throw } {
+    if v.is_symbol() { return v }
+    js_to_string(mut cx, v)?
+}
+pub fn js_to_number(mut cx: Rt, v: Val) -> Val needs { Host } fails { Throw } {
+    if v.is_number() { return v }
+    if v == TRUE { return mk_int(1) }
+    if v == FALSE || v.is_null() { return mk_int(0) }
+    if v.is_undef() { return mk_f64(0.0 / 0.0) }
+    if v.is_str() {
+        let t = cx.text(v)
+        let d = std.num.parse_f64(t) ?? (0.0 / 0.0)
+        return mk_num(d)
+    }
+    fail cx.type_error("cannot convert to number")
+}

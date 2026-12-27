@@ -1,0 +1,40 @@
+namespace js
+
+/// What the engine asks of the program that embeds it. The engine itself has no other access to
+/// the outside world.
+pub service Host {
+    /// Output of `print` and `console.log`.
+    fn write(s: [u8])
+    /// Wall-clock time in milliseconds since 1970.
+    fn now_ms() -> f64
+    /// Monotonic time in nanoseconds, for time limits and `performance.now`.
+    fn now_ns() -> u64
+    /// Local time minus UTC, in minutes, at `ms` (UTC milliseconds since 1970).
+    fn tz_offset(ms: f64) -> i32
+    fn random_seed() -> u64
+    /// A function made with `js_new_host_function`. `id` is the number it was made with.
+    fn call(mut cx: Rt, id: u32, this: Val, args: Args) -> Val fails { Throw }
+    /// The canonical name of module `name` imported from `base`.
+    fn module_name(base: str, name: str) -> str fails { NoModule }
+    /// The source of a module, by canonical name.
+    fn module_source(name: str) -> str fails { NoModule }
+    /// Blocks for `Atomics.wait` and similar.
+    fn sleep_ns(ns: u64)
+}
+/// The module cannot be found or read.
+pub struct NoModule {}
+
+/// A host for code that needs nothing: no output, clocks at zero, no modules.
+pub layer Host.Null: Host {
+    fn write(_s: [u8]) {}
+    fn now_ms() -> f64 { 0.0 }
+    fn now_ns() -> u64 { 0 }
+    fn tz_offset(_ms: f64) -> i32 { 0 }
+    fn random_seed() -> u64 { 1 }
+    fn call(mut cx: Rt, _id: u32, _this: Val, _args: Args) -> Val fails { Throw } {
+        fail cx.type_error("no such host function")
+    }
+    fn module_name(_base: str, name: str) -> str fails { NoModule } { name.clone() }
+    fn module_source(_name: str) -> str fails { NoModule } { fail NoModule {} }
+    fn sleep_ns(_ns: u64) {}
+}

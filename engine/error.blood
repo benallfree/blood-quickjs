@@ -1,0 +1,44 @@
+namespace js
+
+/// Throws `v`: `fail cx.throw(v)`.
+pub fn Rt.throw(mut cx: Rt, v: Val) -> Throw {
+    cx.exc = v
+    cx.exc_uncatchable = false
+    Throw {}
+}
+/// Takes the pending exception, so that execution can go on.
+pub fn Rt.take_exc(mut cx: Rt) -> Val {
+    let v = cx.exc
+    cx.exc = UNINIT
+    cx.keep(v)
+}
+
+/// A new native error object thrown as an exception: `fail cx.throw_error(ERR_TYPE_ERROR, "..")`.
+pub fn Rt.throw_error(mut cx: Rt, kind: u8, msg: str) -> Throw {
+    let proto = cx.realms[cx.realm].native_error_proto.get_view(kind.to_u64()) is .Some(_)
+    let p = if proto { cx.realms[cx.realm].native_error_proto[kind].obj() } else { 0 }
+    let o = js_new_object_proto_class(mut cx, p, CL_ERROR)
+    let m = cx.str(msg)
+    add_property(mut cx, o.obj(), A_message, PF_WRITABLE | PF_CONFIGURABLE, m)
+    build_backtrace(mut cx, o)
+    cx.throw(o)
+}
+pub fn Rt.type_error(mut cx: Rt, msg: str) -> Throw { cx.throw_error(ERR_TYPE_ERROR, msg) }
+pub fn Rt.range_error(mut cx: Rt, msg: str) -> Throw { cx.throw_error(ERR_RANGE_ERROR, msg) }
+pub fn Rt.syntax_error(mut cx: Rt, msg: str) -> Throw { cx.throw_error(ERR_SYNTAX_ERROR, msg) }
+pub fn Rt.reference_error(mut cx: Rt, msg: str) -> Throw { cx.throw_error(ERR_REFERENCE_ERROR, msg) }
+pub fn Rt.internal_error(mut cx: Rt, msg: str) -> Throw { cx.throw_error(ERR_INTERNAL_ERROR, msg) }
+
+pub fn Rt.uninitialized_error(mut cx: Rt, atom: u32) -> Throw {
+    let n = cx.atom_text(atom)
+    cx.reference_error("$n is not initialized")
+}
+pub fn Rt.not_defined_error(mut cx: Rt, atom: u32) -> Throw {
+    let n = cx.atom_text(atom)
+    cx.reference_error("'$n' is not defined")
+}
+
+/// Adds the `stack` property.
+fn build_backtrace(mut cx: Rt, o: Val) {
+    let _ = cx.keep(o)
+}

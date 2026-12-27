@@ -1,0 +1,6 @@
+ref/
+logs/
+out/
+.blood/
+*.o
+.DS_Store
