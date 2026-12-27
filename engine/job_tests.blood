@@ -13,7 +13,7 @@ fn run_with_jobs(src: str) -> str {
             js_init_property(mut cx, cx.realms[1].global_obj, a, log, PF_C_W_E)
             cx.tmp.clear()
             let r = try {
-                let _ = mini_eval(mut cx, src)?
+                let _ = eval_body(mut cx, src)?
                 while js_execute_pending_job(mut cx)? { cx.release(0) }
                 cx.text(js_get_property_str(mut cx, log, "text")?)
             }

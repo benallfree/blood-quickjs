@@ -71,6 +71,10 @@ priv layer TestHost: Host {
     fn module_source(_name: str) -> str fails { NoModule } { fail NoModule {} }
     fn sleep_ns(_ns: u64) {}
 }
+/// The result of a function with the body `src`.
+fn eval_body(mut cx: Rt, src: str) -> Val needs { Host } fails { Throw } {
+    js_eval(mut cx, "(function() { $src })()", "t.js", 0)?
+}
 /// Runs a program, normally and with a collection at every safepoint; its result as text.
 fn run_slice(src: str) -> str {
     let out = ""
@@ -88,7 +92,7 @@ fn run_slice(src: str) -> str {
             }
             cx.tmp.clear()
             let r = try {
-                let v = mini_eval(mut cx, src)?
+                let v = eval_body(mut cx, src)?
                 let s = js_to_string(mut cx, v)?
                 cx.text(s)
             } catch {
@@ -144,9 +148,26 @@ test "slice: exceptions 7" {
 test "slice: collector frees garbage" {
     let cx = test_rt()
     provide { Host.Null } {
-        let v = mini_eval(mut cx, "var i = 0; var o = null; while (i < 1000000) { o = {i: i, a: [i]}; i = i + 1; } return o.i;")?
+        let v = eval_body(mut cx, "var i = 0; var o = null; while (i < 1000000) { o = {i: i, a: [i]}; i = i + 1; } return o.i;")?
         assert v == mk_int(999999)
         assert cx.gc_count > 5
         assert cx.objs.len() < 400000
+    }
+}
+test "code of dead functions is compacted, under running and suspended frames" {
+    let cx = test_rt()
+    provide { Host.Null } {
+        cx.gc_stress = true
+        let src = "function* g() { var n = 0; while (true) { try { n = n + (yield n) } finally { n = n + 1 } } }
+            var it = g(); it.next(); var s = 0;
+            for (var i = 0; i < 200; i++) {
+                var f = new Function('a', 'for (var j = 0; j < 3; j++) a += j; return a + ' + i);
+                s += f(1) + it.next(1).value;
+            }
+            return s;"
+        let v = eval_body(mut cx, src)?
+        assert v == mk_int(60900)
+        // 200 functions of about 20 bytes, of which two are alive.
+        assert cx.code.len() < 1000
     }
 }

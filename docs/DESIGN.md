@@ -33,6 +33,7 @@ What the object fields hold, by class (add a line when you add one):
 | ARRAY_ITERATOR | next index, low 32 bits | kind, and the high bits of the index times 4 | the object, undefined when done |
 | STRING_ITERATOR | next index | kind | the string, undefined when done |
 | ARRAY_FROM_ASYNC | state | flags | see `b_array.blood` |
+| FOR_IN_ITERATOR | next index | `FI_*` flags | the object, then each key and whether it is enumerable; with `FI_ARRAY` only the element count |
 | ITERATOR_WRAP | | | the iterator, its `next` |
 | ITERATOR_CONCAT, ITERATOR_ZIP, ITERATOR_HELPER | see `b_iterator.blood` | | |
 | MAP, SET, WEAKMAP, WEAKSET | content (`Rt.ext.map.states`) | | |
@@ -57,7 +58,7 @@ Array `length` is always property 0 of an array.
 
 ## Memory
 
-The collector is mark and sweep (`engine/gc.blood`), not reference counting. It runs only at safepoints: bytecode function entry and loop back-edges. Allocation never collects. So native code that does not call JavaScript needs no care at all.
+The collector is mark and sweep (`engine/gc.blood`), not reference counting. It runs only at safepoints, which are between two opcodes of a bytecode function: at loop back-edges, and after an opcode that allocated much. Allocation never collects. So native code that does not call JavaScript needs no care at all.
 
 Native code that calls JavaScript, directly or through a getter, a proxy or a conversion, must keep its values alive. The rule: every function that makes or fetches a value pushes it on `cx.tmp`, the temporary root stack. `new_obj`, `new_str`, `js_call` and `js_get_property` do. The native call dispatcher truncates `cx.tmp` when the native function returns. A value read straight out of a pool (`cx.slots[..]`, `cx.objs[o].vals[i]`) is not on `tmp`: use `cx.keep(v)` when it must survive a call into JavaScript.
 
@@ -77,7 +78,11 @@ C's `goto exception` cleanup is mostly gone, since nothing is freed by hand.
 
 ## Calls
 
-One value stack, `cx.stack`, and one frame list, `cx.frames`. A call from bytecode to bytecode pushes a frame and stays in the same `js_run` loop. `js_call(mut cx, f, this, [args])` is the call from native code. A native function is
+One value stack, `cx.stack`, and one frame list, `cx.frames`. A call from bytecode to bytecode pushes a frame and stays in the same `js_run` loop.
+
+`js_loop` in `engine/interp.blood` runs the simple cases of the common opcodes. It holds the VM stack and the bytecode in local variables, so nothing that it calls may use `cx.stack` or `cx.code`, throw or run JavaScript. For anything else it leaves with the opcode, before the operands: `js_run` puts the stack back and does calls and returns, `js_run_general` the general case of the opcodes that `js_loop` knows, and `js_run_slow` in `engine/interp_slow.blood` all others. A new fast case goes into `js_loop` only if it is small.
+
+`js_call(mut cx, f, this, [args])` is the call from native code. A native function is
 
     fn js_array_push(mut cx: Rt, this: Val, args: Args) -> Val needs { Host } fails { Throw }
 

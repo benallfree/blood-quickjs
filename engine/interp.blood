@@ -65,6 +65,15 @@ fn get_char_fast(cx: Rt, s: Val, k: u32) -> Val {
     let v = cx.char_strs[cx.strs[h].bytes[k]]
     if v.is_str() { v } else { UNINIT }
 }
+/// The same for elements of typed arrays.
+@inline(never)
+fn get_typed_fast(cx: Rt, o: u32, i: u32) -> Val {
+    if is_typed_array_class(cx.objs[o].class) { typed_array_get_fast(cx, o, i) } else { UNINIT }
+}
+@inline(never)
+fn put_typed_fast(mut cx: Rt, o: u32, i: u32, v: Val) -> bool {
+    is_typed_array_class(cx.objs[o].class) && typed_array_set_fast(mut cx, o, i, v)
+}
 /// `o[k] = v` right after the last element of a fast array. False: use the general path.
 @inline(never)
 fn append_fast(mut cx: Rt, o: u32, k: u32, v: Val) -> bool {
@@ -82,6 +91,7 @@ fn get_el_fast(cx: Rt, o: Val, k: Val) -> Val {
         let h = o.payload()
         let i = k.as_int().to_u32()
         if cx.objs[h].class == CL_ARRAY && i.to_u64() < cx.objs[h].vals.len() { return cx.objs[h].vals[i] }
+        return get_typed_fast(cx, h, i)
     } else if k.is_int() {
         return get_char_fast(cx, o, k.as_int().to_u32())
     }
@@ -98,7 +108,9 @@ fn put_el_fast(mut cx: Rt, o: Val, k: Val, v: Val) -> bool {
                 return true
             }
             if i.to_u64() == cx.objs[h].vals.len() { return append_fast(mut cx, h, i, v) }
+            return false
         }
+        return put_typed_fast(mut cx, h, i, v)
     }
     false
 }
