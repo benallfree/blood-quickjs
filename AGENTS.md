@@ -39,6 +39,8 @@ Read `docs/DESIGN.md` first, then the kernel files it names. Load the `blood` sk
 
 - Work only in your own worktree and branch, `/Volumes/Code/repos/worktrees/quickjs-blood-<topic>`. `ref` in it is a link to the shared C sources: read and run them, never change them. `ref/quickjs-dump/qjs` prints the bytecode it compiles.
 - Merge often: at every point where `blood check --all-errors` and `blood test` pass. Commit, `git rebase main`, run both again, then `git -C /Volumes/Code/repos/quickjs-blood merge --ff-only <branch>`. If main moved, repeat. Resolve conflicts by keeping both sides. Never stash, reset, or touch another branch, and never edit files in the main checkout.
+- `tools/land.sh "message"` in your worktree does all of this: commit, rebase, check, test, merge. Do not keep a private copy.
+- Temporary files go in `logs/tmp/` of your own worktree. The session's scratchpad directory is shared by all agents: do not use it.
 - Never push, and never open issues or pull requests.
 - Commit messages: one plain line, no attribution lines.
 - Start no schedules and no other agents. Use no browser.
