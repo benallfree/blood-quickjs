@@ -190,7 +190,8 @@ fn js_call_native(mut cx: Rt, f: Val, this: Val, nt: Val, n: u32, raw: bool) -> 
     if nat.kind == CF_CTOR || nat.kind == CF_CTOR_OR_FUNC || !nt.is_undef() { this2 = nt }
     let realm = cx.realm
     cx.frames.push(Frame { func: f, this: this2, nt, ap: cx.sp - n, sp: cx.sp, argc: n, tmp, realm, flags: FR_NATIVE })
-    cx.realm = nat.realm
+    // A function with data runs in the realm of its caller.
+    if cx.objs[f.payload()].class == CL_C_FUNCTION { cx.realm = nat.realm }
     if nat.kind == CF_CTOR && nt.is_undef() {
         let e = cx.type_error("must be called with new")
         cx.frames.truncate(top)
@@ -199,12 +200,15 @@ fn js_call_native(mut cx: Rt, f: Val, this: Val, nt: Val, n: u32, raw: bool) -> 
     }
     cx.depth += 1
     let r = try native_dispatch(mut cx, nat.id, this2, Args { base: cx.sp - n, n, nt, magic: nat.magic, func: f })
+    if nat.kind == CF_ITERATOR_NEXT && !raw && cx.iter_done != ITER_RESULT && r is .Ok(v) {
+        r = .Ok(js_create_iterator_result(mut cx, v, cx.iter_done == ITER_DONE))
+    }
     cx.depth -= 1
     cx.frames.truncate(top)
     cx.realm = realm
     cx.tmp.truncate(tmp.to_u64())
     match r {
-        .Ok(v) => if nat.kind == CF_ITERATOR_NEXT && !raw && cx.iter_done != ITER_RESULT { js_create_iterator_result(mut cx, v, cx.iter_done == ITER_DONE) } else { v },
+        .Ok(v) => v,
         .Err(_) => { fail Throw {} },
     }
 }

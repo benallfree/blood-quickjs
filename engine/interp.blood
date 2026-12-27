@@ -146,13 +146,15 @@ fn js_put_var(mut cx: Rt, idx: u32, r: u32, v: Val, is_init: bool) needs { Host 
 /// rare or slow anyway are in `js_run_slow`.
 @overflow(wrap)
 fn js_run(mut cx: Rt) -> Val needs { Host } fails { Throw } {
-    let fr = cx.frames[cx.frames.len() - 1]
-    let pc = cx.pc
-    let sp = cx.sp
-    let ap = fr.ap
-    let bp = fr.bp
-    let fobj = fr.func.payload()
+    // Again after every call and return: they change the frame and can move the code.
     while true {
+        let top = cx.frames.len() - 1
+        let ap = cx.frames[top].ap
+        let bp = cx.frames[top].bp
+        let fobj = cx.frames[top].func.payload()
+        let pc = cx.pc
+        let sp = cx.sp
+        while true {
         let op = cx.code[pc]
         pc += 1
         match op {
@@ -385,6 +387,7 @@ fn js_run(mut cx: Rt) -> Val needs { Host } fails { Throw } {
                 let v = cx.stack[bp + idx]
                 if v.is_uninit() {
                     sync(mut cx, sp, pc)
+                    if op == OP_get_loc_checkthis { cx.realm = cx.frames[top].realm }
                     fail cx.uninitialized_error2(cx.objs[fobj].a, idx, false)
                 }
                 cx.stack[sp] = v
@@ -427,6 +430,7 @@ fn js_run(mut cx: Rt) -> Val needs { Host } fails { Throw } {
                 let v = cx.vrefs[cx.stack[bp + idx].payload()].v
                 if v.is_uninit() {
                     sync(mut cx, sp, pc)
+                    if op == OP_get_loc_checkthis_ref { cx.realm = cx.frames[top].realm }
                     fail cx.uninitialized_error2(cx.objs[fobj].a, idx, false)
                 }
                 cx.stack[sp] = v
@@ -988,36 +992,21 @@ fn js_run(mut cx: Rt) -> Val needs { Host } fails { Throw } {
                 let n = (op - OP_call0).to_u32()
                 sync(mut cx, sp, pc)
                 let _ = js_begin_call(mut cx, cx.stack[sp - n - 1], UNDEFINED, n, sp - n - 1, 0)?
-                let nf = cx.frames[cx.frames.len() - 1]
-                pc = cx.pc
-                sp = cx.sp
-                ap = nf.ap
-                bp = nf.bp
-                fobj = nf.func.payload()
+                break
             },
             OP_call => {
                 let n = code_u16(cx, pc)
                 pc += 2
                 sync(mut cx, sp, pc)
                 let _ = js_begin_call(mut cx, cx.stack[sp - n - 1], UNDEFINED, n, sp - n - 1, 0)?
-                let nf = cx.frames[cx.frames.len() - 1]
-                pc = cx.pc
-                sp = cx.sp
-                ap = nf.ap
-                bp = nf.bp
-                fobj = nf.func.payload()
+                break
             },
             OP_call_method => {
                 let n = code_u16(cx, pc)
                 pc += 2
                 sync(mut cx, sp, pc)
                 let _ = js_begin_call(mut cx, cx.stack[sp - n - 1], cx.stack[sp - n - 2], n, sp - n - 2, 0)?
-                let nf = cx.frames[cx.frames.len() - 1]
-                pc = cx.pc
-                sp = cx.sp
-                ap = nf.ap
-                bp = nf.bp
-                fobj = nf.func.payload()
+                break
             },
             OP_tail_call | OP_tail_call_method => {
                 let n = code_u16(cx, pc)
@@ -1026,36 +1015,21 @@ fn js_run(mut cx: Rt) -> Val needs { Host } fails { Throw } {
                 let this = if op == OP_tail_call { UNDEFINED } else { cx.stack[sp - n - 2] }
                 let x = js_begin_call(mut cx, cx.stack[sp - n - 1], this, n, sp - n - 1, FR_TAIL)?
                 if !x.is_uninit() { return x }
-                let nf = cx.frames[cx.frames.len() - 1]
-                pc = cx.pc
-                sp = cx.sp
-                ap = nf.ap
-                bp = nf.bp
-                fobj = nf.func.payload()
+                break
             },
             OP_call_constructor => {
                 let n = code_u16(cx, pc)
                 pc += 2
                 sync(mut cx, sp, pc)
                 js_begin_construct(mut cx, cx.stack[sp - n - 2], cx.stack[sp - n - 1], n, sp - n - 2)?
-                let nf = cx.frames[cx.frames.len() - 1]
-                pc = cx.pc
-                sp = cx.sp
-                ap = nf.ap
-                bp = nf.bp
-                fobj = nf.func.payload()
+                break
             },
             OP_return | OP_return_undef => {
                 let r = if op == OP_return { cx.stack[sp - 1] } else { UNDEFINED }
                 sync(mut cx, sp, pc)
                 let x = js_end_call(mut cx, r)
                 if !x.is_uninit() { return x }
-                let nf = cx.frames[cx.frames.len() - 1]
-                pc = cx.pc
-                sp = cx.sp
-                ap = nf.ap
-                bp = nf.bp
-                fobj = nf.func.payload()
+                break
             },
             OP_initial_yield | OP_yield | OP_yield_star | OP_async_yield_star | OP_await | OP_return_async => {
                 sync(mut cx, sp, pc)
@@ -1064,13 +1038,9 @@ fn js_run(mut cx: Rt) -> Val needs { Host } fails { Throw } {
             _ => {
                 sync(mut cx, sp, pc)
                 js_run_slow(mut cx, op)?
-                let nf = cx.frames[cx.frames.len() - 1]
-                pc = cx.pc
-                sp = cx.sp
-                ap = nf.ap
-                bp = nf.bp
-                fobj = nf.func.payload()
+                break
             },
+        }
         }
     }
     UNDEFINED

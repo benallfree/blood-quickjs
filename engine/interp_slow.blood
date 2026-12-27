@@ -113,6 +113,7 @@ fn js_run_slow(mut cx: Rt, op: u8) needs { Host } fails { Throw } {
         OP_check_ctor_return => {
             let v = cx.top(1)
             if !v.is_obj() && !v.is_undef() {
+                cx.realm = fr.realm
                 fail cx.type_error("derived class constructor must return an object or undefined")
             }
             cx.push(mk_bool(!v.is_obj()))
