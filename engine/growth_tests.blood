@@ -20,3 +20,15 @@ test "an object stops growing at the memory limit" {
     assert held_after("Array.prototype.fill.call({length: 1e15}, 1)") < 16 << 20
     assert held_after("var a = []; for (var i = 0; ; i++) { var o = {}; o['k' + i] = 1; a.push(o) }") < 16 << 20
 }
+test "bytecode of finished scripts is dropped" {
+    let cx = js_new_runtime()
+    let _ = js_new_context(mut cx)
+    provide { Host.Null } {
+        for _ in 0..300 {
+            assert (try js_eval(mut cx, "(function () { return [1, 2, 3].map(x => x + 1).join() })()", "<test>", EVAL_TYPE_GLOBAL)).is_ok()
+            cx.release(0)
+            js_run_gc(mut cx)
+        }
+    }
+    assert cx.code.len() < 2000
+}

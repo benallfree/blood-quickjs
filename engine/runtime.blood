@@ -162,6 +162,8 @@ pub struct FuncB {
     /// Start and length in `Rt.code`.
     pub code: u32 = 0
     pub code_len: u32 = 0
+    /// The caches in `Rt.ics` from here on belong to later functions.
+    pub ics_end: u32 = 0
     pub strict: bool = false
     pub has_prototype: bool = false
     pub simple_params: bool = true
@@ -537,7 +539,8 @@ pub fn Rt.new_func(mut cx: Rt, move f: FuncB, code: [u8]) -> Val {
     f.realm = cx.realm
     push_slice(mut cx.code, code)
     quicken(mut cx, code)
-    cx.alloc += 256 + code.len() + f.cpool.len() * 8 + f.vardefs.len() * 16
+    f.ics_end = cx.ics.len().to_u32()
+    cx.alloc += 512 + code.len() * 2 + f.cpool.len() * 8 + f.vardefs.len() * 16
     let h: u32 = 0
     if cx.funcs_free.try_pop() is .Some(i) {
         cx.funcs[i] = move f
