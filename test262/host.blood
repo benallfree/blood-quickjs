@@ -32,6 +32,9 @@ layer TestHost(st: view std.sync.Mutex<HostState>): js.Host needs { std.sys.Fs, 
     fn now_ns() -> u64 { std.sys.Clock.now() }
     fn tz_offset(ms: f64) -> i32 { tz_minutes(ms) }
     fn random_seed() -> u64 { std.sys.Clock.now() | 1 }
+    fn extension(mut cx: js.Rt, _id: u32, _this: js.Val, _args: js.Args) -> js.Val fails { js.Throw } {
+        fail cx.type_error("no such extension")
+    }
     fn call(mut cx: js.Rt, id: u32, this: js.Val, args: js.Args) -> js.Val fails { js.Throw } {
         provide { TestHost(st) } { host_call(mut cx, st, id, this, args)? }
     }

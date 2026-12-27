@@ -1,0 +1,14 @@
+namespace intl
+
+pub const MOD_TEMPORAL: u32 = 30
+pub const MOD_INTL: u32 = 31
+
+/// What the embedder's `Host.extension` calls.
+pub fn extension_call(mut cx: js.Rt, id: u32, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let i = id & 0xffff
+    match id >> 16 {
+        MOD_TEMPORAL => temporal.native_call(mut cx, i, this, args)?,
+        MOD_INTL => native_call(mut cx, i, this, args)?,
+        _ => { fail cx.internal_error("unknown extension function $id") },
+    }
+}

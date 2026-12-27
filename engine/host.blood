@@ -14,6 +14,8 @@ pub service Host {
     fn random_seed() -> u64
     /// A function made with `js_new_host_function`. `id` is the number it was made with.
     fn call(mut cx: Rt, id: u32, this: Val, args: Args) -> Val fails { Throw }
+    /// A native function of an extension package: `id` is its full number, module 30 or above.
+    fn extension(mut cx: Rt, id: u32, this: Val, args: Args) -> Val fails { Throw }
     /// The canonical name of module `name` imported from `base`.
     fn module_name(base: str, name: str) -> str fails { NoModule }
     /// The source of a module, by canonical name.
@@ -33,6 +35,9 @@ pub layer Host.Null: Host {
     fn now_ns() -> u64 { 0 }
     fn tz_offset(_ms: f64) -> i32 { 0 }
     fn random_seed() -> u64 { 1 }
+    fn extension(mut cx: Rt, _id: u32, _this: Val, _args: Args) -> Val fails { Throw } {
+        fail cx.type_error("no such extension")
+    }
     fn call(mut cx: Rt, _id: u32, _this: Val, _args: Args) -> Val fails { Throw } {
         fail cx.type_error("no such host function")
     }

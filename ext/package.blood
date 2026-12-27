@@ -1,0 +1,9 @@
+/// Temporal and Intl for the `quickjs` engine. Optional: a program that wants them calls
+/// `temporal.add_intrinsic` and `intl.add_intrinsic` on a realm and forwards `Host.extension`
+/// to `intl.extension_call`.
+Package {
+    name: "quickjs_ext"
+    version: "0.1.0"
+    deps: [Dep { name: "quickjs" }]
+    caps: []
+}

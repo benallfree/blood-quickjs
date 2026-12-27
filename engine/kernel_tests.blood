@@ -58,6 +58,9 @@ priv layer TestHost: Host {
     fn tz_offset(_ms: f64) -> i32 { 0 }
     fn random_seed() -> u64 { 1 }
     /// 1: calls its first argument with the second. 2: throws its argument.
+    fn extension(mut cx: Rt, _id: u32, _this: Val, _args: Args) -> Val fails { Throw } {
+        fail cx.type_error("no such extension")
+    }
     fn call(mut cx: Rt, id: u32, _this: Val, args: Args) -> Val fails { Throw } {
         let a = cx.arg(args, 0)
         if id == 2 { fail cx.throw(a) }

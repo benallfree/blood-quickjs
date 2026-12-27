@@ -138,3 +138,7 @@ Which form an access gets is decided in one place, `put_short_code` in `compile_
 The engine cannot reach the outside world. It asks the `Host` service (`engine/host.blood`), which the embedder provides. Embedder functions are made with `js_new_host_function(id, ..)` and arrive in `Host.call`.
 
 Limits are fields of `Rt`: `mem_limit`, `deadline`, `max_stack`, `max_frames`, `max_depth`, and `interrupted`.
+
+## Extensions
+
+Temporal (namespace `temporal`, module 30) and Intl (namespace `intl`, module 31) are in the package `quickjs_ext` (`ext/`), so an embedder that does not want them does not link their data. They use the engine's public functions as `js.name`. A program that wants them adds their intrinsics to a realm and forwards `Host.extension` to `intl.extension_call`. The engine's `Rt` has no field for them: their objects keep their state in `obj.vals` (numbers, strings, and arrays of values), which the collector traces.

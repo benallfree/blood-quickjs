@@ -1,0 +1,7 @@
+namespace intl
+
+/// Defines `Intl` and the locale-aware methods of other classes in the current realm.
+pub fn add_intrinsic(mut _cx: js.Rt) needs { js.Host } fails { js.Throw } {}
+pub fn native_call(mut cx: js.Rt, i: u32, _this: js.Val, _args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    fail cx.internal_error("unknown Intl function $i")
+}
