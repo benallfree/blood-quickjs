@@ -176,7 +176,7 @@ fn js_typed_array_get_byte_length(mut cx: Rt, this: Val) -> Val fails { Throw } 
     if typed_array_is_oob(cx, o) { return mk_int(0) }
     let v = cx.ext.buf.views[view_of(cx, o)]
     if !v.track_rab { return mk_u32(v.length) }
-    mk_u32(v.count << v.shift.to_u32())
+    mk_u32(js_typed_array_count(cx, o) << v.shift.to_u32())
 }
 fn js_typed_array_get_byte_offset(mut cx: Rt, this: Val) -> Val fails { Throw } {
     let o = get_typed_array(mut cx, this)?
@@ -188,7 +188,7 @@ pub fn js_get_typed_array_buffer(mut cx: Rt, obj: Val) -> (Val, u64, u64, u64) f
     let o = get_typed_array(mut cx, obj)?
     if typed_array_is_oob(cx, o) { fail js_throw_type_error_array_buffer_oob(mut cx) }
     let v = cx.ext.buf.views[view_of(cx, o)]
-    (cx.keep(mk_obj(cx.objs[o].b)), v.offset.to_u64(), v.count.to_u64() << v.shift.to_u64(), 1u64 << v.shift.to_u64())
+    (cx.keep(mk_obj(cx.objs[o].b)), v.offset.to_u64(), js_typed_array_count(cx, o).to_u64() << v.shift.to_u64(), 1u64 << v.shift.to_u64())
 }
 fn js_typed_array_get_to_string_tag(mut cx: Rt, this: Val) -> Val {
     let class = cx.class_of(this)
@@ -703,18 +703,6 @@ fn element_value(mut cx: Rt, class: u16, x: u64) -> Val {
         _ => mk_f64(std.f64.from_bits(x)),
     }
 }
-/// Calls the comparison function of a sort on elements number `a` and `b`.
-fn ta_cmp_generic(mut cx: Rt, class: u16, cmp: Val, vals: Vec<u64>, a: u32, b: u32) -> std.Ordering needs { Host } fails { Throw } {
-    let m = cx.mark()
-    let x = element_value(mut cx, class, vals[a])
-    let y = element_value(mut cx, class, vals[b])
-    let res = js_call(mut cx, cmp, UNDEFINED, [x, y])?
-    let d = js_to_float64(mut cx, res)?
-    cx.release(m)
-    if d > 0.0 { return .Greater }
-    if d < 0.0 { return .Less }
-    a.cmp(b)
-}
 fn js_typed_array_sort(mut cx: Rt, this: Val, cmp: Val) -> Val needs { Host } fails { Throw } {
     if !cmp.is_undef() { check_function(mut cx, cmp)? }
     let o = get_typed_array(mut cx, this)?
@@ -728,20 +716,27 @@ fn js_typed_array_sort(mut cx: Rt, this: Val, cmp: Val) -> Val needs { Host } fa
         sort_elements(mut cx, class, view_abuf(cx, o), ta_base(cx, o), len)
         return this
     }
-    js_poll_native(mut cx, len * 12)?
+    js_poll_native(mut cx, len * 28)?
     // The comparison function may change the array, so it sees a copy.
     let vals: Vec<u64> = []
-    let idx: Vec<u32> = []
+    let order: Vec<u32> = []
+    let base = cx.mark()
     for i in 0..len {
-        vals.push(buffer_load_raw(cx, shift, view_abuf(cx, o), ta_base(cx, o) + (i << shift.to_u64())))
-        idx.push(i.to_u32())
+        let x = buffer_load_raw(cx, shift, view_abuf(cx, o), ta_base(cx, o) + (i << shift.to_u64()))
+        vals.push(x)
+        order.push(i.to_u32())
+        let v = element_value(mut cx, class, x)
+        cx.release(base + i)
+        let _ = cx.keep(v)
     }
-    idx.sort_by { a, b => ta_cmp_generic(mut cx, class, cmp, vals, a, b)? }?
+    for _ in 0..len { cx.tmp.push(UNDEFINED) }
+    rqsort(mut cx, ArraySort { base, n: len, method: cmp }, mut order)?
     let b = view_abuf(cx, o)
     let at = ta_base(cx, o)
     for i in 0..std.num.min(len, js_typed_array_count(cx, o).to_u64()) {
-        buffer_store(mut cx, shift, b, at + (i << shift.to_u64()), vals[idx[i]])
+        buffer_store(mut cx, shift, b, at + (i << shift.to_u64()), vals[order[i]])
     }
+    cx.release(base)
     this
 }
 fn js_typed_array_to_sorted(mut cx: Rt, this: Val, cmp: Val) -> Val needs { Host } fails { Throw } {

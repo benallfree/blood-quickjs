@@ -680,20 +680,18 @@ pub fn ti_calendar_date_until_with_monthcode(
         cm = if use_mc { month_code_or_plain(cal, cy, one_mc, one_has_l) } else { one_month }
     }
     if largest_unit == TI_UNIT_YEAR || largest_unit == TI_UNIT_MONTH {
-        let m: i64 = 0
         loop {
-            let (y, mo) = ti_balance_month(cy, cm + ((m + 1) * sign.to_i64()).to_i32(), cal)
+            // one month on
+            let (y, mo) = ti_balance_month(cy, cm + sign, cal)
             let c = if use_mc {
                 let (mc, has_l) = ti_calendar_month_to_month_code(cal, y, mo)
                 compare_month_codes(y, mc, has_l, one_day, two_year, two_mc, two_has_l, two_day)
             } else { compare_calendar_dates(y, mo, one_day, two_year, two_month, two_day) }
             if c * sign > 0 { break }
-            m += 1
+            months += sign.to_i64()
+            cy = y
+            cm = mo
         }
-        months = m * sign.to_i64()
-        let (y, mo) = ti_balance_month(cy, cm + months.to_i32(), cal)
-        cy = y
-        cm = mo
     }
     split_weeks(largest_unit, years, months, calendar_days_between(cal, cy, cm, one_day, two_year, two_month, two_day))
 }
@@ -979,14 +977,15 @@ pub fn ti_calendar_era_to_calendar_year(cal: i32, era: i32, era_year: i32) -> Op
         },
     }
 }
-/// Moves whole years until the month is one of its year. Returns year and month.
+/// Loops of this many steps run between two looks at the time limit.
+const BALANCE_STEPS: u32 = 20000
+
+/// Moves whole years until the month is one of its year, at most `BALANCE_STEPS` times. True: it is.
 @overflow(wrap)
-pub fn pdt_balance_month_calendar(year: i32, month: i32, cal: i32) -> (i32, i32) {
-    let y = year
-    let m = month
-    loop {
+fn balance_month_steps(mut y: i32, mut m: i32, cal: i32) -> bool {
+    for _ in 0..BALANCE_STEPS {
         let max_month = ti_calendar_months_in_year(cal, y)
-        if m <= max_month && m >= 1 { return (y, m) }
+        if m <= max_month && m >= 1 { return true }
         if m > max_month {
             m -= max_month
             y += 1
@@ -995,14 +994,23 @@ pub fn pdt_balance_month_calendar(year: i32, month: i32, cal: i32) -> (i32, i32)
             m += ti_calendar_months_in_year(cal, y)
         }
     }
+    false
 }
+/// Moves whole months until the day is one of its month, at most `BALANCE_STEPS` times. True: it is.
 @overflow(wrap)
-pub fn pdt_balance_date_calendar(year: i32, month: i32, day: i32, cal: i32) -> (i32, i32, i32) {
-    let (y, m) = pdt_balance_month_calendar(year, month, cal)
-    let d = day
-    loop {
+fn balance_day_steps(mut y: i32, mut m: i32, mut d: i32, cal: i32) -> bool {
+    for _ in 0..BALANCE_STEPS {
+        if d < 1 {
+            m -= 1
+            if m < 1 {
+                y -= 1
+                m = ti_calendar_months_in_year(cal, y)
+            }
+            d += ti_calendar_days_in_month(cal, y, m)
+            continue
+        }
         let dim = ti_calendar_days_in_month(cal, y, m)
-        if d <= dim { break }
+        if d <= dim { return true }
         d -= dim
         m += 1
         if m > ti_calendar_months_in_year(cal, y) {
@@ -1010,13 +1018,35 @@ pub fn pdt_balance_date_calendar(year: i32, month: i32, day: i32, cal: i32) -> (
             y += 1
         }
     }
-    while d < 1 {
-        m -= 1
-        if m < 1 {
-            y -= 1
-            m = ti_calendar_months_in_year(cal, y)
-        }
-        d += ti_calendar_days_in_month(cal, y, m)
-    }
+    false
+}
+/// Year and month with the month in its year.
+pub fn pdt_balance_month_calendar(year: i32, month: i32, cal: i32) -> (i32, i32) {
+    let y = year
+    let m = month
+    while !balance_month_steps(mut y, mut m, cal) {}
+    (y, m)
+}
+pub fn pdt_balance_date_calendar(year: i32, month: i32, day: i32, cal: i32) -> (i32, i32, i32) {
+    let (y, m) = pdt_balance_month_calendar(year, month, cal)
+    let d = day
+    while !balance_day_steps(mut y, mut m, mut d, cal) {}
     (y, m, d)
+}
+/// The same for a month and a day that JavaScript gives: billions take seconds.
+pub fn balance_month_polled(mut cx: js.Rt, year: i32, month: i32, cal: i32) -> (i32, i32) needs { js.Host } fails { js.Throw } {
+    let y = year
+    let m = month
+    while !balance_month_steps(mut y, mut m, cal) { poll_steps(mut cx)? }
+    (y, m)
+}
+pub fn balance_date_polled(mut cx: js.Rt, year: i32, month: i32, day: i32, cal: i32) -> (i32, i32, i32) needs { js.Host } fails { js.Throw } {
+    let (y, m) = balance_month_polled(mut cx, year, month, cal)?
+    let d = day
+    while !balance_day_steps(mut y, mut m, mut d, cal) { poll_steps(mut cx)? }
+    (y, m, d)
+}
+fn poll_steps(mut cx: js.Rt) needs { js.Host } fails { js.Throw } {
+    cx.ticks = 1
+    js.js_poll_interrupts(mut cx)?
 }

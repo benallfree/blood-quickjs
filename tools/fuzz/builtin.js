@@ -100,9 +100,9 @@ main("builtin", () => () => {
     for (var j = 0; j < 12; j++) {
         var f = pick(FNS), p = NAMES.get(f), t = fitting(p), args = [], n = rnd(5);
         for (var k = 0; k < n; k++) args.push(val(0));
-        if (heavy(p, t, args) || (/repeat|pad/.test(p) && args.some(x => x > 1e5 || typeof x === "object"))) continue;
+        if ((f === Date && !n) || heavy(p, t, args) || (/repeat|pad/.test(p) && args.some(x => x > 1e5 || typeof x === "object"))) continue;
         try {
-            var r = chance(12) ? Reflect.construct(f, args) : Reflect.apply(f, t, args);
+            var r = f === Date || chance(12) ? Reflect.construct(f, args) : Reflect.apply(f, t, args);
             T(p, r);
             if (r && typeof r === "object") { if (chance(30)) pool[rnd(4)] = r; if (r instanceof Promise) r.then(v => T(p, "ok", v), e => T(p, "no", E(e))); }
         } catch (e) { T(p, E(e)); }

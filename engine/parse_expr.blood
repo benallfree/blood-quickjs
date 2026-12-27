@@ -775,7 +775,7 @@ pub fn js_parse_postfix_expr(mut cx: Rt, mut s: Parser, parse_flags: u32) needs 
         TOK_IMPORT => js_parse_import_expr(mut cx, mut s, accept_lparen)?
         _ => {
             let t = src_text(s, s.token.ptr, s.at)
-            fail js_parse_error(mut cx, mut s, "unexpected token in expression: '$t'")
+            fail js_parse_error(mut cx, mut s, "unexpected token in expression: '${until_nul(t)}'")
         }
     }
 

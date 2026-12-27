@@ -125,7 +125,7 @@ fn js_plainyearmonth_add_subtract(mut cx: js.Rt, this: js.Val, args: js.Args, is
     if duration_is_out_of_range(d) { fail cx.range_error("duration out of range") }
     if pym_duration_has_lower_units(d) { fail cx.range_error("duration contains units smaller than months") }
     if !ti_is_date_within_iso_limits(s.year, s.month, s.day) { fail cx.range_error("invalid PlainYearMonth") }
-    let .Some(r) = add_to_calendar_date(s, d, if is_add { 1 } else { -1 }, 0, overflow_constrain) else { fail cx.range_error("invalid PlainYearMonth") }
+    let .Some(r) = add_to_calendar_date(mut cx, s, d, if is_add { 1 } else { -1 }, 0, overflow_constrain)? else { fail cx.range_error("invalid PlainYearMonth") }
     js_create_plainyearmonth_with_calendar2(mut cx, js.UNDEFINED, r)?
 }
 

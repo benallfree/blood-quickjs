@@ -1,0 +1,1 @@
+for (var s of ["\0", "a\0", "1 \0", "\ud800", "\x01", "é", "(\0", "x=\0;", "'\0", "\u2028", "\ufeff"]) for (var f of [eval, JSON.parse, s=>new RegExp("["+s), s => new RegExp("(?<"+s+">)"), s=>new Function(s, "")]) try { print(JSON.stringify(String(f(s)))) } catch (e) { print(JSON.stringify(s), JSON.stringify(e.message)) }

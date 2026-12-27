@@ -208,6 +208,8 @@ priv fn quoted_char(pre: str, c: i32) -> str {
     }
     out.to_str() ?? ""
 }
+/// `s` up to the first NUL, where C's `printf` stops.
+fn until_nul(s: str) -> str { s[0..(try s.find("\0")).ok() ?? s.len()].clone() }
 /// Source text as valid UTF-8, for messages.
 pub fn src_text(s: Parser, from: u32, to: u32) -> str {
     let out = std.bytes.Bytes.new()

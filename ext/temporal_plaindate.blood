@@ -114,7 +114,7 @@ fn js_plaindate_add_subtract(mut cx: js.Rt, this: js.Val, args: js.Args, is_add:
     let d = duration_argument(mut cx, cx.arg(args, 0))?
     let overflow_constrain = overflow_option(mut cx, cx.arg(args, 1))?
     let days = ti_duration_time_fields_to_ns(d).divi(NS_PER_DAY).i64()
-    let r = add_to_calendar_date(s, d, if is_add { 1 } else { -1 }, if is_add { days } else { -days }, overflow_constrain)
+    let r = add_to_calendar_date(mut cx, s, d, if is_add { 1 } else { -1 }, if is_add { days } else { -days }, overflow_constrain)?
     let .Some(date) = r else { fail cx.range_error("invalid PlainDate") }
     js_create_plaindate2(mut cx, js.UNDEFINED, date)?
 }

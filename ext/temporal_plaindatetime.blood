@@ -195,7 +195,7 @@ fn js_plaindatetime_add_subtract(mut cx: js.Rt, this: js.Val, args: js.Args, is_
         day_delta -= 1
         ns += NS_PER_DAY
     }
-    let .Some(date) = add_to_calendar_date(date_of(s), d, if is_add { 1 } else { -1 }, day_delta, overflow_constrain) else { fail cx.range_error("invalid PlainDateTime") }
+    let .Some(date) = add_to_calendar_date(mut cx, date_of(s), d, if is_add { 1 } else { -1 }, day_delta, overflow_constrain)? else { fail cx.range_error("invalid PlainDateTime") }
     let r = date_time(date, pt_from_nanoseconds(ns))
     if !pdt_is_within_limits(r) { fail cx.range_error("invalid PlainDateTime") }
     js_create_plaindatetime_with_calendar(mut cx, r)?

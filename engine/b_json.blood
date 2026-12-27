@@ -167,7 +167,7 @@ fn json_parse_value(mut cx: Rt, mut s: Parser, mut rs: JSONRecords, pr: u32, lev
             if val.is_uninit() {
                 if s.token.val == TOK_EOF { fail js_parse_error(mut cx, mut s, "Unexpected end of JSON input") }
                 let t = std.text.from_utf8_slice(s.src[s.token.ptr..s.at]) ?? "\u{fffd}"
-                fail js_parse_error(mut cx, mut s, "unexpected token: '$t'")
+                fail js_parse_error(mut cx, mut s, "unexpected token: '${until_nul(t)}'")
             }
             if !val.is_number() { json_parse_record_init_primitive(mut rs, pr, val, s) }
             json_next_token(mut cx, mut s)?

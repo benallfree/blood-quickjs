@@ -583,7 +583,7 @@ fn js_zoneddatetime_add_subtract(mut cx: js.Rt, this: js.Val, val: js.Val, optio
     let ts = s.ts
     if d.years != 0 || d.months != 0 || d.weeks != 0 || d.days != 0 {
         let local = zoned_local(s)
-        let .Some(date) = add_to_calendar_date(date_of(local), d, if is_add { 1 } else { -1 }, 0, overflow_constrain) else { fail cx.range_error("invalid ZonedDateTime") }
+        let .Some(date) = add_to_calendar_date(mut cx, date_of(local), d, if is_add { 1 } else { -1 }, 0, overflow_constrain)? else { fail cx.range_error("invalid ZonedDateTime") }
         let .Some(utc) = local_to_utc_compatible(s.time_zone, local_timespec(date, time_of(local))) else { fail cx.range_error("multiple instants found") }
         ts = utc
     }

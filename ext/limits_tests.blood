@@ -1,0 +1,35 @@
+namespace temporal
+
+/// Runs `src` in a program that is asked to stop: only a native loop that looks can notice.
+priv fn stopped(src: str) -> str {
+    let cx = js.js_new_runtime()
+    let _ = js.js_new_context(mut cx)
+    provide { TemporalTestHost } {
+        try {
+            add_intrinsic(mut cx)?
+            cx.interrupted = true
+            let v = js.js_eval(mut cx, src, "<test>", js.EVAL_TYPE_GLOBAL)?
+            let s = js.js_to_string(mut cx, v)?
+            cx.text(s)
+        } catch {
+            js.Throw {} => {
+                cx.interrupted = false
+                let e = cx.take_exc()
+                let s = js.js_to_string(mut cx, e) ?? cx.empty()
+                cx.text(s)
+            }
+        }
+    }
+}
+test "long date additions stop when asked to" {
+    for c in ["hebrew", "chinese", "persian"] {
+        for d in ["{months: 2e8}", "{days: -2e9}", "{weeks: 3e8}"] {
+            assert stopped("new Temporal.PlainDate(2020, 1, 31, '$c').add($d)") == "InternalError: interrupted"
+        }
+    }
+    assert stopped("new Temporal.PlainDate(2020, 1, 31, 'hebrew').add({days: 40}).toString()") == "2020-03-11[u-ca=hebrew]"
+}
+test "months between distant dates" {
+    // The number of months is counted one by one, not from the start each time.
+    assert stopped("var a = new Temporal.PlainDate(-200000, 2, 3, 'hebrew'), b = new Temporal.PlainDate(200000, 2, 3, 'hebrew'); String(a.until(b, {largestUnit: 'months'}))") == "P4947309M27D"
+}

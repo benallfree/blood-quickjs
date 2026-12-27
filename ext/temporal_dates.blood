@@ -160,19 +160,19 @@ fn constrain_month_day(cal: i32, year: i32, month: i32, day: i32) -> (i32, i32) 
 /// Adds the date units of `d` and `extra_days` to a calendar date. None where a month or day does not exist
 /// and the overflow option is "reject".
 @overflow(wrap)
-fn add_to_calendar_date(date: PlainDateData, d: DurationData, sign: i32, extra_days: i64, overflow_constrain: bool) -> Option<PlainDateData> {
+fn add_to_calendar_date(mut cx: js.Rt, date: PlainDateData, d: DurationData, sign: i32, extra_days: i64, overflow_constrain: bool) -> Option<PlainDateData> needs { js.Host } fails { js.Throw } {
     let cal = date.calendar
     let (y0, m0, day) = calendar_date(date)
     let year = y0 + sign * d.years.to_i32()
     let .Some(month) = month_in_year(cal, y0, m0, year, overflow_constrain) else { return .None }
-    let (y, m) = pdt_balance_month_calendar(year, month + sign * d.months.to_i32(), cal)
+    let (y, m) = balance_month_polled(mut cx, year, month + sign * d.months.to_i32(), cal)?
     let dim = ti_calendar_days_in_month(cal, y, m)
     if day > dim {
         if !overflow_constrain { return .None }
         day = dim
     }
     day += sign * (d.weeks * 7 + d.days).to_i32() + extra_days.to_i32()
-    let (ry, rm, rd) = pdt_balance_date_calendar(y, m, day, cal)
+    let (ry, rm, rd) = balance_date_polled(mut cx, y, m, day, cal)?
     .Some(iso_date(cal, ry, rm, rd))
 }
 /// The duration argument of `add` and `subtract`.
