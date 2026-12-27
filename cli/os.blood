@@ -51,24 +51,24 @@ fn js_os_read_write(mut cx: js.Rt, args: js.Args) -> js.Val needs { js.Host, std
     js.mk_i64(n)
 }
 
-fn js_os_ttygetwinsize(mut cx: js.Rt, args: js.Args) -> js.Val needs { js.Host, std.sys.Tty } fails { js.Throw } {
+fn js_os_ttygetwinsize(mut cx: js.Rt, args: js.Args) -> js.Val needs { js.Host, Main } fails { js.Throw } {
     let a0 = cx.arg(args, 0)
     let raw = js.js_to_int32(mut cx, a0)?
     let fd = std.os.from_raw(raw)
-    let r = try std.sys.Tty.winsize(fd)
+    let r = Main.winsize(fd)
     let _ = std.os.into_raw(move fd)
-    if r is .Ok(ws) && ws.cols >= 4 && ws.rows >= 4 {
-        return js.js_create_array(mut cx, [js.mk_u32(ws.cols.to_u32()), js.mk_u32(ws.rows.to_u32())])
+    if r is .Some((cols, rows)) && cols >= 4 && rows >= 4 {
+        return js.js_create_array(mut cx, [js.mk_u32(cols), js.mk_u32(rows)])
     }
     js.NULL
 }
-fn js_os_ttysetraw(mut cx: js.Rt, st: std.sync.Mutex<CliState>, args: js.Args) -> js.Val needs { js.Host, std.sys.Tty } fails { js.Throw } {
+fn js_os_ttysetraw(mut cx: js.Rt, st: std.sync.Mutex<CliState>, args: js.Args) -> js.Val needs { js.Host, Main } fails { js.Throw } {
     let a0 = cx.arg(args, 0)
     let raw = js.js_to_int32(mut cx, a0)?
     let fd = std.os.from_raw(raw)
-    let r = try std.sys.Tty.raw_mode(fd)
-    if r is .Ok(old) {
-        let _ = try std.sys.Tty.restore(fd, tty_mode(old))
+    let r = Main.raw_mode(fd)
+    if r is .Some(old) {
+        Main.restore_mode(fd, tty_mode(old))
         st.with { mut h =>
             if h.old_tty.is_none() { h.old_tty = .Some(old) }
             h.tty_fd = raw
@@ -148,6 +148,7 @@ const SIG_DFL: u64 = 0
 const SIG_IGN: u64 = 1
 
 fn js_os_signal(mut cx: js.Rt, st: std.sync.Mutex<CliState>, args: js.Args) -> js.Val needs { js.Host, std.sys.ProcSys } fails { js.Throw } {
+    if st.with({ mut h => h.is_worker }) { fail cx.type_error("signal handler can only be set in the main thread") }
     let a0 = cx.arg(args, 0)
     let func = cx.arg(args, 1)
     let sig = js.js_to_uint32(mut cx, a0)?

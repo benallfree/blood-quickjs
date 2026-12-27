@@ -10,6 +10,9 @@ Q=$1
 r() { echo "## $*"; timeout 10 "$Q" "$@" </dev/null 2>&1; echo "-> $?"; }
 r --std std_os.js
 r worker.js
+r worker_shared.js
+r worker_many.js
+r worker_exit.js
 r print.js
 r -e 'print(/a\/[/]b/gi, /(?:)/, new RegExp("\n"))'
 r -e 'throw new TypeError("x")'

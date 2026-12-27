@@ -48,24 +48,26 @@ struct CliState {
     ports: Vec<Port> = []
     /// Root id of `Worker.prototype`.
     worker_proto: u32 = 0
-    /// This process is a worker.
+    /// This thread is a worker.
     is_worker: bool = false
-    /// Path of this program; "": unknown.
-    program: str = ""
+    /// This thread started one.
+    has_workers: bool = false
     old_tty: Option<std.sys.TtyMode> = .None
     tty_fd: i32 = 0
 }
 const SIGINT: u32 = 2
 
-fn new_state() -> CliState needs { std.sys.Env, std.sys.Stdio } {
-    let h = CliState {}
+fn new_state(move env: Vec<EnvVar>) -> CliState needs { std.sys.Stdio } {
+    let h = CliState { env }
     h.files.push(StdFile { fd: 0, writable: false })
     h.files.push(StdFile { fd: 1, readable: false, line_buffered: std.sys.Stdio.is_tty(1) })
     h.files.push(StdFile { fd: 2, readable: false, unbuffered: true })
-    for e in std.sys.Env.vars_bytes() {
-        h.env.push(EnvVar { name: std.text.from_utf8_lossy(e.key), value: std.text.from_utf8_lossy(e.value) })
-    }
     h
+}
+fn environment() -> Vec<EnvVar> needs { std.sys.Env } {
+    let r: Vec<EnvVar> = []
+    for e in std.sys.Env.vars_bytes() { r.push(EnvVar { name: std.text.from_utf8_lossy(e.key), value: std.text.from_utf8_lossy(e.value) }) }
+    r
 }
 /// Is there a worker to hear from?
 fn CliState.listens(h: CliState) -> bool {
@@ -110,17 +112,16 @@ fn flush_all(st: std.sync.Mutex<CliState>) needs { std.os.FdAtSys } {
     }
 }
 /// Ends the process as C's `exit`.
-fn exit_process(st: std.sync.Mutex<CliState>, status: i32) needs { std.os.FdAtSys, std.sys.ProcSys, std.sys.Tty } {
+fn exit_process(st: std.sync.Mutex<CliState>, status: i32) needs { std.os.FdAtSys, std.sys.ProcSys, Main } {
     flush_all(st)
     restore_tty(st)
-    stop_workers(st)
     std.sys.ProcSys._exit(status & 255)
 }
-fn restore_tty(st: std.sync.Mutex<CliState>) needs { std.sys.Tty } {
+fn restore_tty(st: std.sync.Mutex<CliState>) needs { Main } {
     let (mode, raw) = st.with { mut h => (h.old_tty, h.tty_fd) }
     if mode is .Some(m) {
         let fd = std.os.from_raw(raw)
-        let _ = try std.sys.Tty.restore(fd, m)
+        Main.restore_mode(fd, m)
         let _ = std.os.into_raw(move fd)
     }
 }

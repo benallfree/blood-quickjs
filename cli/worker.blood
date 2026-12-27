@@ -1,45 +1,222 @@
 namespace qjs
 
-// `os.Worker`: a worker is a process that runs a module. Messages go through a socket, each as its
-// length in four bytes and the bytes of `js_write_object`.
+// `os.Worker`: a worker is a thread with its own runtime that runs a module. Messages are the bytes
+// of `js_write_object`; a SharedArrayBuffer in them is the same memory.
 
 const CL_WORKER: u16 = js.CL_HOST_WORKER
-/// First argument of a worker process; the base name and the module name follow.
-const WORKER_ARG: str = "--worker-process"
-/// The socket of a worker process.
-const WORKER_FD: i32 = 3
-const F_DUPFD: i32 = 0
+/// `cx.max_depth` needs the 8 MB that a main thread has.
+const WORKER_STACK: u64 = 8 << 20
 
 /// One end of the connection between a program and its worker.
 struct Port {
-    fd: i32
+    /// Mailboxes: indexes in `Mail.boxes`.
+    inbox: u64
+    outbox: u64
     /// Root id of `onmessage`.
     func: Option<u32> = .None
-    input: Vec<u8> = []
-    /// Bytes that the socket did not take yet.
-    output: Vec<u8> = []
-    /// The other side is gone.
-    closed: bool = false
-    /// The worker process; 0 in the worker.
-    pid: i32 = 0
 }
 
-/// The file of this program, for starting workers.
-fn program_file(st: std.sync.Mutex<CliState>) -> Result<str, i32> needs { std.sys.Env, std.sys.Fs, std.os.FdAtSys } {
-    let name = if std.os.argv0_bytes() is .Some(b) { std.text.from_utf8_lossy(b) } else { "qjs" }
-    if name.contains("/") { return real_path(name) }
-    let path = std.sys.Env.var("PATH") ?? ""
-    for dir in path.split(":") {
-        if real_path("$dir/$name") is .Ok(p) { return .Ok(p) }
+/// Messages on their way to one thread.
+struct Mailbox {
+    messages: Vec<Vec<u8>> = []
+    /// Number of the thread that reads them.
+    reader: u32
+}
+/// A pipe that ends a thread's `poll`.
+@derive(Copy)
+struct Waker {
+    /// -1: the thread is gone, or cannot be woken.
+    read: i32 = -1
+    write: i32 = -1
+    /// There is a byte in the pipe.
+    set: bool = false
+}
+struct Mail {
+    boxes: Vec<Mailbox> = []
+    /// By thread number.
+    wakers: Vec<Waker> = []
+}
+/// What the threads of the program share, as one of them sees it.
+linear struct ThreadLink {
+    memory: js.SharedMemory
+    mail: std.sync.Shared<std.sync.Mutex<Mail>>
+}
+fn ThreadLink.new() -> ThreadLink { ThreadLink { memory: js.SharedMemory.new(), mail: std.sync.Shared.new_mutex(Mail {}) } }
+fn free_link(move l: ThreadLink) {
+    let ThreadLink { memory, mail } = move l
+    memory.release()
+    std.sync.Shared.release_mutex(move mail)
+}
+/// Gives this thread its waker, if it has none.
+fn ThreadLink.open_waker(l: ThreadLink) needs { std.sys.ProcSys } {
+    let t = l.memory.thread.to_u64()
+    l.mail.with_mutex { mut m =>
+        while m.wakers.len() <= t { m.wakers.push(Waker {}) }
+        if m.wakers[t].read < 0 {
+            let p = std.sys.PipePair { read: -1, write: -1 }
+            if (try std.sys.ProcSys.pipe(mut p)).is_ok() { m.wakers[t] = Waker { read: p.read, write: p.write } }
+        }
     }
-    .Err(std.os.ENOENT)
+}
+fn ThreadLink.close_waker(l: ThreadLink) needs { std.os.Libc } {
+    let t = l.memory.thread.to_u64()
+    l.mail.with_mutex { mut m =>
+        if m.wakers[t].read >= 0 {
+            std.sys.close_raw(m.wakers[t].read)
+            std.sys.close_raw(m.wakers[t].write)
+        }
+        m.wakers[t] = Waker {}
+    }
+}
+/// The descriptor that is readable when this thread must look for messages and notifications; -1: none.
+fn ThreadLink.wake_fd(l: ThreadLink) -> i32 {
+    let t = l.memory.thread.to_u64()
+    l.mail.with_mutex { mut m => if t < m.wakers.len() { m.wakers[t].read } else { -1 } }
+}
+fn ThreadLink.clear_wake(l: ThreadLink) needs { std.os.FdAtSys } {
+    let t = l.memory.thread.to_u64()
+    l.mail.with_mutex { mut m =>
+        if t < m.wakers.len() && m.wakers[t].set {
+            let _ = read_fd(m.wakers[t].read, 1)
+            m.wakers[t].set = false
+        }
+    }
+}
+fn Mail.wake(mut m: Mail, thread: u32) needs { std.os.FdAtSys } {
+    let t = thread.to_u64()
+    if t >= m.wakers.len() || m.wakers[t].write < 0 || m.wakers[t].set { return }
+    m.wakers[t].set = (try std.os.FdAtSys.write(m.wakers[t].write, [0])).is_ok()
+}
+/// Answers `Host.shared`.
+fn ThreadLink.request(l: ThreadLink, r: js.SharedRequest) -> u64 needs { std.os.FdAtSys } {
+    let x = l.memory.request(r)
+    if r is .Notify { .. } {
+        let threads = l.memory.take_wakes()
+        if !threads.is_empty() { l.mail.with_mutex { mut m => for t in threads { m.wake(t) } } }
+    }
+    x
 }
 
-priv fn new_worker_object(mut cx: js.Rt, st: std.sync.Mutex<CliState>, ctor: js.Val, move p: Port) -> js.Val needs { js.Host } fails { js.Throw } {
-    let i = st.with { mut h =>
-        h.ports.push(move p)
-        h.ports.len() - 1
+/// What only the main thread can do: see signals, set up the terminal, start threads.
+service Main {
+    /// Bit n: signal n arrived since the last call.
+    fn take_signals() -> u64
+    /// Readable when a signal arrived; -1: none.
+    fn signal_fd() -> i32
+    fn winsize(fd: std.os.Fd) -> Option<(u32, u32)>
+    fn raw_mode(fd: std.os.Fd) -> Option<std.sys.TtyMode>
+    fn restore_mode(fd: std.os.Fd, mode: std.sys.TtyMode)
+    fn start(move w: WorkerArg) -> bool
+}
+/// Threads are started by the thread of `starter_main`, which `requests` leads to: Blood refuses to
+/// start one in code that runs below a layer with state, and `CliHost` is one.
+layer MainThread(sig: view std.sys.SignalWatcher, requests: view std.sync.Sink<WorkerArg>): Main needs { std.sys.Signals, std.sys.Tty } {
+    fn take_signals() -> u64 {
+        let r: u64 = 0
+        loop {
+            let got = std.sys.Signals.try_recv(sig) catch { std.sys.IoError { .. } => .None }
+            let .Some(s) = got else { return r }
+            r |= 1u64 << s.number().to_u64()
+        }
     }
+    fn signal_fd() -> i32 { if std.sys.Signals.poll_fd(sig) is .Some(b) { b.raw_fd() } else { -1 } }
+    fn winsize(fd: std.os.Fd) -> Option<(u32, u32)> {
+        if (try std.sys.Tty.winsize(fd)) is .Ok(ws) { .Some((ws.cols.to_u32(), ws.rows.to_u32())) } else { .None }
+    }
+    fn raw_mode(fd: std.os.Fd) -> Option<std.sys.TtyMode> { (try std.sys.Tty.raw_mode(fd)).ok() }
+    fn restore_mode(fd: std.os.Fd, mode: std.sys.TtyMode) { let _ = try std.sys.Tty.restore(fd, mode) }
+    fn start(move w: WorkerArg) -> bool { send_request(requests, move w) }
+}
+layer WorkerThread: Main {
+    fn take_signals() -> u64 { 0 }
+    fn signal_fd() -> i32 { -1 }
+    fn winsize(_fd: std.os.Fd) -> Option<(u32, u32)> { .None }
+    fn raw_mode(_fd: std.os.Fd) -> Option<std.sys.TtyMode> { .None }
+    fn restore_mode(_fd: std.os.Fd, _mode: std.sys.TtyMode) {}
+    fn start(move w: WorkerArg) -> bool {
+        free_worker_arg(move w)
+        false
+    }
+}
+
+/// What a worker's thread gets.
+linear struct WorkerArg {
+    link: ThreadLink
+    /// The script that made the worker, and the name of the module it asked for.
+    base: str
+    name: str
+    port: Port
+    env: Vec<EnvVar>
+    cwd: str
+    limit: u64
+    /// Gets whether the thread started.
+    answer: std.sync.Sink<bool>
+}
+fn free_worker_arg(move w: WorkerArg) {
+    let WorkerArg { link, answer, .. } = move w
+    free_link(move link)
+    answer.release()
+}
+priv fn send_request(requests: std.sync.Sink<WorkerArg>, move w: WorkerArg) -> bool {
+    match requests.send(move w) {
+        .Ok(_) => true
+        .Err(e) => {
+            match move e {
+                .Full { item } => free_worker_arg(move item)
+                .Closed { item } => free_worker_arg(move item)
+            }
+            false
+        }
+    }
+}
+/// The body of the thread that starts the workers, until `requests` closes.
+fn starter_main(move requests: std.sync.Channel<WorkerArg>) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, std.sys.FsSys, PollSys } {
+    let threads = Vec.new_linear<std.sys.Thread<()>>()
+    loop {
+        match try requests.recv() {
+            .Ok(w) => {
+                let answer = w.answer.share()
+                let ok = false
+                match std.sys.Thread.spawn(move w, std.sys.Thread.Options { name: .Some("worker"), stack_bytes: .Some(WORKER_STACK) }, { move w => worker_func(move w) }) {
+                    .Ok(t) => {
+                        threads.push_linear(move t)
+                        ok = true
+                    }
+                    .Err(e) => {
+                        let std.sys.Thread.SpawnError { arg, .. } = move e
+                        free_worker_arg(move arg)
+                    }
+                }
+                let _ = answer.send(ok)
+                answer.release()
+            }
+            .Err(_) => break
+        }
+    }
+    requests.close_drain { move w => free_worker_arg(move w) }
+    threads.drain_with { move t => std.sys.Thread.join(move t) }
+}
+/// The body of a worker's thread.
+fn worker_func(move w: WorkerArg) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, std.sys.FsSys, PollSys } {
+    let WorkerArg { link, base, name, port, env, cwd, limit, answer } = move w
+    answer.release()
+    link.open_waker()
+    let h = new_state(move env)
+    h.is_worker = true
+    // the program may end at any time
+    h.files[1].line_buffered = true
+    h.cwd = cwd
+    h.limit = limit
+    h.ports.push(move port)
+    let st = std.sync.Mutex.new(h)
+    provide { WorkerThread, CliHost(st, link) } { run_worker(base, name, st, link) }
+    flush_all(st)
+    let _ = std.sync.Mutex.into_inner(move st)
+    link.close_waker()
+    free_link(move link)
+}
+
+priv fn new_worker_object(mut cx: js.Rt, st: std.sync.Mutex<CliState>, ctor: js.Val, i: u64) -> js.Val needs { js.Host } fails { js.Throw } {
     let proto = js.UNDEFINED
     if !ctor.is_undef() { proto = get_prop(mut cx, ctor, "prototype")? }
     if !proto.is_obj() { proto = cx.rooted(st.with({ mut h => h.worker_proto })) }
@@ -57,47 +234,54 @@ fn js_worker_init(mut cx: js.Rt, st: std.sync.Mutex<CliState>) -> js.Val needs {
     let w = js.js_new_cfunction(mut cx, HF | H_WORKER, "Worker", 1, js.CF_CTOR, 0)
     js.js_set_constructor(mut cx, w, proto)
     if st.with({ mut h => h.is_worker }) {
-        let o = new_worker_object(mut cx, st, js.UNDEFINED, Port { fd: WORKER_FD })?
+        let o = new_worker_object(mut cx, st, js.UNDEFINED, 0)?
         define(mut cx, w, "parent", o)
     }
     w
 }
 
 /// `new Worker(module_name)`.
-fn js_worker_ctor(mut cx: js.Rt, st: std.sync.Mutex<CliState>, this: js.Val, args: js.Args) -> js.Val needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } fails { js.Throw } {
+fn js_worker_ctor(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink, this: js.Val, args: js.Args) -> js.Val needs { js.Host, Main, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } fails { js.Throw } {
     // workers inside workers are not supported
     if st.with({ mut h => h.is_worker }) { fail cx.type_error("cannot create a worker inside a worker") }
     let base = js.js_get_script_or_module_name(cx, 1)
     if base == 0 { fail cx.type_error("could not determine calling script or module name") }
     let a0 = cx.arg(args, 0)
     let filename = to_cstring(mut cx, a0)?
-    let r = start_worker(st, cx.atom_text(base), filename)
-    match r {
-        .Ok(p) => new_worker_object(mut cx, st, this, move p)?,
-        .Err(_) => { fail cx.type_error("could not create worker") },
-    }
+    let i = start_worker(st, link, cx.atom_text(base), filename)
+    if i < 0 { fail cx.type_error("could not create worker") }
+    new_worker_object(mut cx, st, this, i.to_u64())?
 }
-priv fn start_worker(st: std.sync.Mutex<CliState>, base: str, name: str) -> Result<Port, i32> needs { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
-    let program = st.with { mut h => h.program.clone() }
-    if program.is_empty() { return .Err(std.os.ENOENT) }
-    st.with { mut h => let _ = h.files[1].flush() }
-    let (ours, theirs) = std.os.unix_pair_nonblocking() catch { std.os.Errno { code } => { return .Err(code) } }
-    let (s, _) = spawn_defaults(st)
-    s.file = .Some(program)
-    s.argv = ["qjs", WORKER_ARG, base.clone(), name.clone()]
-    // not 3 itself: a descriptor copied to its own number would be closed in the worker
-    let low = std.os.into_raw(move theirs)
-    s.extra = std.os.Libc.fcntl(low, F_DUPFD, 10) catch { std.os.Errno { .. } => low }
-    if s.extra != low { std.sys.close_raw(low) }
-    let r = spawn(s, "")
-    std.sys.close_raw(s.extra)
-    let fd = std.os.into_raw(move ours)
-    match r {
-        .Ok(pid) => .Ok(Port { fd, pid }),
-        .Err(e) => {
-            std.sys.close_raw(fd)
-            .Err(e)
-        },
+/// The worker's index in `ports`, or -1.
+priv fn start_worker(st: std.sync.Mutex<CliState>, link: ThreadLink, base: str, name: str) -> i64 needs { Main, std.os.FdAtSys, std.sys.ProcSys } {
+    link.open_waker()
+    match move link.memory.share() {
+        .None => -1
+        .Some(memory) => {
+            let reader = link.memory.thread
+            let worker = memory.thread
+            let n = link.mail.with_mutex { mut m =>
+                m.boxes.push(Mailbox { reader })
+                m.boxes.push(Mailbox { reader: worker })
+                m.boxes.len()
+            }
+            let answers = std.sync.Channel.new<bool>(1)
+            let answer = answers.sink()
+            // what was printed before comes before what the worker prints
+            let (env, cwd, limit) = st.with { mut h =>
+                let _ = h.files[1].flush()
+                h.has_workers = true
+                (h.env.clone(), h.cwd.clone(), h.limit)
+            }
+            let w = WorkerArg { link: ThreadLink { memory: move memory, mail: link.mail.share() }, base: base.clone(), name: name.clone(), port: Port { inbox: n - 1, outbox: n - 2 }, env, cwd, limit, answer: move answer }
+            let ok = Main.start(move w) && (try answers.recv()) is .Ok(true)
+            answers.release()
+            if !ok { return -1 }
+            st.with { mut h =>
+                h.ports.push(Port { inbox: n - 2, outbox: n - 1 })
+                h.ports.len().to_i64() - 1
+            }
+        }
     }
 }
 
@@ -107,7 +291,7 @@ priv fn js_worker_get(mut cx: js.Rt, v: js.Val) -> u64 fails { js.Throw } {
 }
 
 /// `postMessage`, and the getter and setter of `onmessage`.
-fn worker_call(mut cx: js.Rt, st: std.sync.Mutex<CliState>, id: u32, this: js.Val, args: js.Args) -> js.Val needs { js.Host, std.os.FdAtSys, std.sys.ProcSys } fails { js.Throw } {
+fn worker_call(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink, id: u32, this: js.Val, args: js.Args) -> js.Val needs { js.Host, std.os.FdAtSys } fails { js.Throw } {
     let i = js_worker_get(mut cx, this)?
     let a0 = cx.arg(args, 0)
     if id == W_GET_ONMESSAGE {
@@ -127,78 +311,26 @@ fn worker_call(mut cx: js.Rt, st: std.sync.Mutex<CliState>, id: u32, this: js.Va
         if old is .Some(f) { cx.unroot(f) }
         return js.UNDEFINED
     }
-    let b = js.js_write_object(mut cx, a0, js.WRITE_OBJ_REFERENCE)?
-    let head = std.bytes.Bytes.new()
-    head.push_u32_le(b.len().to_u32())
-    st.with { mut h =>
+    let b = js.js_write_object(mut cx, a0, js.WRITE_OBJ_SAB | js.WRITE_OBJ_REFERENCE)?
+    let to = st.with { mut h =>
         // what was printed before the message comes before what its receiver prints
         let _ = h.files[1].flush()
-        if !h.ports[i].closed {
-            h.ports[i].output.push_bytes(head)
-            h.ports[i].output.push_bytes(b)
-            h.ports[i].send()
-        }
+        h.ports[i].outbox
+    }
+    link.mail.with_mutex { mut m =>
+        m.boxes[to].messages.push(b)
+        m.wake(m.boxes[to].reader)
     }
     js.UNDEFINED
 }
 
-/// Writes what the socket takes now.
-fn Port.send(mut p: Port) needs { std.os.FdAtSys, std.sys.ProcSys } {
-    if p.output.is_empty() || p.closed { return }
-    let _ = std.sys.ProcSys.signal(std.os.SIGPIPE, SIG_IGN)
-    let at: u64 = 0
-    while at < p.output.len() {
-        let r = try std.os.FdAtSys.write(p.fd, p.output[at..p.output.len()])
-        match r {
-            .Ok(n) => at += n.to_u64(),
-            .Err(e) => {
-                if e.code == std.os.EINTR { continue }
-                if e.code != std.os.EAGAIN { p.closed = true }
-                break
-            },
-        }
-    }
-    let _ = std.sys.ProcSys.signal(std.os.SIGPIPE, SIG_DFL)
-    if p.closed || at == p.output.len() { p.output.clear() } else if at > 0 { p.output = p.output.slice(at, p.output.len()) }
-}
-/// Reads what the socket has now.
-fn Port.receive(mut p: Port) needs { std.os.FdAtSys } {
-    // enough for one round; more is read when these messages are handled
-    while p.input.len() < 1 << 20 || !p.has_message() {
-        match read_fd(p.fd, 65536) {
-            .Ok(b) => {
-                if b.is_empty() {
-                    p.closed = true
-                    return
-                }
-                p.input.push_bytes(b)
-            },
-            .Err(e) => {
-                if e != std.os.EAGAIN { p.closed = true }
-                return
-            },
-        }
-    }
-}
-priv fn message_len(p: Port) -> u64 {
-    p.input[0].to_u64() | (p.input[1].to_u64() << 8) | (p.input[2].to_u64() << 16) | (p.input[3].to_u64() << 24)
-}
-/// Is there a whole message in `input`?
-fn Port.has_message(p: Port) -> bool { p.input.len() >= 4 && p.input.len() - 4 >= message_len(p) }
-/// Removes and returns the first message.
-priv fn Port.take_message(mut p: Port) -> std.bytes.Bytes {
-    let n = message_len(p)
-    let b = std.bytes.Bytes.with_capacity(n)
-    b.push_bytes(p.input[4..4 + n])
-    p.input = p.input.slice(4 + n, p.input.len())
-    b
-}
-
 /// Calls `onmessage` for one message that arrived. False: there is none.
-fn handle_posted_message(mut cx: js.Rt, st: std.sync.Mutex<CliState>) -> bool needs { js.Host, std.os.FdAtSys } {
-    let got: Option<(u32, std.bytes.Bytes)> = st.with { mut h =>
-        for i in 0..h.ports.len() {
-            if h.ports[i].func is .Some(f) && h.ports[i].has_message() { return .Some((f, h.ports[i].take_message())) }
+fn handle_posted_message(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink) -> bool needs { js.Host, std.os.FdAtSys } {
+    let ports = st.with { mut h => h.ports.clone() }
+    if ports.is_empty() { return false }
+    let got: Option<(u32, Vec<u8>)> = link.mail.with_mutex { mut m =>
+        for p in ports {
+            if p.func is .Some(f) && !m.boxes[p.inbox].messages.is_empty() { return .Some((f, m.boxes[p.inbox].messages.remove(0) ?? [])) }
         }
         .None
     }
@@ -209,35 +341,9 @@ fn handle_posted_message(mut cx: js.Rt, st: std.sync.Mutex<CliState>) -> bool ne
     cx.release(0)
     true
 }
-priv fn call_onmessage(mut cx: js.Rt, func: js.Val, b: std.bytes.Bytes) needs { js.Host } fails { js.Throw } {
-    let data = js.js_read_object(mut cx, b.view_of(), js.READ_OBJ_REFERENCE)?
+priv fn call_onmessage(mut cx: js.Rt, func: js.Val, b: [u8]) needs { js.Host } fails { js.Throw } {
+    let data = js.js_read_object(mut cx, b, js.READ_OBJ_SAB | js.READ_OBJ_REFERENCE)?
     let o = js.js_new_object(mut cx)
     define(mut cx, o, "data", data)
     let _ = js.js_call(mut cx, func, js.UNDEFINED, [o])?
-}
-
-/// Sends everything that is left, waiting for the other side.
-fn finish_ports(st: std.sync.Mutex<CliState>) needs { std.os.Libc, std.os.FdAtSys, std.sys.ProcSys } {
-    loop {
-        let fd = st.with { mut h =>
-            let fd: i32 = -1
-            for i in 0..h.ports.len() {
-                h.ports[i].send()
-                if !h.ports[i].output.is_empty() { fd = h.ports[i].fd }
-            }
-            fd
-        }
-        if fd < 0 { return }
-        let fds = std.os.poll_batch(fd, std.os.POLLOUT)
-        let _ = try std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), 1000)
-    }
-}
-/// Ends the workers, as the end of a process ends its threads.
-fn stop_workers(st: std.sync.Mutex<CliState>) needs { std.sys.ProcSys } {
-    st.with { mut h =>
-        for i in 0..h.ports.len() {
-            if h.ports[i].pid != 0 { let _ = std.sys.ProcSys.kill(h.ports[i].pid, std.sys.SIGKILL) }
-            h.ports[i].pid = 0
-        }
-    }
 }

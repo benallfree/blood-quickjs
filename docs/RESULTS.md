@@ -19,8 +19,6 @@ Since then (2026-12-27 03:55), with agents as threads: `built-ins/Atomics` 0 err
 
 The list of `make test`, `tools/own_tests.sh`. The C build passes all of them. `test_bjson` and `test_point` need shared libraries, which the C build does not make on macOS.
 
-2026-12-27 03:50: 7 of 10 pass. Failures:
+2026-12-27 04:05: 9 of 10 pass. Failure:
 
 - `test_builtin`: `test_weak_ref` expects a `WeakRef` to be empty as soon as the last reference is gone. C frees by reference count; this engine frees when the collector runs. By design. With those two assertions removed in a scratch copy, the rest of the file passes.
-- `test_worker`: sends a `SharedArrayBuffer` to a worker. To do.
-- `test_intl`: DateTimeFormat is not finished.

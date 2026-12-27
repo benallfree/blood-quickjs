@@ -175,6 +175,10 @@ Each thread has its own `Rt`. The memory of SharedArrayBuffers that several thre
 
 `$262.agent` of the test262 runner (`test262/agent.blood`) starts each agent as a thread with its own `Rt`. A trap or an endless loop in an agent ends the worker process, which counts as a failure of that test only.
 
+`os.Worker` of `qjs` (`cli/worker.blood`) is a thread too, with its own `Rt` and `CliState`. Messages are the bytes of `js_write_object`, in mailboxes that all threads share (`Mail`); a pipe for each thread ends its `poll` when a message or an `Atomics.notify` for it arrives. The service `Main` has what only the main thread can do: signals, the terminal, and starting threads.
+
+Blood does not let code below a layer with state start a thread, and all native functions run below the `js.Host` layer. So a thread made at the start of the program receives requests from a `Channel` and starts the agents and workers (`starter_main`; `repros/thread_below_layer`).
+
 ## Serialization
 
 `js_write_object(mut cx, v, flags)` gives the bytes of a value, and `js_read_object(mut cx, bytes, flags)` the value (`engine/serialize.blood`). For values the format is that of C. With `WRITE_OBJ_BYTECODE` it also takes what `js_eval` returns for `EVAL_COMPILE_ONLY`. The bytecode differs from C's, so each engine reads only its own. To run what was read, call `js_eval_function`, and for a module `js_resolve_module` first.

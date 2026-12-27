@@ -3,7 +3,7 @@ namespace qjs
 // The event loop.
 
 /// `poll` for any number of descriptors; `std.os.Libc.poll` takes 16.
-extern service PollSys {
+shareable extern service PollSys {
     fn poll(@ptr mut fds: [std.os.PollFd], nfds: std.ffi.CNfds, timeout_ms: i32) -> i32 fails { std.os.Errno } = "poll"
 }
 /// Waits until a descriptor is ready or the time is up, and sets every `revents`.
@@ -24,7 +24,7 @@ priv fn js_std_dump_error1(mut cx: js.Rt, st: std.sync.Mutex<CliState>, e: js.Va
     put(st, 2, b)
 }
 /// Ends the program when its time is up.
-priv fn check_limit(st: std.sync.Mutex<CliState>) needs { std.sys.Clock, std.os.FdAtSys, std.sys.ProcSys, std.sys.Tty } {
+priv fn check_limit(st: std.sync.Mutex<CliState>) needs { std.sys.Clock, std.os.FdAtSys, std.sys.ProcSys, Main } {
     let limit = st.with { mut h => h.limit }
     if limit != 0 && std.sys.Clock.now() >= limit { exit_process(st, 1) }
 }
@@ -36,9 +36,9 @@ priv fn call_handler(mut cx: js.Rt, st: std.sync.Mutex<CliState>, func: js.Val) 
 }
 
 /// Runs one handler, or waits for an event. False: there is nothing to wait for.
-fn js_os_poll(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher) -> bool needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
+fn js_os_poll(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink) -> bool needs { js.Host, Main, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
     check_limit(st)
-    poll_signals(st, sig)
+    poll_signals(st)
     let arrived = st.with { mut h =>
         let func: Option<u32> = .None
         for x in h.signals {
@@ -84,54 +84,31 @@ fn js_os_poll(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWa
     }
     if limit != 0 { wait = std.num.min(wait, (limit / 1_000_000).to_i64() - now + 1) }
 
-    if handle_posted_message(mut cx, st) { return true }
+    if handle_posted_message(mut cx, st, link) { return true }
 
-    // the output of a worker has no other time to appear
-    let ports = st.with { mut h =>
-        if h.is_worker { let _ = h.files[1].flush() }
-        let ports: Vec<(u64, i32, bool, bool)> = []
-        for i in 0..h.ports.len() {
-            let p: view Port = h.ports[i]
-            if !p.closed && (p.func.is_some() || !p.output.is_empty()) { ports.push((i, p.fd, p.func.is_some(), !p.output.is_empty())) }
-        }
-        ports
-    }
+    // the output of a program with threads may have no other time to appear
+    st.with { mut h => if h.is_worker || h.has_workers { let _ = h.files[1].flush() } }
     let list = st.with { mut h =>
         let list: Vec<RwHandler> = []
         for x in h.handlers { list.push(x) }
         list
     }
-    // the first element is the signal watcher
-    let watcher: i32 = -1
-    if std.sys.Signals.poll_fd(sig) is .Some(b) { watcher = b.raw_fd() }
-    let fds: Vec<std.os.PollFd> = [std.os.PollFd { fd: watcher, events: std.os.POLLIN, revents: 0 }]
+    let fds: Vec<std.os.PollFd> = [
+        std.os.PollFd { fd: Main.signal_fd(), events: std.os.POLLIN, revents: 0 },
+        std.os.PollFd { fd: link.wake_fd(), events: std.os.POLLIN, revents: 0 },
+    ]
+    let first = fds.len()
     for x in list {
         let events: i16 = 0
         if x.read.is_some() { events |= std.os.POLLIN }
         if x.write.is_some() { events |= std.os.POLLOUT }
         fds.push(std.os.PollFd { fd: x.fd, events, revents: 0 })
     }
-    let first_port = fds.len()
-    for (_, fd, reads, writes) in ports {
-        let events: i16 = 0
-        if reads { events |= std.os.POLLIN }
-        if writes { events |= std.os.POLLOUT }
-        fds.push(std.os.PollFd { fd, events, revents: 0 })
-    }
     poll_fds(mut fds, wait.to_i32())
     let bad = std.os.POLLERR | std.os.POLLHUP | 0x20
-    for i in first_port..fds.len() {
-        let (k, _, _, _) = ports[i - first_port]
-        let got = fds[i].revents
-        st.with { mut h =>
-            if got & (bad | std.os.POLLOUT) != 0 { h.ports[k].send() }
-            if got & (bad | std.os.POLLIN) != 0 { h.ports[k].receive() }
-        }
-    }
-    // a worker ends with the program that started it
-    if st.with({ mut h => h.is_worker && h.ports.len() > 0 && h.ports[0].closed && !h.ports[0].has_message() }) { exit_process(st, 0) }
-    for i in 1..first_port {
-        let x = list[i - 1]
+    link.clear_wake()
+    for i in first..fds.len() {
+        let x = list[i - first]
         let got = fds[i].revents
         let func: Option<u32> = .None
         if got & (bad | std.os.POLLIN) != 0 { func = x.read }
@@ -147,7 +124,7 @@ fn js_os_poll(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWa
 }
 
 /// Reports rejected promises that nothing handles, and ends the program.
-priv fn js_std_promise_rejection_check(mut cx: js.Rt, st: std.sync.Mutex<CliState>) needs { js.Host, std.os.FdAtSys, std.sys.ProcSys, std.sys.Tty } {
+priv fn js_std_promise_rejection_check(mut cx: js.Rt, st: std.sync.Mutex<CliState>) needs { js.Host, std.os.FdAtSys, std.sys.ProcSys, Main } {
     let n = cx.ext.rejection.list.len()
     if n == 0 { return }
     for i in 0..n {
@@ -175,17 +152,17 @@ priv fn run_job(mut cx: js.Rt, st: std.sync.Mutex<CliState>) -> bool needs { js.
 }
 
 /// Runs jobs and handlers until there are none.
-fn js_std_loop(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher) needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
+fn js_std_loop(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink) needs { js.Host, Main, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
     loop {
         while run_job(mut cx, st) { check_limit(st) }
         js_std_promise_rejection_check(mut cx, st)
-        if !js_os_poll(mut cx, st, sig) { return }
+        if !js_os_poll(mut cx, st, link) { return }
     }
 }
 
 /// Waits for a promise: its value, or its reason as an exception. Other values are returned as
 /// they are.
-fn js_std_await(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher, v: js.Val) -> js.Val needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } fails { js.Throw } {
+fn js_std_await(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink, v: js.Val) -> js.Val needs { js.Host, Main, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } fails { js.Throw } {
     let id = cx.root(v)
     loop {
         let p = cx.rooted(id)
@@ -201,6 +178,6 @@ fn js_std_await(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.Signal
         check_limit(st)
         if run_job(mut cx, st) { continue }
         js_std_promise_rejection_check(mut cx, st)
-        let _ = js_os_poll(mut cx, st, sig)
+        let _ = js_os_poll(mut cx, st, link)
     }
 }
