@@ -20,7 +20,7 @@ pub fn ti_parse_unit_option(mut cx: js.Rt, _options: js.Val, _prop: str, _flags:
 pub fn ti_get_rounding_increment_option(mut cx: js.Rt, _options: js.Val) -> i64 needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
 pub fn ti_get_rounding_mode_option_default(mut cx: js.Rt, _options: js.Val, _default_mode: i32) -> i32 needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
 pub fn ti_get_rounding_mode_option(mut cx: js.Rt, _options: js.Val) -> i32 needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-/// 0 auto, 1 always, 2 never, 3 critical.
+/// 0 auto (also if undefined), 1 always, 2 critical, 3 never.
 pub fn ti_get_calendar_name_option(mut cx: js.Rt, _options: js.Val) -> i32 needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
 /// -1 for auto, else 0 to 9.
 pub fn ti_get_fractional_second_digits_option(mut cx: js.Rt, _options: js.Val) -> i32 needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
@@ -28,7 +28,7 @@ pub fn ti_negate_rounding_mode(mode: i32) -> i32 { mode }
 pub fn ti_is_partial_temporal_object(mut cx: js.Rt, _obj: js.Val) -> bool needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
 pub fn ti_get_month_code(mut cx: js.Rt, _cal: i32, _year: i32, _month: i32) -> js.Val { cx.str("") }
 pub fn ti_prepare_calendar_fields(mut cx: js.Rt, _obj: js.Val, _field_mask: u32, _required_mask: u32, _partial: bool, _calendar: i32) -> TIPreparedFields needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-/// The ISO date.
+/// Year, month and day in the calendar; day is 0 without `require_day`.
 pub fn ti_resolve_date_from_fields(mut cx: js.Rt, mut _fields: TIPreparedFields, _overflow_constrain: bool, _require_day: bool) -> (i32, i32, i32) needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
 pub fn ti_is_date_within_iso_limits(_year: i32, _month: i32, _day: i32) -> bool { true }
 /// Years, months, weeks and days.

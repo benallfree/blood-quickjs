@@ -869,7 +869,7 @@ pub fn ti_calendar_monthday_iso_reference_date(cal: i32, month0: i32, has_l0: bo
         if day < 1 { return .None }
     }
 
-    let ref_iso_year = 1972
+    let ref_iso_year: i32 = 1972
     if cal == CAL_HEBREW {
         if month == 5 && has_l { ref_iso_year = 1970 } else if (month == 2 || month == 3) && day == 30 { ref_iso_year = 1971 }
     } else if (cal == CAL_ISLAMIC_CIVIL || cal == CAL_ISLAMIC_TBLA) && month == 12 && day == 30 {
