@@ -315,3 +315,7 @@ test "objects 65" {
     same("var o = { [Symbol.iterator]: 1, get [Symbol(\"s\")]() { return 1 } }; var p = Object.getOwnPropertySymbols(o); return p.length + Object.getOwnPropertyDescriptor(o, p[1]).get.name",
         "2get [s]")
 }
+test "objects 66" {
+    same("var s; var ex = function ex(resolve) { resolve({get then() { s = new Error(\"x\").stack }}) }; new Promise(ex); return s.indexOf(\"at get then\") + s.replace(/\\(<.*|\\(t\\.js.*/g, \"\").replace(/\\s+/g, \" \").slice(0, 45)",
+        "4 at get then at ex at Promise (native) at mai")
+}

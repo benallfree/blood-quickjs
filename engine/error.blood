@@ -61,6 +61,8 @@ fn build_backtrace2(mut cx: Rt, error_obj: Val, first: str, flags: u32) {
         let f = cx.frames[i]
         let native = (f.flags & FR_NATIVE) != 0
         if (f.flags & FR_BARRIER) != 0 || (!native && cx.funcs[f.fb].backtrace_barrier) { break }
+        // C runs these without a stack frame.
+        if native && cx.class_of(f.func) == CL_C_FUNCTION_DATA { continue }
         if skip {
             skip = false
             continue
