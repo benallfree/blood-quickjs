@@ -1333,6 +1333,114 @@ fn rqsort(mut cx: Rt, s: ArraySort, mut v: Vec<u32>) needs { Host } fails { Thro
         }
     }
 }
+/// What the default sort compares first: the start of the text, as a big-endian number.
+@derive(Copy)
+struct SortKey {
+    a: u64
+    b: u32
+    /// Number of the value.
+    i: u32
+}
+@inline(always)
+fn sort_key_put(mut k: SortKey, at: u64, c: u64) {
+    if at < 8 { k.a |= c << (56 - 8 * at) } else if at < 12 { k.b |= (c << (88 - 8 * at)).to_u32() }
+}
+/// Sorts in the default order when all values are ints, or all are strings: converting them has no
+/// effects, so the order of the comparisons does not matter. False: other values.
+fn array_sort_plain(mut cx: Rt, base: u64, mut order: Vec<u32>) -> bool needs { Host } fails { Throw } {
+    let n = order.len()
+    if n < 2 { return true }
+    let ints = cx.tmp[base].is_int()
+    let wide = false
+    for i in base..base + n {
+        let v = cx.tmp[i]
+        if ints {
+            if !v.is_int() { return false }
+        } else {
+            if !v.is_str() { return false }
+            let _ = cx.flat(v)
+            wide = wide || cx.sv(v).wide
+        }
+    }
+    let keys = Vec.with_capacity<SortKey>(n)
+    let d: [u8; 11] = ['-'; 11]
+    for i in 0..n {
+        let k = SortKey { a: 0, b: 0, i: i.to_u32() }
+        let v = cx.tmp[base + i]
+        if ints {
+            if v.as_int() < 0 { d[11 - int_digits(v.as_int())] = '-' }
+            put_digits(mut d, 11, v.as_int())
+            let from = 11 - int_digits(v.as_int())
+            for at in from..11 { sort_key_put(mut k, at - from, d[at].to_u64()) }
+        } else {
+            let s = cx.sv(v)
+            let len = s.len()
+            if wide {
+                for at in 0..if len < 6 { len } else { 6 } {
+                    let c = s.at(at).to_u64()
+                    sort_key_put(mut k, 2 * at, c >> 8)
+                    sort_key_put(mut k, 2 * at + 1, c & 255)
+                }
+            } else {
+                for at in 0..if len < 12 { len } else { 12 } { sort_key_put(mut k, at, s.b[at].to_u64()) }
+            }
+        }
+        keys.push(k)
+    }
+    cx.alloc += n * 32
+    js_poll_native(mut cx, 0)?
+    // Merge sort, from runs of 8.
+    let from: u64 = 0
+    while from < n {
+        let to = if from + 8 < n { from + 8 } else { n }
+        for i in from + 1..to {
+            let k = keys[i]
+            let j = i
+            while j > from && sort_key_less(mut cx, base, ints, k, keys[j - 1]) {
+                keys[j] = keys[j - 1]
+                j -= 1
+            }
+            keys[j] = k
+        }
+        from = to
+    }
+    let out = keys.clone()
+    let run: u64 = 8
+    while run < n {
+        let lo: u64 = 0
+        while lo < n {
+            js_poll_native(mut cx, 0)?
+            let mid = if lo + run < n { lo + run } else { n }
+            let hi = if mid + run < n { mid + run } else { n }
+            let i = lo
+            let j = mid
+            for at in lo..hi {
+                if i < mid && (j >= hi || !sort_key_less(mut cx, base, ints, keys[j], keys[i])) {
+                    out[at] = keys[i]
+                    i += 1
+                } else {
+                    out[at] = keys[j]
+                    j += 1
+                }
+            }
+            lo = hi
+        }
+        let t = move keys
+        keys = move out
+        out = move t
+        run = run * 2
+    }
+    for i in 0..n { order[i] = keys[i].i }
+    true
+}
+@inline(always)
+fn sort_key_less(mut cx: Rt, base: u64, ints: bool, x: SortKey, y: SortKey) -> bool {
+    if x.a != y.a { return x.a < y.a }
+    if x.b != y.b { return x.b < y.b }
+    // Equal ones keep their order: the merge takes the left one, unless the right one is less.
+    if ints { return false }
+    js_string_compare(mut cx, cx.tmp[base + x.i.to_u64()], cx.tmp[base + y.i.to_u64()]) < 0
+}
 pub fn js_array_sort(mut cx: Rt, this: Val, method: Val) -> Val needs { Host } fails { Throw } {
     if !method.is_undef() { check_function(mut cx, method)? }
     let obj = js_to_object(mut cx, this)?
@@ -1357,7 +1465,7 @@ pub fn js_array_sort(mut cx: Rt, this: Val, method: Val) -> Val needs { Host } f
     for _ in 0..n { cx.tmp.push(UNDEFINED) }
     let order = Vec.with_capacity<u32>(n)
     for k in 0..n { order.push(k.to_u32()) }
-    rqsort(mut cx, ArraySort { base, n, method }, mut order)?
+    if !(method.is_undef() && array_sort_plain(mut cx, base, mut order)?) { rqsort(mut cx, ArraySort { base, n, method }, mut order)? }
     let m = base + 2 * n
     for k in 0..n {
         let _ = js_set_property_int64(mut cx, obj, k.to_i64(), cx.tmp[base + order[k].to_u64()])?

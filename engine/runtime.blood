@@ -390,6 +390,8 @@ pub struct Rt {
     /// Collect at every safepoint, to find missing roots.
     pub gc_stress: bool = false
     pub gc_count: u64 = 0
+    /// What a bytecode function returns to native code, for a moment.
+    pub ret: Val = UNDEFINED
     pub gray: Vec<Val> = []
 
     /// Safepoints left before the interrupt check.

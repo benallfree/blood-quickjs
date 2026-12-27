@@ -28,7 +28,7 @@ pub fn js_call(mut cx: Rt, f: Val, this: Val, args: [Val]) -> Val needs { Host }
     let pc = cx.pc
     for i in 0..n { cx.stack[sp + i] = args[i] }
     cx.sp = sp + n
-    let r = try js_call_at(mut cx, f, this, UNDEFINED, n)
+    let r = if cx.class_of(f) == CL_BYTECODE_FUNCTION { try js_call_bytecode(mut cx, f, this, n) } else { try js_call_at(mut cx, f, this, UNDEFINED, n) }
     cx.sp = sp
     cx.pc = pc
     match r {
@@ -37,6 +37,12 @@ pub fn js_call(mut cx: Rt, f: Val, this: Val, args: [Val]) -> Val needs { Host }
     }
 }
 
+/// The same for a bytecode function, with the `n` arguments on top of the stack.
+@inline(always)
+fn js_call_bytecode(mut cx: Rt, f: Val, this: Val, n: u32) -> Val needs { Host } fails { Throw } {
+    js_enter(mut cx, f, this, UNDEFINED, n, FR_ENTRY)?
+    js_exec_from(mut cx, cx.frames.len(), false)?
+}
 /// Calls `f` with the `n` values on top of the VM stack as arguments, and takes them off or not:
 /// `cx.sp` is the caller's to restore. `nt` is new.target when constructing; `this` is then the
 /// new object, or undefined.
@@ -322,6 +328,7 @@ pub fn js_new_cfunction_data(mut cx: Rt, id: u32, len: u8, magic: i32, data: [Va
 pub fn Rt.func_data(cx: Rt, args: Args, i: u32) -> Val { cx.objs[args.func.payload()].vals[i] }
 
 /// Pushes a frame for bytecode function `f`, whose `n` arguments are on top of the VM stack.
+@inline(always)
 fn js_enter(mut cx: Rt, f: Val, this: Val, nt: Val, n: u32, flags: u16) fails { Throw } {
     let fb = cx.objs[f.payload()].a
     let argc = cx.funcs[fb].arg_count
