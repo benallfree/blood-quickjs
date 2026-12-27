@@ -1,0 +1,34 @@
+namespace bcdump
+
+/// The argument is a file with one line for each source file: "g FILE" (script) or "m FILE"
+/// (module).
+pub fn main() fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        for l in std.sys.Fs.read_text(std.os.args()[0])?.lines() {
+            if l.len() < 3 { continue }
+            let name = l[2..l.len()].clone()
+            std.sys.Stdio.write_out("#### $name\n")?
+            let src = std.text.from_utf8_lossy(std.sys.Fs.read(name)?)
+            let out = std.bytes.Bytes.new()
+            provide { js.Host.Null } { dump(mut out, src, name, if l.starts_with("m") { js.EVAL_TYPE_MODULE } else { js.EVAL_TYPE_GLOBAL }) }
+            std.sys.Stdio.write_out(out.view_of())?
+        }
+    }
+}
+
+fn dump(mut out: std.bytes.Bytes, src: str, name: str, flags: u32) needs { js.Host } {
+    let cx = js.js_new_runtime()
+    let _ = js.js_new_context(mut cx)
+    let first = cx.funcs.len()
+    let failed = false
+    try { let _ = js.js_eval(mut cx, src, name, flags | js.EVAL_COMPILE_ONLY)? } catch { js.Throw {} => { failed = true } }
+    let e = if failed { cx.take_exc() } else { js.UNDEFINED }
+    for b in first..cx.funcs.len() { js.js_dump_function_bytecode(mut cx, b.to_u32(), mut out) }
+    if failed {
+        let m = js.js_to_string(mut cx, e) catch { js.Throw {} => js.UNDEFINED }
+        out.push_str("!!!! ${if m.is_str() { cx.text(m) } else { "?" }}\n")
+        let k = cx.atom("stack")
+        let st = js.js_get_property(mut cx, e, k) catch { js.Throw {} => js.UNDEFINED }
+        if st.is_str() { out.push_str("!!!! ${cx.text(st)}") }
+    }
+}
