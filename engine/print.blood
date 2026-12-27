@@ -17,8 +17,6 @@ const PRINT_MAX_DEPTH: u32 = 8
 
 /// Class of the objects a host makes for open files. `Obj.a` is free for the host.
 pub const CL_HOST_FILE: u16 = 67
-/// Class names, by class id.
-pub const CLASS_NAME: [str; 68] = ["", "Object", "Array", "Error", "Number", "String", "Boolean", "Symbol", "Arguments", "Arguments", "Date", "Object", "Function", "Function", "Function", "Function", "GeneratorFunction", "ForInIterator", "RegExp", "ArrayBuffer", "SharedArrayBuffer", "Uint8ClampedArray", "Int8Array", "Uint8Array", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "BigInt64Array", "BigUint64Array", "Float16Array", "Float32Array", "Float64Array", "DataView", "BigInt", "Map", "Set", "WeakMap", "WeakSet", "Iterator", "IteratorConcat", "IteratorHelper", "IteratorWrap", "IteratorZip", "ArrayFromAsync", "Map Iterator", "Set Iterator", "Array Iterator", "String Iterator", "RegExp String Iterator", "Generator", "DisposableStack", "Object", "Object", "Object", "Promise", "PromiseResolveFunction", "PromiseRejectFunction", "AsyncFunction", "AsyncFunctionResolve", "AsyncFunctionReject", "", "AsyncGeneratorFunction", "AsyncGenerator", "AsyncDisposableStack", "WeakRef", "FinalizationRegistry", "FILE"]
 
 priv struct PrintState {
     out: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -257,6 +255,9 @@ priv fn print_regexp(cx: Rt, mut s: PrintState, o: u32) {
     }
 }
 
+priv fn print_class_name(mut cx: Rt, mut s: PrintState, class: u16) {
+    print_atom(mut cx, mut s, if class == CL_PROXY { A_Object } else { js_class_name(class) }, false)
+}
 priv fn print_object(mut cx: Rt, mut s: PrintState, o: u32) {
     let state: u8 = 0
     let class = cx.objs[o].class
@@ -286,6 +287,25 @@ priv fn print_object(mut cx: Rt, mut s: PrintState, o: u32) {
         s.out.push_str(if name.is_empty() { "(anonymous)" } else { name })
         s.out.push_byte(']')
         state = 2
+    } else if class == CL_MAP || class == CL_SET {
+        print_class_name(mut cx, mut s, class)
+        let m = cx.objs[o].a
+        let count = map_get_size(cx, m)
+        s.out.push_str("($count) { ")
+        let i: u32 = 0
+        for j in 0..cx.ext.map.states[m].records.len() {
+            let r = cx.ext.map.states[m].records[j]
+            if r.key.is_uninit() { continue }
+            print_comma(mut s, mut state)
+            print_value(mut cx, mut s, r.key)
+            if class == CL_MAP {
+                s.out.push_str(" => ")
+                print_value(mut cx, mut s, r.value)
+            }
+            i += 1
+            if i >= max { break }
+        }
+        if i < count { print_more_items(mut s, mut state, count - i) }
     } else if class == CL_ERROR {
         print_error(mut cx, mut s, o)
         state = 2
@@ -293,7 +313,10 @@ priv fn print_object(mut cx: Rt, mut s: PrintState, o: u32) {
         if cx.objs[o].vals.len() == 2 { print_regexp(cx, mut s, o) } else { s.out.push_str("[uninitialized_regexp]") }
         state = 2
     } else {
-        if class != CL_OBJECT { s.out.push_str("${CLASS_NAME[class]} ") }
+        if class != CL_OBJECT {
+            print_class_name(mut cx, mut s, class)
+            s.out.push_byte(' ')
+        }
         s.out.push_str("{ ")
     }
 
@@ -356,7 +379,9 @@ priv fn print_value(mut cx: Rt, mut s: PrintState, val: Val) {
             print_object(mut cx, mut s, o)
             let _ = s.stack.try_pop()
         } else {
-            s.out.push_str("[${CLASS_NAME[cx.objs[o].class]}]")
+            s.out.push_byte('[')
+            print_class_name(mut cx, mut s, cx.objs[o].class)
+            s.out.push_byte(']')
         }
     }
     else { s.out.push_str("[internal]") }

@@ -30,7 +30,15 @@ What the object fields hold, by class (add a line when you add one):
 | C_FUNCTION_DATA | `nats` index | | the data values |
 | BOUND_FUNCTION | | | target, this, arguments |
 | NUMBER, STRING, BOOLEAN, SYMBOL, BIG_INT, DATE | | | the primitive value |
-| ARRAY_ITERATOR, STRING_ITERATOR | next index | kind | the array or string, undefined when done |
+| ARRAY_ITERATOR | next index, low 32 bits | kind, and the high bits of the index times 4 | the object, undefined when done |
+| STRING_ITERATOR | next index | kind | the string, undefined when done |
+| ARRAY_FROM_ASYNC | state | flags | see `b_array.blood` |
+| ITERATOR_WRAP | | | the iterator, its `next` |
+| ITERATOR_CONCAT, ITERATOR_ZIP, ITERATOR_HELPER | see `b_iterator.blood` | | |
+| MAP, SET, WEAKMAP, WEAKSET | content (`Rt.ext.map.states`) | | |
+| MAP_ITERATOR, SET_ITERATOR | place in the map's `iters` | kind, and the map's `states` index times 4 | the map, undefined when done |
+| WEAK_REF | target's handle | `WEAKREF_*`, 0 when it is gone | |
+| FINALIZATION_REGISTRY | registrations (`Rt.ext.map.finrecs`) | | the callback |
 | PROXY | 1: callable | | target, handler |
 | REGEXP | realm | 1: legacy features enabled | pattern, bytecode (a string) |
 | REGEXP_STRING_ITERATOR | | `RSI_*` flags | regexp, string |
@@ -54,6 +62,8 @@ Native code that calls JavaScript, directly or through a getter, a proxy or a co
 A native loop that can run many times wraps its body in `let m = cx.mark()` and `cx.release(m)`.
 
 A native function must read arguments again after JavaScript has run only if it needs the new value: arguments stay on the VM stack and are roots.
+
+Weak references: the value of a WeakMap entry is marked when the entry's map and key both are (`gc_trace_map`; it waits in a list until its key is marked, so each entry is visited once). After marking, `gc_clear_weak` removes entries with dead keys, clears WeakRefs, and queues the callbacks of FinalizationRegistry objects as jobs. A class that holds something weakly must not have it in `vals`.
 
 `cx.gc_stress = true` collects at every safepoint. Tests of anything that calls back into JavaScript run with it.
 
