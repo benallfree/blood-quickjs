@@ -2,9 +2,6 @@ namespace js
 
 // Functions other files will own. Whoever adds the real one deletes the stub.
 
-pub const PROMISE_PENDING: i32 = 0
-pub const PROMISE_FULFILLED: i32 = 1
-pub const PROMISE_REJECTED: i32 = 2
 /// A new promise of constructor `ctor` (undefined: the intrinsic one) and its resolving functions.
 pub fn js_new_promise_capability(mut cx: Rt, _ctor: Val) -> (Val, Val, Val) needs { Host } fails { Throw } {
     fail cx.internal_error("js_new_promise_capability is not implemented")
@@ -13,8 +10,6 @@ pub fn js_new_promise_capability(mut cx: Rt, _ctor: Val) -> (Val, Val, Val) need
 pub fn js_promise_then(mut cx: Rt, _promise: Val, _resolve_reject: [Val]) -> Val needs { Host } fails { Throw } {
     fail cx.internal_error("js_promise_then is not implemented")
 }
-pub fn js_promise_state(_cx: Rt, _promise: Val) -> i32 { PROMISE_PENDING }
-pub fn js_promise_result(_cx: Rt, _promise: Val) -> Val { UNDEFINED }
 /// Queues a call of the native function `id` with `args`.
 pub fn js_enqueue_job(mut _cx: Rt, _id: u32, _args: [Val]) {}
 /// Starts async function `func` and returns its promise.
@@ -29,12 +24,4 @@ pub const GPN_ENUM_ONLY: u32 = 16
 /// Atoms of the own properties of `o` that `flags` (`GPN_*`) select, in order.
 pub fn js_get_own_property_names(mut cx: Rt, _o: u32, _flags: u32) -> Vec<u32> needs { Host } fails { Throw } {
     fail cx.internal_error("js_get_own_property_names is not implemented")
-}
-pub fn has_lf_in_range(s: Parser, p1: u32, p2: u32) -> bool {
-    let a = if p1 < p2 { p1 } else { p2 }
-    let b = if p1 < p2 { p2 } else { p1 }
-    for i in a..b {
-        if s.src[i] == '\n' { return true }
-    }
-    false
 }
