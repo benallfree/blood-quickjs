@@ -311,3 +311,7 @@ test "objects 64" {
     same("var f = function f1() { null.x }; var g = function g1(h) { return h() }; try { g(f) } catch (e) { return e.stack.split(\"\\n\").length + e.message }",
         "5cannot read property 'x' of null")
 }
+test "objects 65" {
+    same("var o = { [Symbol.iterator]: 1, get [Symbol(\"s\")]() { return 1 } }; var p = Object.getOwnPropertySymbols(o); return p.length + Object.getOwnPropertyDescriptor(o, p[1]).get.name",
+        "2get [s]")
+}
