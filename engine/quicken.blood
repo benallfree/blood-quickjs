@@ -334,7 +334,7 @@ fn quicken(mut cx: Rt, code: [u8]) {
             pc += OPI_SIZE[op].to_u64()
             continue
         }
-        if q.0 >= XOP_inc {
+        if q.0 == XOP_inc || q.0 == XOP_inc_2 || q.0 == XOP_inc_3 {
             w[pc] = q.0
             w[pc + 1] = arg[0]
         } else {
