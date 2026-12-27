@@ -117,6 +117,20 @@ pub fn js_free_shape(mut cx: Rt, s: u32) {
     cx.shapes_free.push(s)
 }
 
+/// A new shape with one reference more than its users have, for realm fields.
+pub fn js_new_shape_with(mut cx: Rt, proto: u32, props: [(u32, u32)]) -> u32 {
+    let s = js_new_shape_nohash(mut cx, proto)
+    let hash = shape_initial_hash(proto)
+    for p in props {
+        shape_push(mut cx, s, p.0, p.1)
+        hash = shape_mix(shape_mix(hash, p.0), p.1)
+    }
+    cx.shapes[s].hash = hash
+    shape_link(mut cx, s)
+    cx.shapes[s].refs = 1
+    s
+}
+
 /// Index of `atom` in the object's properties, or `NO_PROP`.
 @inline(always)
 pub fn find_own_property(cx: Rt, o: u32, atom: u32) -> u32 {
@@ -177,6 +191,74 @@ pub fn js_shape_prepare_update(mut cx: Rt, o: u32) {
     } else {
         shape_unlink(mut cx, s)
     }
+}
+
+/// Changes the flags of property `i`.
+pub fn js_update_property_flags(mut cx: Rt, o: u32, i: u32, flags: u32) {
+    if prop_flags(cx, o, i) == flags { return }
+    js_shape_prepare_update(mut cx, o)
+    let s = cx.objs[o].shape
+    cx.shapes[s].props[i].flags = flags
+}
+
+/// Removes property `i` and leaves a hole. The shape must be unlisted.
+fn shape_remove(mut cx: Rt, o: u32, i: u32) {
+    let s = cx.objs[o].shape
+    let atom = cx.shapes[s].props[i].atom
+    let next = cx.shapes[s].props[i].next
+    let b = atom.to_u64() & (cx.shapes[s].table.len() - 1)
+    let h = cx.shapes[s].table[b]
+    if h == i + 1 {
+        cx.shapes[s].table[b] = next
+    } else {
+        while cx.shapes[s].props[h - 1].next != i + 1 { h = cx.shapes[s].props[h - 1].next }
+        cx.shapes[s].props[h - 1].next = next
+    }
+    cx.shapes[s].deleted += 1
+    if (cx.shapes[s].props[i].flags & PF_TMASK) == PF_AUTOINIT { free_autoinit(mut cx, prop_value(cx, o, i).payload(), true) }
+    cx.shapes[s].props[i] = ShapeProp { atom: 0, next: 0, flags: 0 }
+    set_prop_value(mut cx, o, i, UNDEFINED)
+}
+
+/// Compacts the properties when many are deleted.
+fn compact_if_needed(mut cx: Rt, o: u32) {
+    let s = cx.objs[o].shape
+    let d = cx.shapes[s].deleted
+    if d >= 8 && d.to_u64() >= cx.shapes[s].props.len() / 2 { compact_properties(mut cx, o) }
+}
+fn compact_properties(mut cx: Rt, o: u32) {
+    let s = cx.objs[o].shape
+    let n = cx.shapes[s].props.len()
+    let left = n - cx.shapes[s].deleted.to_u64()
+    let size: u64 = 4
+    while size < left { size = size * 2 }
+    let table = Vec.filled<u32>(size, 0)
+    let props = Vec.with_capacity<ShapeProp>(left)
+    for i in 0..n {
+        let p = cx.shapes[s].props[i]
+        if p.atom != 0 {
+            let b = p.atom.to_u64() & (size - 1)
+            let j = props.len().to_u32()
+            props.push(ShapeProp { atom: p.atom, next: table[b], flags: p.flags })
+            table[b] = j + 1
+            let v = prop_value(cx, o, i.to_u32())
+            set_prop_value(mut cx, o, j, v)
+        }
+    }
+    cx.shapes[s].props = move props
+    cx.shapes[s].table = move table
+    cx.shapes[s].deleted = 0
+}
+
+/// Frees a delayed value's record; `with_func`: and the function record that it holds.
+fn free_autoinit(mut cx: Rt, a: u32, with_func: bool) {
+    if with_func && cx.autoinits[a].kind == AI_PROP {
+        let n = cx.autoinits[a].list
+        cx.nats[n].live = false
+        cx.nats_free.push(n)
+    }
+    cx.autoinits[a].live = false
+    cx.autoinits_free.push(a)
 }
 
 /// Adds a property that does not exist yet. `v` is the value, or the cell for a getter/setter

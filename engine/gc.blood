@@ -228,9 +228,7 @@ fn gc_free_obj(mut cx: Rt, h: u32) {
     // Delayed values die with their property.
     for i in 0..cx.shapes[s].props.len() {
         if (cx.shapes[s].props[i].flags & PF_TMASK) == PF_AUTOINIT {
-            let c = cx.slots[at.to_u64() + i].payload()
-            cx.autoinits[c].live = false
-            cx.autoinits_free.push(c)
+            free_autoinit(mut cx, cx.slots[at.to_u64() + i].payload(), true)
         }
     }
     if cap != 0 { cx.slots_free[cap].push(at) }

@@ -116,7 +116,7 @@ pub struct AutoInit {
     pub kind: u8 = 0
     pub live: bool = true
     pub realm: u32 = 0
-    /// Index in a definition list (`AI_PROP`), else free for the kind.
+    /// Index in `Rt.nats` of the function to make (`AI_PROP`), else free for the kind.
     pub list: u32 = 0
     pub index: u32 = 0
 }
