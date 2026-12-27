@@ -156,3 +156,57 @@ pub fn Rt.atom_text(mut cx: Rt, a: u32) -> str {
     let v = cx.atom_str(a)
     cx.text(v)
 }
+
+/// The value of an atom that is an array index, 0 to 2^32-2 (JS_AtomIsArrayIndex).
+pub fn js_atom_is_array_index(cx: Rt, a: u32) -> Option<u32> {
+    if atom_is_int(a) { return .Some(atom_to_u32(a)) }
+    if cx.atoms[a].kind != ATOM_STRING { return .None }
+    let s = cx.sv(mk_str(cx.atoms[a].str))
+    let n = s.len()
+    if n != 10 { return .None }
+    let r: u64 = 0
+    for i in 0..n {
+        let d = s.at(i)
+        if d < 48 || d > 57 || (i == 0 && d == 48) { return .None }
+        r = r * 10 + (d - 48).to_u64()
+    }
+    if r >= 0xffff_ffff { return .None }
+    .Some(r.to_u32())
+}
+/// The number an atom spells when it is a canonical numeric index string, else undefined.
+pub fn js_atom_is_numeric_index1(mut cx: Rt, a: u32) -> Val {
+    if atom_is_int(a) { return mk_int(atom_to_u32(a).to_i32()) }
+    if cx.atoms[a].kind != ATOM_STRING { return UNDEFINED }
+    if a == A_minus_zero { return mk_f64(-0.0) }
+    if a == A_Infinity { return mk_f64(1.0 / 0.0) }
+    if a == A_minus_Infinity { return mk_f64(-1.0 / 0.0) }
+    if a == A_NaN { return mk_f64(0.0 / 0.0) }
+    let v = mk_str(cx.atoms[a].str)
+    let s = cx.sv(v)
+    if s.len() == 0 { return UNDEFINED }
+    let c = s.at(0)
+    if (c < 48 || c > 57) && c != 45 { return UNDEFINED }
+    let num = js_string_to_number(mut cx, v) ?? UNDEFINED
+    let t = js_dtoa2(mut cx, num.num(), 10, 0, JS_DTOA_FORMAT_FREE)
+    if js_string_eq(mut cx, v, t) { num } else { UNDEFINED }
+}
+pub fn js_atom_is_numeric_index(mut cx: Rt, a: u32) -> bool { !js_atom_is_numeric_index1(mut cx, a).is_undef() }
+/// `a` is a symbol with a description.
+pub fn js_atom_symbol_has_description(cx: Rt, a: u32) -> bool {
+    !atom_is_int(a) && (cx.atoms[a].kind == ATOM_SYMBOL || cx.atoms[a].kind == ATOM_GLOBAL_SYMBOL) && cx.atoms[a].str != 0
+}
+/// The string atom of `name` followed by `s`.
+pub fn js_atom_concat_str(mut cx: Rt, name: u32, s: str) -> u32 {
+    let b = StrBuf {}
+    let n = cx.atom_str(name)
+    b.put_str(mut cx, n)
+    b.put(s)
+    let v = b.end(mut cx)
+    cx.atom_of(v)
+}
+pub fn js_atom_concat_num(mut cx: Rt, name: u32, n: u32) -> u32 { js_atom_concat_str(mut cx, name, "$n") }
+/// A symbol value whose description is the text of string atom `descr`.
+pub fn js_new_symbol_from_atom(mut cx: Rt, descr: u32, kind: u8) -> Val {
+    let v = cx.atom_str(descr)
+    mk_symbol(cx.new_symbol(v, kind))
+}

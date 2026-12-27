@@ -20,6 +20,8 @@ fn gc_mark_slow(mut cx: Rt, v: Val, t: u64) {
         }
     } else if t == TAG_SYMBOL {
         gc_mark_atom(mut cx, h)
+    } else if t == TAG_BIGINT {
+        gc_mark_bigint(mut cx, v)
     } else if t == TAG_CELL {
         let k = v.cell_kind()
         if k == CELL_VREF {
@@ -214,6 +216,7 @@ fn gc_sweep(mut cx: Rt) {
             cx.strs_free.push(i.to_u32())
         }
     }
+    live += gc_sweep_bigints(mut cx)
     cx.live_bytes = live + cx.slots.len() * 8
 }
 

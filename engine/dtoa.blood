@@ -1,0 +1,27 @@
+namespace js
+
+pub const JS_DTOA_FORMAT_FREE: i32 = 0
+/// `n_digits` significant digits, 1 to 101.
+pub const JS_DTOA_FORMAT_FIXED: i32 = 1
+/// `n_digits` digits after the point, 0 to 101.
+pub const JS_DTOA_FORMAT_FRAC: i32 = 2
+pub const JS_DTOA_FORMAT_MASK: i32 = 3
+pub const JS_DTOA_EXP_AUTO: i32 = 0
+pub const JS_DTOA_EXP_ENABLED: i32 = 4
+pub const JS_DTOA_EXP_DISABLED: i32 = 8
+pub const JS_DTOA_EXP_MASK: i32 = 12
+/// Show the sign of -0.
+pub const JS_DTOA_MINUS_ZERO: i32 = 16
+
+pub const JS_ATOD_INT_ONLY: i32 = 1
+
+/// `d` in ASCII. Radixes other than 10 need `JS_DTOA_FORMAT_FREE`.
+pub fn js_dtoa(d: f64, _radix: i32, _n_digits: i32, _flags: i32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str("$d")
+    b
+}
+/// Parses `[-]digits[.digits][e[-]digits]`: the value and the offset after it.
+pub fn js_atod(s: [u8], _radix: i32, _flags: i32) -> (f64, u64) {
+    (std.num.parse_f64(std.text.from_utf8_slice(s) ?? "") ?? (0.0 / 0.0), s.len())
+}

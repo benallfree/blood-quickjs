@@ -120,6 +120,21 @@ pub fn StrBuf.put_sv(mut s: StrBuf, v: SV, from: u64, to: u64) {
         s.b.push_bytes(v.b[from..to])
     }
 }
+/// Appends a string value.
+pub fn StrBuf.put_str(mut s: StrBuf, mut cx: Rt, v: Val) {
+    let _ = cx.flat(v)
+    let x = cx.sv(v)
+    s.put_sv(x, 0, x.len())
+}
+/// Appends any value as a string (string_buffer_concat_value).
+pub fn StrBuf.put_val(mut s: StrBuf, mut cx: Rt, v: Val) needs { Host } fails { Throw } {
+    let x = js_to_string(mut cx, v)?
+    s.put_str(mut cx, x)
+}
+/// Appends `n` times the unit `c`.
+pub fn StrBuf.fill(mut s: StrBuf, c: u32, n: u64) {
+    for _ in 0..n { s.put16(c) }
+}
 pub fn StrBuf.len(s: StrBuf) -> u64 { if s.wide { s.b.len() / 2 } else { s.b.len() } }
 pub fn StrBuf.end(move s: StrBuf, mut cx: Rt) -> Val {
     let wide = s.wide
@@ -180,49 +195,142 @@ pub fn Rt.flat(mut cx: Rt, v: Val) -> Val {
     v
 }
 
-pub const ROPE_MIN_LEN: u32 = 512
+pub const ROPE_SHORT_LEN: u32 = 512
+pub const ROPE_SHORT2_LEN: u32 = 8192
 pub const ROPE_MAX_DEPTH: u8 = 60
 pub const STR_MAX_LEN: u64 = 1073741823
 
-/// Concatenates two string values.
+@inline(always)
+priv fn is_rope(cx: Rt, v: Val) -> bool { cx.strs[v.payload()].depth > 0 }
+
+/// Concatenates two string values (JS_ConcatString).
 pub fn js_concat_str(mut cx: Rt, a: Val, b: Val) -> Val fails { Throw } {
     let la = cx.str_len(a)
     let lb = cx.str_len(b)
     if la == 0 { return b }
     if lb == 0 { return a }
-    let n = la.to_u64() + lb.to_u64()
-    if n > STR_MAX_LEN { fail cx.range_error("string too long") }
-    if n >= ROPE_MIN_LEN.to_u64() {
-        let da = cx.strs[a.payload()].depth
-        let db = cx.strs[b.payload()].depth
-        let d = (if da > db { da } else { db }) + 1
-        // A short tail on a rope whose right half is short: extend the half, not the depth.
-        if d > ROPE_MAX_DEPTH {
-            let _ = cx.flat(a)
-            let _ = cx.flat(b)
-            return cx.new_str(Str { len: n.to_u32(), left: a, right: b, depth: 1 })
-        }
-        if da > 0 && lb < ROPE_MIN_LEN {
+    if la.to_u64() + lb.to_u64() > STR_MAX_LEN { fail cx.internal_error("string too long") }
+    let ra = is_rope(cx, a)
+    let rb = is_rope(cx, b)
+    if !rb && lb <= ROPE_SHORT_LEN {
+        if !ra {
+            if la <= ROPE_SHORT2_LEN { return str_join(mut cx, a, b) }
+        } else {
             let r = cx.strs[a.payload()].right
-            if cx.str_len(r) < ROPE_MIN_LEN && cx.strs[r.payload()].depth == 0 {
+            if !is_rope(cx, r) && cx.str_len(r) <= ROPE_SHORT_LEN {
                 let l = cx.strs[a.payload()].left
                 let r2 = str_join(mut cx, r, b)
-                return cx.new_str(Str { len: n.to_u32(), left: l, right: r2, depth: da })
+                return js_new_string_rope(mut cx, l, r2)
             }
         }
-        return cx.new_str(Str { len: n.to_u32(), left: a, right: b, depth: d })
+    } else if rb && !ra {
+        let l = cx.strs[b.payload()].left
+        if !is_rope(cx, l) && cx.str_len(l) <= ROPE_SHORT_LEN && la <= ROPE_SHORT2_LEN {
+            let r = cx.strs[b.payload()].right
+            let l2 = str_join(mut cx, a, l)
+            return js_new_string_rope(mut cx, l2, r)
+        }
     }
-    str_join(mut cx, a, b)
+    js_new_string_rope(mut cx, a, b)
+}
+/// Converts both values to strings and concatenates them.
+pub fn js_concat_string(mut cx: Rt, a: Val, b: Val) -> Val needs { Host } fails { Throw } {
+    let x = if a.is_str() { a } else { js_to_string(mut cx, a)? }
+    let y = if b.is_str() { b } else { js_to_string(mut cx, b)? }
+    js_concat_str(mut cx, x, y)?
 }
 fn str_join(mut cx: Rt, a: Val, b: Val) -> Val {
-    let _ = cx.flat(a)
-    let _ = cx.flat(b)
     let sa = cx.sv(a)
     let sb = cx.sv(b)
-    let out = StrBuf { b: std.bytes.Bytes.with_capacity(sa.b.len() + sb.b.len()), wide: sa.wide }
+    let wide = sa.wide || sb.wide
+    let n = sa.len() + sb.len()
+    let out = StrBuf { b: std.bytes.Bytes.with_capacity(if wide { n * 2 } else { n }), wide }
     out.put_sv(sa, 0, sa.len())
     out.put_sv(sb, 0, sb.len())
     out.end(mut cx)
+}
+
+/// A rope of two not empty strings whose total length is allowed.
+fn js_new_string_rope(mut cx: Rt, a: Val, b: Val) -> Val {
+    let len = cx.str_len(a) + cx.str_len(b)
+    let da = cx.strs[a.payload()].depth
+    let db = cx.strs[b.payload()].depth
+    let depth = (if da > db { da } else { db }) + 1
+    let r = cx.new_str(Str { len, left: a, right: b, depth })
+    if depth > ROPE_MAX_DEPTH { return js_rebalance_string_rope(mut cx, r) }
+    r
+}
+
+/// Fibonacci numbers from F(2).
+const ROPE_BUCKET_LEN: [u32; 44] = [1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610, 987, 1597,
+    2584, 4181, 6765, 10946, 17711, 28657, 46368, 75025, 121393, 196418, 317811, 514229, 832040,
+    1346269, 2178309, 3524578, 5702887, 9227465, 14930352, 24157817, 39088169, 63245986, 102334155,
+    165580141, 267914296, 433494437, 701408733, 1134903170]
+
+/// A balanced rope with the same text ("Ropes: an Alternative to Strings", Boehm et al.).
+fn js_rebalance_string_rope(mut cx: Rt, rope: Val) -> Val {
+    let buckets = Vec.filled<Val>(44, NULL)
+    let todo: Vec<Val> = [rope]
+    while todo.try_pop() is .Some(v) {
+        if is_rope(cx, v) {
+            todo.push(cx.strs[v.payload()].right)
+            todo.push(cx.strs[v.payload()].left)
+            continue
+        }
+        let len = cx.str_len(v)
+        if len == 0 { continue }
+        let a = NULL
+        let i: u64 = 0
+        while len >= ROPE_BUCKET_LEN[i + 1] {
+            let b = buckets[i]
+            if !b.is_null() {
+                buckets[i] = NULL
+                a = if a.is_null() { b } else { js_new_string_rope(mut cx, b, a) }
+            }
+            i += 1
+        }
+        a = if a.is_null() { v } else { js_new_string_rope(mut cx, a, v) }
+        while !buckets[i].is_null() {
+            a = js_new_string_rope(mut cx, buckets[i], a)
+            buckets[i] = NULL
+            i += 1
+        }
+        buckets[i] = a
+    }
+    let a = NULL
+    for i in 0..44 {
+        let b = buckets[i]
+        if !b.is_null() { a = if a.is_null() { b } else { js_new_string_rope(mut cx, b, a) } }
+    }
+    if a.is_null() { cx.empty() } else { a }
+}
+
+pub fn js_string_eq(mut cx: Rt, a: Val, b: Val) -> bool {
+    if a == b { return true }
+    if cx.str_len(a) != cx.str_len(b) { return false }
+    let _ = cx.flat(a)
+    let _ = cx.flat(b)
+    sv_eq(cx.sv(a), cx.sv(b))
+}
+/// Negative, zero or positive.
+pub fn js_string_compare(mut cx: Rt, a: Val, b: Val) -> i32 {
+    let _ = cx.flat(a)
+    let _ = cx.flat(b)
+    sv_cmp(cx.sv(a), cx.sv(b))
+}
+
+/// The code point at `*i`, which moves past it (string_getc).
+pub fn SV.getc(s: SV, mut i: u64) -> u32 {
+    let c = s.at(i)
+    i += 1
+    if (c & 0xfc00) == 0xd800 && i < s.len() {
+        let c1 = s.at(i)
+        if (c1 & 0xfc00) == 0xdc00 {
+            i += 1
+            return 0x10000 + ((c - 0xd800) << 10) + (c1 - 0xdc00)
+        }
+    }
+    c
 }
 
 /// Units `[from, to)` of a string.

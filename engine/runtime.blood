@@ -274,6 +274,7 @@ pub struct Realm {
 /// Pools and other state that one source file owns. Each file defines its own state struct with
 /// default field values and adds one line here.
 pub struct Ext {
+    pub bigs: BigPool = BigPool {}
     pub reserved: u8 = 0
     pub gen: GenExt = GenExt {}
 }
