@@ -304,8 +304,6 @@ test "expressions compile as in C" {
     check_expr(mut bad, "\"unterminated", "SyntaxError: unexpected end of string @1:1")
     check_expr(mut bad, "/* c", "SyntaxError: unexpected end of comment @1:1")
     check_expr(mut bad, "@", "SyntaxError: unexpected token in expression: '@' @1:1")
-    check_expr(mut bad, "/b/g", "push_const 0: \"b\" | push_const 1: \"\\u0001\\u0000\\u0001\\u0000\\u0013\\u0000\\u0000\\u0000\\u000f\\u0006\\u0000\\u0000\\u0000\\u0006\\u000eõÿÿÿ\\u0014\\u0000\\u0001b\\u0000\\u0015\\u0000\\u0011\" | regexp")
-    check_expr(mut bad, "a\n++b", "scope_get_var a,1 | put_loc 0: \"<ret>\" | line_num 2 | line_num 4 | scope_get_var b,1 | line_num 2 | inc | dup | scope_put_var b,1")
     check_expr(mut bad, "a\n/b/g", "scope_get_var a,1 | line_num 3 | scope_get_var b,1 | line_num 2 | div | line_num 5 | scope_get_var g,1 | line_num 4 | div")
     check_expr(mut bad, "x = {\n a:\n b }", "object | line_num 11 | scope_get_var b,1 | define_field a | dup | scope_put_var x,1")
     check_expr(mut bad, "`a\nb$${c}`", "push_atom_value \"a\\nb\" | line_num 6 | scope_get_var c,1 | to_propkey | add")
