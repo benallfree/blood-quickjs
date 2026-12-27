@@ -86,7 +86,7 @@ pub fn is_typed_array_class(class: u16) -> bool { class >= CL_UINT8C_ARRAY && cl
 /// Flags a new object of the class starts with, besides extensible.
 fn class_flags(class: u16) -> u16 {
     if class == CL_ARRAY || class == CL_ARGUMENTS || class == CL_MAPPED_ARGUMENTS || is_typed_array_class(class) { return OF_EXOTIC | OF_FAST_ARRAY }
-    if class == CL_STRING || class == CL_PROXY || class == CL_MODULE_NS { return OF_EXOTIC }
+    if class == CL_STRING || class == CL_PROXY || class == CL_MODULE_NS || class == CL_HOST_OBJECT { return OF_EXOTIC }
     0
 }
 
@@ -398,6 +398,8 @@ pub fn js_get_property_internal(mut cx: Rt, obj: Val, atom: u32, this: Val, thro
                 return js_proxy_get(mut cx, mk_obj(p), atom, this)?
             } else if class == CL_STRING {
                 if js_string_get_own_property(mut cx, mk_obj(p), atom) is .Some(d) { return d.value }
+            } else if class == CL_HOST_OBJECT {
+                if js_host_object_get(mut cx, p, atom)? is .Some(v) { return v }
             }
         }
         p = cx.proto(p)
@@ -467,6 +469,10 @@ pub fn js_get_own_property_names_internal(mut cx: Rt, p: u32, flags: u32) -> Vec
             if (flags & GPN_STRING_MASK) != 0 { len = fast_count(cx, p) }
         } else if class == CL_STRING {
             if (flags & GPN_STRING_MASK) != 0 { len = js_string_obj_get_length(cx, mk_obj(p)) }
+        } else if class == CL_HOST_OBJECT {
+            for a in js_host_object_keys(mut cx, p)? {
+                if (flags & atom_kind_mask(cx, a)) != 0 { exotic.push(PropEnum { atom: a, is_enumerable: true }) }
+            }
         } else if class == CL_PROXY {
             for e in js_proxy_get_own_property_names(mut cx, mk_obj(p))? {
                 if (flags & atom_kind_mask(cx, e.atom)) == 0 { continue }
@@ -532,6 +538,7 @@ pub fn js_get_own_property_internal(mut cx: Rt, p: u32, atom: u32) -> Option<Pro
     }
     if class == CL_PROXY { return js_proxy_get_own_property(mut cx, mk_obj(p), atom)? }
     if class == CL_STRING { return js_string_get_own_property(mut cx, mk_obj(p), atom) }
+    if js_host_object_get(mut cx, p, atom)? is .Some(v) { return .Some(PropDesc { flags: PF_C_W_E, value: v }) }
     .None
 }
 /// Object `p` has own property `atom`.
@@ -547,7 +554,7 @@ pub fn js_has_own_property(mut cx: Rt, p: u32, atom: u32) -> bool needs { Host }
     if (cx.objs[p].flags & OF_FAST_ARRAY) != 0 { return atom_is_int(atom) && atom_to_u32(atom) < fast_count(cx, p) }
     if cx.objs[p].class == CL_PROXY { return js_proxy_get_own_property(mut cx, mk_obj(p), atom)? is .Some(_) }
     if cx.objs[p].class == CL_STRING { return atom_is_int(atom) && atom_to_u32(atom) < js_string_obj_get_length(cx, mk_obj(p)) }
-    false
+    js_host_object_has(mut cx, p, atom)?
 }
 pub fn js_get_own_property(mut cx: Rt, obj: Val, atom: u32) -> Option<PropDesc> needs { Host } fails { Throw } {
     if !obj.is_obj() { fail cx.not_an_object() }
@@ -672,7 +679,7 @@ pub fn delete_property(mut cx: Rt, o: u32, atom: u32) -> bool needs { Host } fai
     }
     if class == CL_PROXY { return js_proxy_delete_property(mut cx, mk_obj(o), atom)? }
     if class == CL_STRING { return !(atom_is_int(atom) && atom_to_u32(atom) < js_string_obj_get_length(cx, mk_obj(o))) }
-    true
+    js_host_object_delete(mut cx, o, atom)?
 }
 /// The same for a property that is in the shape, or nowhere: runs no JavaScript.
 pub fn delete_own_property(mut cx: Rt, o: u32, atom: u32) -> bool {
@@ -847,6 +854,12 @@ pub fn js_set_property_internal(mut cx: Rt, obj: Val, atom: u32, v: Val, this: V
             } else if class == CL_STRING {
                 // The characters of a string are read-only.
                 if js_string_get_own_property(mut cx, mk_obj(p1), atom) is .Some(_) { return js_throw_read_only(mut cx, flags, atom)? }
+            } else if class == CL_HOST_OBJECT {
+                if p == p1 {
+                    if js_host_object_set(mut cx, p, atom, v)? { return true }
+                } else if js_host_object_has(mut cx, p1, atom)? {
+                    break
+                }
             }
         }
         p1 = cx.proto(p1)
@@ -862,7 +875,9 @@ pub fn js_set_property_internal(mut cx: Rt, obj: Val, atom: u32, v: Val, this: V
                     if idx != INT32_MAX { return add_fast_array_element(mut cx, p, v, flags)? }
                 }
             }
-            return js_create_property(mut cx, p, atom, v, UNDEFINED, UNDEFINED, create)?
+            // The host has refused the property already.
+            let more = if cx.objs[p].class == CL_HOST_OBJECT { PF_NO_EXOTIC } else { 0 }
+            return js_create_property(mut cx, p, atom, v, UNDEFINED, UNDEFINED, create | more)?
         }
         if cx.objs[p].class == CL_GLOBAL_OBJECT { return js_create_property(mut cx, p, atom, v, UNDEFINED, UNDEFINED, create)? }
         if (cx.objs[p].flags & OF_EXTENSIBLE) == 0 { return js_throw_type_error_or_false(mut cx, flags, "object is not extensible")? }
@@ -966,6 +981,13 @@ pub fn js_create_property(mut cx: Rt, p: u32, atom: u32, v: Val, getter: Val, se
             let o = mk_obj(p)
             if class == CL_PROXY { return js_proxy_define_own_property(mut cx, o, atom, v, getter, setter, flags)? }
             if class == CL_STRING { return js_string_define_own_property(mut cx, o, atom, v, getter, setter, flags)? }
+            if class == CL_HOST_OBJECT && !accessor {
+                if (flags & PF_HAS_VALUE) != 0 {
+                    if js_host_object_set(mut cx, p, atom, v)? { return true }
+                } else if js_host_object_has(mut cx, p, atom)? {
+                    return js_throw_type_error_or_false(mut cx, flags, "property is not configurable")?
+                }
+            }
             if class == CL_ARGUMENTS || class == CL_MAPPED_ARGUMENTS { return js_arguments_define_own_property(mut cx, o, atom, v, getter, setter, flags)? }
         }
     }

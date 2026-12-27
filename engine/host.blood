@@ -14,6 +14,19 @@ pub service Host {
     fn random_seed() -> u64
     /// A function made with `js_new_host_function`. `id` is the number it was made with.
     fn call(mut cx: Rt, id: u32, this: Val, args: Args) -> Val fails { Throw }
+    /// True: stop the running JavaScript. Asked now and then, together with the deadline.
+    fn interrupted() -> bool { false }
+    /// Property `key` of a host object whose class intercepts; none: the host has no such property,
+    /// and the lookup goes on with the prototype. `key` is a string, a symbol, or an integer for an
+    /// array index. Ordinary own properties of the object come first and are not asked for.
+    fn object_get(mut _cx: Rt, _o: HostObject, _key: Val) -> Option<Val> fails { Throw } { .None }
+    fn object_has(mut cx: Rt, o: HostObject, key: Val) -> bool fails { Throw } { Host.object_get(mut cx, o, key)? is .Some(_) }
+    /// False: the property is not the host's, and becomes an ordinary one.
+    fn object_set(mut _cx: Rt, _o: HostObject, _key: Val, _v: Val) -> bool fails { Throw } { false }
+    /// False: the property cannot be deleted.
+    fn object_delete(mut _cx: Rt, _o: HostObject, _key: Val) -> bool fails { Throw } { true }
+    /// The names of the host's properties: strings, symbols or array indexes. All count as enumerable.
+    fn object_keys(mut _cx: Rt, _o: HostObject) -> Vec<Val> fails { Throw } { [] }
     /// A native function of an extension package: `id` is its full number, module 30 or above.
     fn extension(mut cx: Rt, id: u32, this: Val, args: Args) -> Val fails { Throw }
     /// The canonical name of module `name` imported from `base`.
@@ -24,6 +37,15 @@ pub service Host {
     fn module_url(name: str) -> str { if name.contains(":") { name.clone() } else { "file://$name" } }
     /// Blocks for `Atomics.wait` and similar.
     fn sleep_ns(ns: u64)
+}
+/// A host object, as `Host.object_get` and its companions get it.
+@derive(Copy)
+pub struct HostObject {
+    /// What `js_new_host_class` returned.
+    pub class: u32
+    /// The host's own number for it.
+    pub handle: u32
+    pub obj: Val
 }
 /// The module cannot be found or read.
 pub struct NoModule {}

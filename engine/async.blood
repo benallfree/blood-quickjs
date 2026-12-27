@@ -43,6 +43,15 @@ fn js_async_function_await(mut cx: Rt, h: u32, v: Val) needs { Host } fails { Th
 }
 fn js_async_function_resume(mut cx: Rt, h: u32) needs { Host } fails { Throw } {
     let r = try async_func_resume(mut cx, h)
+    js_async_function_step(mut cx, h, r)?
+}
+/// Goes on after the function was suspended, returned or threw.
+fn js_async_function_step(mut cx: Rt, h: u32, r: Result<Val, Throw>) needs { Host } fails { Throw } {
+    if r.is_err() && cx.ext.embed.leaving != 0 {
+        // It waits for a host function.
+        cx.ext.embed.leaving = 0
+        return
+    }
     if r is .Ok(v) {
         if cx.ext.gen.states[h].is_completed {
             js_call_resolving(mut cx, cx.ext.gen.states[h].resolve, v)?

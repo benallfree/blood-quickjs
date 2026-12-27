@@ -114,7 +114,7 @@ fn js_begin_call(mut cx: Rt, f1: Val, this1: Val, n1: u32, base: u32, flags: u16
         js_begin_bytecode(mut cx, f, this, UNDEFINED, n, base, flags)?
         return UNINIT
     }
-    let r = js_call_at(mut cx, f, this, UNDEFINED, n)?
+    let r = if is_host_function(cx, f) { js_call_host(mut cx, f, this, UNDEFINED, n, base, (flags & FR_TAIL) != 0)? } else { js_call_at(mut cx, f, this, UNDEFINED, n)? }
     if (flags & FR_TAIL) != 0 { return js_end_call(mut cx, r) }
     cx.stack[base] = r
     cx.sp = base + 1
@@ -151,7 +151,7 @@ fn js_begin_construct(mut cx: Rt, f1: Val, nt1: Val, n1: u32, base: u32) needs {
         }
         return
     }
-    let r = js_call_at(mut cx, f, UNDEFINED, nt, n)?
+    let r = if is_host_function(cx, f) { js_call_host(mut cx, f, UNDEFINED, nt, n, base, false)? } else { js_call_at(mut cx, f, UNDEFINED, nt, n)? }
     cx.stack[base] = r
     cx.sp = base + 1
 }
@@ -355,7 +355,10 @@ fn js_enter(mut cx: Rt, f: Val, this: Val, nt: Val, n: u32, flags: u16) fails { 
 /// Runs the top frame, which has `FR_ENTRY`, until it returns. `throwing`: it starts by handling
 /// the exception in `cx.exc`.
 pub fn js_exec(mut cx: Rt, throwing: bool) -> Val needs { Host } fails { Throw } {
-    let entry = cx.frames.len()
+    js_exec_from(mut cx, cx.frames.len(), throwing)?
+}
+/// The same for the frames from number `entry` (counted from 1) up; `entry` has `FR_ENTRY`.
+fn js_exec_from(mut cx: Rt, entry: u64, throwing: bool) -> Val needs { Host } fails { Throw } {
     // Zero is never left in it: each decrement is followed by a test.
     if cx.gc_stress { cx.ticks = 1 }
     if cx.depth >= cx.max_depth {
@@ -374,6 +377,11 @@ pub fn js_exec(mut cx: Rt, throwing: bool) -> Val needs { Host } fails { Throw }
         if r is .Ok(v) {
             cx.depth -= 1
             return v
+        }
+        if cx.ext.embed.leaving != 0 {
+            js_detach(mut cx, entry)
+            cx.depth -= 1
+            fail Throw {}
         }
         pending = true
     }

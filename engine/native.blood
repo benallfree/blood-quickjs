@@ -310,7 +310,7 @@ pub fn native_dispatch(mut cx: Rt, id: u32, this: Val, args: Args) -> Val needs 
         MOD_ATOMICS => b_atomics_call(mut cx, i, this, args)?,
         MOD_INTERP => interp_native(mut cx, i, this, args)?,
         MOD_MODULE => module_native(mut cx, i, this, args)?,
-        255 => Host.call(mut cx, i, this, args)?,
+        255 => js_host_call(mut cx, i, this, args)?,
         30 | 31 => Host.extension(mut cx, id, this, args)?,
         _ => { fail cx.internal_error("unknown native function $id") },
     }

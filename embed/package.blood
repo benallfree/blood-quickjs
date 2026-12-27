@@ -1,0 +1,8 @@
+/// An example of a long-running program that embeds the engine: a document store whose request
+/// handlers are JavaScript.
+Package {
+    name: "embed"
+    version: "0.1.0"
+    entry: "embed.main"
+    deps: [Dep { name: "quickjs" }]
+}

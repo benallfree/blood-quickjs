@@ -89,6 +89,7 @@ fn async_func_resume(mut cx: Rt, h: u32) -> Val needs { Host } fails { Throw } {
     cx.sp = sp
     cx.pc = pc
     if r is .Ok(v) { return cx.keep(v) }
+    if cx.ext.embed.leaving != 0 { fail Throw {} }
     cx.ext.gen.states[h].is_completed = true
     cx.ext.gen.states[h].stack.clear()
     fail Throw {}

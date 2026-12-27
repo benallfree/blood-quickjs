@@ -200,7 +200,7 @@ pub fn js_poll_interrupts(mut cx: Rt) needs { Host } fails { Throw } {
         return
     }
     cx.ticks = INTERRUPT_TICKS
-    if cx.interrupted || (cx.deadline != 0 && Host.now_ns() >= cx.deadline) { fail cx.interrupted_error() }
+    if cx.interrupted || (cx.deadline != 0 && Host.now_ns() >= cx.deadline) || Host.interrupted() { fail cx.interrupted_error() }
 }
 
 pub fn js_is_error(cx: Rt, v: Val) -> bool { cx.class_of(v) == CL_ERROR }

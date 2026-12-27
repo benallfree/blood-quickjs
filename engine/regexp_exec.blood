@@ -485,7 +485,7 @@ fn lre_exec_backtrack(mut st: Vec<u32>, mut cap: Vec<u32>, mut counter: u32, bc:
             counter -= 1
             if counter == 0 {
                 counter = INTERRUPT_COUNTER_INIT
-                if deadline != 0 && js.Host.now_ns() >= deadline { return LRE_RET_TIMEOUT }
+                if (deadline != 0 && js.Host.now_ns() >= deadline) || js.Host.interrupted() { return LRE_RET_TIMEOUT }
             }
         }
     }

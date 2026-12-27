@@ -289,6 +289,7 @@ pub struct Ext {
     pub job: JobExt = JobExt {}
     pub map: MapExt = MapExt {}
     pub buf: BufExt = BufExt {}
+    pub embed: EmbedExt = EmbedExt {}
 }
 
 /// Everything one engine owns. Handles are indexes into its pools; 0 is never a valid handle.

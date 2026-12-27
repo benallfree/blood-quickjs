@@ -1,0 +1,53 @@
+namespace embed
+
+const HANDLERS: str = r#"
+const seen = new Doc();
+function handle(name) {
+    seen[name] = (Number(seen[name]) || 0) + 1;
+    const answer = wait(name.length);
+    return `${name}: visit ${seen[name]}, the host says ${answer}`;
+}
+"#
+
+/// Two requests at once: the second starts while the first waits for the host.
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let st = std.sync.Mutex.new(App {})
+    defer close_app(move st)
+    if provide { AppHost(st) } { serve(st) } { 0 } else { 1 }
+}
+fn serve(st: std.sync.Mutex<App>) -> bool needs { js.Host, std.sys.Stdio } {
+    try {
+        let cx = new_engine(st, js.Limits { memory: 64 << 20 })?
+        let r = try serve_requests(mut cx, st)
+        if r is .Ok(_) { return true }
+        let e = js.js_take_error(mut cx)
+        std.sys.Stdio.eprintln(js.js_error_text(mut cx, e))
+        false
+    } catch { js.Throw {} => false }
+}
+fn serve_requests(mut cx: js.Rt, st: std.sync.Mutex<App>) needs { js.Host, std.sys.Stdio } fails { js.Throw } {
+    let _ = js.js_eval(mut cx, HANDLERS, "handlers.js", 0)?
+    let global = cx.realms[cx.realm].global_obj
+    let handle = js.js_new_handle(mut cx, js.js_get_property_str(mut cx, global, "handle")?)
+    cx.release(0)
+    for name in ["ann", "robert", "ann"] {
+        let arg = cx.str(name)
+        report(mut cx, js.js_call_start(mut cx, js.js_handle_value(cx, handle), js.UNDEFINED, [arg])?)?
+        // Everything the last request made can go.
+        cx.release(0)
+    }
+    let waiting = st.with { mut a => std.mem.take(mut a.waiting) }
+    for w in waiting {
+        report(mut cx, js.js_resume(mut cx, w.call, js.mk_int(w.n * 100))?)?
+        cx.release(0)
+    }
+    js.js_free_handle(mut cx, handle)
+    close_freed(mut cx, st)
+}
+fn report(mut cx: js.Rt, r: js.Outcome) needs { js.Host, std.sys.Stdio } fails { js.Throw } {
+    let line = match r {
+        .Done(v) => js.js_to_text(mut cx, v)?,
+        .Suspended(_) => "waiting",
+    }
+    let _ = try std.sys.Stdio.write_out("$line\n")
+}
