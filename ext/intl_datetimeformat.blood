@@ -297,7 +297,7 @@ fn dtf_extract_fields(ms: f64, time_zone: str) -> DTFDateFields {
     let days = temporal.floor_div64(sec, 86400)
     let wday = ((days + 4) % 7).to_i32()
     DTFDateFields {
-        year: d.year, month: d.month - 1, day: d.day, hour: d.hour, minute: d.minute, second: d.second, ms: ms_val,
+        year: d.0.to_i32(), month: d.1 - 1, day: d.2, hour: d.3, minute: d.4, second: d.5, ms: ms_val,
         weekday: if wday < 0 { wday + 7 } else { wday }, epoch_sec: sec,
     }
 }
@@ -1114,12 +1114,6 @@ pub fn js_datetimeformat_constructor(mut cx: js.Rt, func_obj: js.Val, this: js.V
         if (try js.js_define_property_value(mut cx, this, atom, obj, 0)).is_err() { let _ = cx.take_exc() }
     }
     this
-}
-
-fn ascii_lower(s: str) -> str {
-    let b = std.bytes.Bytes.new()
-    for i in 0..s.len() { b.push_byte(if s.byte(i) >= 'A' && s.byte(i) <= 'Z' { s.byte(i) + 32 } else { s.byte(i) }) }
-    b.to_str() ?? ""
 }
 
 /// NaN for a value out of the range of a Date.
