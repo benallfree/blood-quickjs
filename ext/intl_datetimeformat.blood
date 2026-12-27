@@ -293,11 +293,12 @@ fn dtf_extract_fields(ms: f64, time_zone: str) -> DTFDateFields {
     } else if dtf_parse_offset_timezone(time_zone) is .Some(m) {
         sec += m.to_i64() * 60
     }
-    let d = temporal.ti_epoch_sec_to_date(sec)
     let days = temporal.floor_div64(sec, 86400)
+    let d = temporal.pdt_from_ordinal_days(days + temporal.EPOCH_ORDINAL)
+    let t = (sec - days * 86400).to_i32()
     let wday = ((days + 4) % 7).to_i32()
     DTFDateFields {
-        year: d.0.to_i32(), month: d.1 - 1, day: d.2, hour: d.3, minute: d.4, second: d.5, ms: ms_val,
+        year: d.0, month: d.1 - 1, day: d.2, hour: t / 3600, minute: t / 60 % 60, second: t % 60, ms: ms_val,
         weekday: if wday < 0 { wday + 7 } else { wday }, epoch_sec: sec,
     }
 }
