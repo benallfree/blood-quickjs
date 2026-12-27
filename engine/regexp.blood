@@ -544,24 +544,23 @@ fn re_emit_char(mut s: ReParser, c: u32) {
 }
 
 fn re_emit_string_list(mut s: ReParser, sl: REStringList) fails { LreError } {
-    if sl.ents.len() == 0 {
+    if sl.n_strings == 0 {
         // Only characters.
         re_emit_range(mut s, sl.cr)?
         return
     }
-    // Match the longest strings first. Keys: the inverted length, then the index.
+    // Match the longest strings first.
     let has_empty_string = false
-    let tab: Vec<u64> = []
-    for i in 0..sl.ents.len() {
-        let len = sl.ents[i].len
-        if len == 0 { has_empty_string = true } else { tab.push(((0xffff_ffff - len).to_u64() << 32) | i) }
+    let tab: Vec<u32> = []
+    for i in re_string_order(sl) {
+        if sl.ents[i].len == 0 { has_empty_string = true } else { tab.push(i) }
     }
-    tab.sort()
+    re_string_sort(sl, mut tab)
 
     let has_range = sl.cr.points.len() != 0
     let last_match_pos: u32 = NOPOS
     for i in 0..tab.len() {
-        let e = sl.ents[tab[i] & 0xffff_ffff]
+        let e = sl.ents[tab[i]]
         let is_last = !has_empty_string && !has_range && i == tab.len() - 1
         let split_pos: u32 = 0
         if !is_last { split_pos = re_emit_op_u32(mut s, REOP_split_next_first, 0) }
@@ -680,7 +679,7 @@ fn re_parse_nested_class(mut s: ReParser, mut cr: REStringList, mut pp: u32) fai
     }
     pp = p + 1
     if invert {
-        if cr.ents.len() != 0 {
+        if cr.n_strings != 0 {
             fail re_error("negated character class with strings in regular expression debugger eval code")
         }
         js.unicode.cr_invert(mut cr.cr)
