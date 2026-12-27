@@ -11,7 +11,7 @@ layer CliHost(st: view std.sync.Mutex<CliState>, sig: view std.sys.SignalWatcher
         std.sys.Clock.now()
     }
     fn tz_offset(ms: f64) -> i32 {
-        let m = std.num.clamp(ms, -9.0e12, 9.0e12)
+        let m = js.zone_time(ms)
         let s = std.sys.Clock.zone_offset(std.time.Timestamp { ns: m.to_i64() * 1_000_000 }) ?? 0
         (s / 60).to_i32()
     }

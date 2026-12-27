@@ -48,9 +48,9 @@ layer TestHost(st: view std.sync.Mutex<HostState>): js.Host needs { std.sys.Fs, 
     fn sleep_ns(ns: u64) { std.sys.Clock.sleep(std.time.nanos(ns)) }
 }
 
-/// Local time minus UTC, in minutes. Out of the range of the time zone data: its nearest end.
+/// Local time minus UTC, in minutes.
 fn tz_minutes(ms: f64) -> i32 needs { std.sys.Clock } {
-    let m = if ms > 9.0e12 { 9.0e12 } else if ms < -9.0e12 { -9.0e12 } else { ms }
+    let m = js.zone_time(ms)
     let s = std.sys.Clock.zone_offset(std.time.Timestamp { ns: m.to_i64() * 1_000_000 }) ?? 0
     (s / 60).to_i32()
 }

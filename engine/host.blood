@@ -45,3 +45,30 @@ pub layer Host.Null: Host {
     fn module_source(_name: str) -> str fails { NoModule } { fail NoModule {} }
     fn sleep_ns(_ns: u64) {}
 }
+
+priv const ZONE_DAY_MS: i64 = 86_400_000
+
+/// Days from 1970-01-01 to January 1 of year `y`, for `y` > 0.
+priv fn zone_days_from_year(y: i64) -> i64 {
+    let p = y - 1
+    p * 365 + p / 4 - p / 100 + p / 400 - 719_162
+}
+/// A time with the same zone offset as `ms` that a `Timestamp` can hold. Times after 2237 move to
+/// the year from 2210 to 2237 with the same calendar, so that daylight saving time starts and ends
+/// on the same dates.
+pub fn zone_time(ms: f64) -> f64 {
+    if ms < -9.0e12 { return -9.0e12 }
+    let first = (zone_days_from_year(2238) * ZONE_DAY_MS).to_f64()
+    if !(ms >= first) { return ms }
+    let t = std.num.min(ms, 8.7e15).to_i64()
+    let y = t / ZONE_DAY_MS * 400 / 146_097 + 1970
+    while zone_days_from_year(y) * ZONE_DAY_MS > t { y -= 1 }
+    while zone_days_from_year(y + 1) * ZONE_DAY_MS <= t { y += 1 }
+    let start = zone_days_from_year(y)
+    let len = zone_days_from_year(y + 1) - start
+    for e in 2210i64..2238 {
+        let s = zone_days_from_year(e)
+        if zone_days_from_year(e + 1) - s == len && (start - s) % 7 == 0 { return (t - (start - s) * ZONE_DAY_MS).to_f64() }
+    }
+    ms
+}
