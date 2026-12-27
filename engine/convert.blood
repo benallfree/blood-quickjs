@@ -50,12 +50,6 @@ pub fn js_to_bool(cx: Rt, v: Val) -> bool {
     v == TRUE || v.is_symbol()
 }
 
-/// White space and line terminators, as in `lre_is_space`.
-pub fn is_space(c: u32) -> bool {
-    if c < 128 { return (c >= 9 && c <= 13) || c == 32 }
-    c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029
-        || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff
-}
 pub fn to_digit(c: u8) -> i32 {
     if c >= '0' && c <= '9' { return (c - '0').to_i32() }
     if c >= 'A' && c <= 'Z' { return (c - 'A').to_i32() + 10 }
@@ -184,8 +178,8 @@ priv fn trimmed_ascii(mut cx: Rt, v: Val) -> Vec<u8> {
     let s = cx.sv(v)
     let a: u64 = 0
     let b = s.len()
-    while a < b && is_space(s.at(a)) { a += 1 }
-    while b > a && is_space(s.at(b - 1)) { b -= 1 }
+    while a < b && lre_is_space(s.at(a)) { a += 1 }
+    while b > a && lre_is_space(s.at(b - 1)) { b -= 1 }
     let out = Vec.with_capacity<u8>(b - a)
     for i in a..b {
         let c = s.at(i)

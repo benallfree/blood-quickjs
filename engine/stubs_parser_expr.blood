@@ -2,34 +2,6 @@ namespace js
 
 // Stand-ins for functions of the values and regexp files. Delete each when the real one lands.
 
-pub const ATOD_INT_ONLY: u32 = 1
-pub const ATOD_ACCEPT_BIN_OCT: u32 = 4
-pub const ATOD_ACCEPT_LEGACY_OCTAL: u32 = 16
-pub const ATOD_ACCEPT_UNDERSCORES: u32 = 32
-pub const ATOD_ACCEPT_SUFFIX: u32 = 64
-pub const ATOD_ACCEPT_PREFIX_AFTER_SIGN: u32 = 1024
-
-/// Decimal digits and a fraction only.
-pub fn js_atof(mut cx: Rt, s: [u8], at: u32, _radix: i32, _flags: u32) -> (Val, u32) fails { Throw } {
-    let p = at.to_u64()
-    let d: f64 = 0.0
-    while p < s.len() && s[p] >= '0' && s[p] <= '9' {
-        d = d * 10.0 + (s[p] - '0').to_f64()
-        p += 1
-    }
-    if p < s.len() && s[p] == '.' {
-        p += 1
-        let w: f64 = 0.1
-        while p < s.len() && s[p] >= '0' && s[p] <= '9' {
-            d += (s[p] - '0').to_f64() * w
-            w /= 10.0
-            p += 1
-        }
-    }
-    if p == at.to_u64() { fail cx.internal_error("js_atof") }
-    (mk_num(d), p.to_u32())
-}
-
 /// Compiles a regular expression to its bytecode, a string value.
 pub fn js_compile_regexp(mut cx: Rt, _pattern: Val, _flags: Val) -> Val fails { Throw } {
     fail cx.internal_error("js_compile_regexp")
