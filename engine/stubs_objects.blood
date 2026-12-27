@@ -4,40 +4,18 @@ namespace js
 
 fn no_function(mut cx: Rt, i: u32) -> Throw { cx.internal_error("unknown native function $i") }
 
-pub fn b_array_init(mut _cx: Rt) {}
-pub fn b_iterator_init(mut _cx: Rt) {}
 pub fn b_date_init(mut _cx: Rt) {}
-pub fn b_reflect_init(mut _cx: Rt) {}
-pub fn b_proxy_init(mut _cx: Rt) {}
-pub fn b_symbol_init(mut _cx: Rt) {}
 pub fn b_map_init(mut _cx: Rt) {}
 pub fn b_weakref_init(mut _cx: Rt) {}
 pub fn b_typed_array_init(mut _cx: Rt) {}
 pub fn b_atomics_init(mut _cx: Rt) {}
 
-pub fn b_array_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
-pub fn b_iterator_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 pub fn b_date_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
-pub fn b_reflect_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 pub fn b_map_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 pub fn b_typed_array_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 pub fn b_atomics_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 
 pub fn js_object_group_by(mut cx: Rt, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, 0) }
-
-pub fn js_proxy_get_own_property(mut _cx: Rt, _obj: Val, _atom: u32) -> Option<PropDesc> needs { Host } fails { Throw } { .None }
-pub fn js_proxy_define_own_property(mut _cx: Rt, _obj: Val, _atom: u32, _val: Val, _getter: Val, _setter: Val, _flags: u32) -> bool needs { Host } fails { Throw } { false }
-pub fn js_proxy_delete_property(mut _cx: Rt, _obj: Val, _atom: u32) -> bool needs { Host } fails { Throw } { false }
-/// `is_enumerable` is not set.
-pub fn js_proxy_get_own_property_names(mut _cx: Rt, _obj: Val) -> Vec<PropEnum> needs { Host } fails { Throw } { [] }
-pub fn js_proxy_has(mut _cx: Rt, _obj: Val, _atom: u32) -> bool needs { Host } fails { Throw } { false }
-pub fn js_proxy_get(mut _cx: Rt, _obj: Val, _atom: u32, _receiver: Val) -> Val needs { Host } fails { Throw } { UNDEFINED }
-pub fn js_proxy_set(mut _cx: Rt, _obj: Val, _atom: u32, _value: Val, _receiver: Val, _flags: u32) -> bool needs { Host } fails { Throw } { false }
-/// An object or null.
-pub fn js_proxy_get_prototype(mut _cx: Rt, _obj: Val) -> Val needs { Host } fails { Throw } { NULL }
-pub fn js_proxy_set_prototype(mut _cx: Rt, _obj: Val, _proto: Val) -> bool needs { Host } fails { Throw } { false }
-pub fn js_proxy_is_extensible(mut _cx: Rt, _obj: Val) -> bool needs { Host } fails { Throw } { false }
-pub fn js_proxy_prevent_extensions(mut _cx: Rt, _obj: Val) -> bool needs { Host } fails { Throw } { false }
 
 /// Number of elements now: 0 when the buffer is detached or the array is out of bounds.
 pub fn js_typed_array_count(_cx: Rt, _o: u32) -> u32 { 0 }

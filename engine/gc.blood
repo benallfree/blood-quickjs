@@ -142,6 +142,7 @@ fn gc_mark_realm(mut cx: Rt, r: u32) {
     gc_mark(mut cx, cx.realms[r].array_ctor)
     gc_mark(mut cx, cx.realms[r].regexp_ctor)
     gc_mark(mut cx, cx.realms[r].promise_ctor)
+    gc_mark(mut cx, cx.realms[r].iterator_ctor)
     gc_mark(mut cx, cx.realms[r].async_iterator_proto)
     gc_mark(mut cx, cx.realms[r].array_proto_values)
     gc_mark(mut cx, cx.realms[r].throw_type_error)

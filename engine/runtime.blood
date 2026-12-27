@@ -259,6 +259,7 @@ pub struct Realm {
     pub array_ctor: Val = UNDEFINED
     pub regexp_ctor: Val = UNDEFINED
     pub promise_ctor: Val = UNDEFINED
+    pub iterator_ctor: Val = UNDEFINED
     pub async_iterator_proto: Val = UNDEFINED
     pub array_proto_values: Val = UNDEFINED
     pub throw_type_error: Val = UNDEFINED
