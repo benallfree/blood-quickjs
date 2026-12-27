@@ -59,5 +59,3 @@ pub fn js_typed_array_is_immutable(_cx: Rt, _o: u32) -> bool { false }
 /// The length follows a resizable buffer, or the buffer is resizable and not shared.
 pub fn js_typed_array_is_resizable(_cx: Rt, _o: u32) -> bool { false }
 
-/// `Array.isArray`
-pub fn js_is_array(mut _cx: Rt, v: Val) -> bool fails { Throw } { v.is_obj() && _cx.objs[v.payload()].class == CL_ARRAY }

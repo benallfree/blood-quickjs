@@ -31,6 +31,12 @@ pub fn js_not_slow(mut cx: Rt, a: Val) -> Val needs { Host } fails { Throw } {
     mk_int(~js_to_int32(mut cx, v)?)
 }
 
+/// `Array.isArray`: looks through proxies.
+pub fn js_is_array(mut cx: Rt, v: Val) -> bool fails { Throw } {
+    let x = js_resolve_proxy(mut cx, v)?
+    cx.class_of(x) == CL_ARRAY
+}
+
 /// `**` on numbers.
 pub fn js_pow(a: f64, b: f64) -> f64 {
     if !std.f64.is_finite(b) && a.abs() == 1.0 { return 0.0 / 0.0 }

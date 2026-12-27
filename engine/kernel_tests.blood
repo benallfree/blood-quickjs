@@ -69,7 +69,7 @@ priv layer TestHost: Host {
     fn sleep_ns(_ns: u64) {}
 }
 /// Runs a program, normally and with a collection at every safepoint; its result as text.
-priv fn run_slice(src: str) -> str {
+fn run_slice(src: str) -> str {
     let out = ""
     for stress in [false, true] {
         let cx = test_rt()
