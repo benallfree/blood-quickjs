@@ -12,11 +12,11 @@ fn Rt.next_u8(mut cx: Rt) -> u32 {
 }
 fn Rt.next_u16(mut cx: Rt) -> u32 {
     cx.pc += 2
-    code_u16(cx, cx.pc - 2)
+    code_u16(cx.code, cx.pc - 2)
 }
 fn Rt.next_u32(mut cx: Rt) -> u32 {
     cx.pc += 4
-    code_u32(cx, cx.pc - 4)
+    code_u32(cx.code, cx.pc - 4)
 }
 /// Argument `i` of frame `fr`, also when a closure shares it.
 fn frame_arg(cx: Rt, fr: Frame, i: u32) -> Val {

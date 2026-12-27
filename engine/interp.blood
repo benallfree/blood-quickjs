@@ -1,15 +1,18 @@
 namespace js
 
 @inline(always)
-fn code_u16(cx: Rt, pc: u32) -> u32 { cx.code[pc].to_u32() | (cx.code[pc + 1].to_u32() << 8) }
+fn code_u16(code: [u8], pc: u32) -> u32 { std.bytes.load_u16_le(code, pc.to_u64()).to_u32() }
 @inline(always)
-fn code_u32(cx: Rt, pc: u32) -> u32 { code_u16(cx, pc) | (code_u16(cx, pc + 2) << 16) }
+fn code_u32(code: [u8], pc: u32) -> u32 { std.bytes.load_u32_le(code, pc.to_u64()) }
 @inline(always)
-fn code_i8(cx: Rt, pc: u32) -> i32 { cx.code[pc].to_i8().to_i32() }
+fn code_i8(code: [u8], pc: u32) -> i32 { code[pc].to_i8().to_i32() }
 
-/// Saves the interpreter's registers before anything that can throw, call, or collect.
+/// Saves the interpreter's registers before anything that can throw, call, or collect. The loop
+/// holds the VM stack and the bytecode itself while it runs simple opcodes; here they go back.
 @inline(always)
-fn sync(mut cx: Rt, sp: u32, pc: u32) {
+fn sync(mut cx: Rt, move st: Vec<Val>, move code: Vec<u8>, sp: u32, pc: u32) {
+    cx.stack = move st
+    cx.code = move code
     cx.sp = sp
     cx.pc = pc
 }
@@ -27,23 +30,12 @@ fn js_safepoint(mut cx: Rt) needs { Host } fails { Throw } {
         if cx.depth == 1 && cx.code_dead.to_u64() > cx.code.len() / 2 { js_compact_code(mut cx) }
     }
     js_poll_interrupts(mut cx)?
+    if cx.gc_stress { cx.ticks = 1 }
     if cx.mem_limit != 0 && cx.live_bytes + cx.alloc > cx.mem_limit {
         js_run_gc(mut cx)
         if cx.live_bytes > cx.mem_limit { fail cx.out_of_memory() }
     }
 }
-/// Returns the new pc.
-@inline(always)
-fn poll(mut cx: Rt, sp: u32, pc: u32) -> u32 needs { Host } fails { Throw } {
-    cx.ticks -= 1
-    if cx.ticks == 0 || cx.alloc > cx.gc_threshold || cx.gc_stress {
-        sync(mut cx, sp, pc)
-        js_safepoint(mut cx)?
-        return cx.pc
-    }
-    pc
-}
-
 /// A property found as plain data in `v` or its prototypes, undefined when there is none, or
 /// UNINIT when the lookup needs the general path.
 @inline(always)
@@ -154,889 +146,1056 @@ fn js_run(mut cx: Rt) -> Val needs { Host } fails { Throw } {
         let fobj = cx.frames[top].func.payload()
         let pc = cx.pc
         let sp = cx.sp
+        let st = std.mem.take(mut cx.stack)
+        let code = std.mem.take(mut cx.code)
         while true {
-        let op = cx.code[pc]
+        let op = code[pc]
         pc += 1
         match op {
             OP_push_i32 => {
-                cx.stack[sp] = mk_int(code_u32(cx, pc).to_i32())
+                st[sp] = mk_int(code_u32(code, pc).to_i32())
                 pc += 4
                 sp += 1
             },
             OP_push_i16 => {
-                cx.stack[sp] = mk_int(code_u16(cx, pc).to_i16().to_i32())
+                st[sp] = mk_int(code_u16(code, pc).to_i16().to_i32())
                 pc += 2
                 sp += 1
             },
             OP_push_i8 => {
-                cx.stack[sp] = mk_int(code_i8(cx, pc))
+                st[sp] = mk_int(code_i8(code, pc))
                 pc += 1
                 sp += 1
             },
             OP_push_minus1 | OP_push_0 | OP_push_1 | OP_push_2 | OP_push_3 | OP_push_4 | OP_push_5 | OP_push_6 | OP_push_7 => {
-                cx.stack[sp] = mk_int(op.to_i32() - OP_push_0.to_i32())
+                st[sp] = mk_int(op.to_i32() - OP_push_0.to_i32())
                 sp += 1
             },
             OP_push_const => {
-                cx.stack[sp] = cx.funcs[cx.objs[fobj].a].cpool[code_u32(cx, pc)]
+                st[sp] = cx.funcs[cx.objs[fobj].a].cpool[code_u32(code, pc)]
                 pc += 4
                 sp += 1
             },
             OP_push_const8 => {
-                cx.stack[sp] = cx.funcs[cx.objs[fobj].a].cpool[cx.code[pc]]
+                st[sp] = cx.funcs[cx.objs[fobj].a].cpool[code[pc]]
                 pc += 1
                 sp += 1
             },
             OP_undefined => {
-                cx.stack[sp] = UNDEFINED
+                st[sp] = UNDEFINED
                 sp += 1
             },
             OP_null => {
-                cx.stack[sp] = NULL
+                st[sp] = NULL
                 sp += 1
             },
             OP_push_false => {
-                cx.stack[sp] = FALSE
+                st[sp] = FALSE
                 sp += 1
             },
             OP_push_true => {
-                cx.stack[sp] = TRUE
+                st[sp] = TRUE
                 sp += 1
             },
             OP_object => {
-                sync(mut cx, sp, pc)
-                cx.stack[sp] = js_new_object(mut cx)
+                sync(mut cx, move st, move code, sp, pc)
+                let r = js_new_object(mut cx)
+                st = std.mem.take(mut cx.stack)
+                code = std.mem.take(mut cx.code)
+                st[sp] = r
                 sp += 1
             },
             OP_drop => {
                 sp -= 1
             },
             OP_dup => {
-                cx.stack[sp] = cx.stack[sp - 1]
+                st[sp] = st[sp - 1]
                 sp += 1
             },
             OP_nip => {
-                cx.stack[sp - 2] = cx.stack[sp - 1]
+                st[sp - 2] = st[sp - 1]
                 sp -= 1
             },
             OP_dup2 => {
-                cx.stack[sp] = cx.stack[sp - 2]
-                cx.stack[sp + 1] = cx.stack[sp - 1]
+                st[sp] = st[sp - 2]
+                st[sp + 1] = st[sp - 1]
                 sp += 2
             },
             OP_swap => {
-                let a = cx.stack[sp - 2]
-                cx.stack[sp - 2] = cx.stack[sp - 1]
-                cx.stack[sp - 1] = a
+                let a = st[sp - 2]
+                st[sp - 2] = st[sp - 1]
+                st[sp - 1] = a
             },
             OP_insert2 => {
-                let a = cx.stack[sp - 1]
-                cx.stack[sp] = a
-                cx.stack[sp - 1] = cx.stack[sp - 2]
-                cx.stack[sp - 2] = a
+                let a = st[sp - 1]
+                st[sp] = a
+                st[sp - 1] = st[sp - 2]
+                st[sp - 2] = a
                 sp += 1
             },
             OP_insert3 => {
-                let a = cx.stack[sp - 1]
-                cx.stack[sp] = a
-                cx.stack[sp - 1] = cx.stack[sp - 2]
-                cx.stack[sp - 2] = cx.stack[sp - 3]
-                cx.stack[sp - 3] = a
+                let a = st[sp - 1]
+                st[sp] = a
+                st[sp - 1] = st[sp - 2]
+                st[sp - 2] = st[sp - 3]
+                st[sp - 3] = a
                 sp += 1
             },
             OP_get_loc => {
-                cx.stack[sp] = cx.stack[bp + code_u16(cx, pc)]
+                st[sp] = st[bp + code_u16(code, pc)]
                 pc += 2
                 sp += 1
             },
             OP_put_loc => {
                 sp -= 1
-                cx.stack[bp + code_u16(cx, pc)] = cx.stack[sp]
+                st[bp + code_u16(code, pc)] = st[sp]
                 pc += 2
             },
             OP_set_loc => {
-                cx.stack[bp + code_u16(cx, pc)] = cx.stack[sp - 1]
+                st[bp + code_u16(code, pc)] = st[sp - 1]
                 pc += 2
             },
             OP_get_loc_ref => {
-                cx.stack[sp] = cx.vrefs[cx.stack[bp + code_u16(cx, pc)].payload()].v
+                st[sp] = cx.vrefs[st[bp + code_u16(code, pc)].payload()].v
                 pc += 2
                 sp += 1
             },
             OP_put_loc_ref => {
                 sp -= 1
-                cx.vrefs[cx.stack[bp + code_u16(cx, pc)].payload()].v = cx.stack[sp]
+                cx.vrefs[st[bp + code_u16(code, pc)].payload()].v = st[sp]
                 pc += 2
             },
             OP_set_loc_ref => {
-                cx.vrefs[cx.stack[bp + code_u16(cx, pc)].payload()].v = cx.stack[sp - 1]
+                cx.vrefs[st[bp + code_u16(code, pc)].payload()].v = st[sp - 1]
                 pc += 2
             },
             OP_get_arg => {
-                cx.stack[sp] = cx.stack[ap + code_u16(cx, pc)]
+                st[sp] = st[ap + code_u16(code, pc)]
                 pc += 2
                 sp += 1
             },
             OP_put_arg => {
                 sp -= 1
-                cx.stack[ap + code_u16(cx, pc)] = cx.stack[sp]
+                st[ap + code_u16(code, pc)] = st[sp]
                 pc += 2
             },
             OP_set_arg => {
-                cx.stack[ap + code_u16(cx, pc)] = cx.stack[sp - 1]
+                st[ap + code_u16(code, pc)] = st[sp - 1]
                 pc += 2
             },
             OP_get_arg_ref => {
-                cx.stack[sp] = cx.vrefs[cx.stack[ap + code_u16(cx, pc)].payload()].v
+                st[sp] = cx.vrefs[st[ap + code_u16(code, pc)].payload()].v
                 pc += 2
                 sp += 1
             },
             OP_put_arg_ref => {
                 sp -= 1
-                cx.vrefs[cx.stack[ap + code_u16(cx, pc)].payload()].v = cx.stack[sp]
+                cx.vrefs[st[ap + code_u16(code, pc)].payload()].v = st[sp]
                 pc += 2
             },
             OP_set_arg_ref => {
-                cx.vrefs[cx.stack[ap + code_u16(cx, pc)].payload()].v = cx.stack[sp - 1]
+                cx.vrefs[st[ap + code_u16(code, pc)].payload()].v = st[sp - 1]
                 pc += 2
             },
             OP_get_loc8 => {
-                cx.stack[sp] = cx.stack[bp + cx.code[pc].to_u32()]
+                st[sp] = st[bp + code[pc].to_u32()]
                 pc += 1
                 sp += 1
             },
             OP_put_loc8 => {
                 sp -= 1
-                cx.stack[bp + cx.code[pc].to_u32()] = cx.stack[sp]
+                st[bp + code[pc].to_u32()] = st[sp]
                 pc += 1
             },
             OP_set_loc8 => {
-                cx.stack[bp + cx.code[pc].to_u32()] = cx.stack[sp - 1]
+                st[bp + code[pc].to_u32()] = st[sp - 1]
                 pc += 1
             },
             OP_get_loc0 | OP_get_loc1 | OP_get_loc2 | OP_get_loc3 => {
-                cx.stack[sp] = cx.stack[bp + (op - OP_get_loc0).to_u32()]
+                st[sp] = st[bp + (op - OP_get_loc0).to_u32()]
                 sp += 1
             },
             OP_put_loc0 | OP_put_loc1 | OP_put_loc2 | OP_put_loc3 => {
                 sp -= 1
-                cx.stack[bp + (op - OP_put_loc0).to_u32()] = cx.stack[sp]
+                st[bp + (op - OP_put_loc0).to_u32()] = st[sp]
             },
             OP_set_loc0 | OP_set_loc1 | OP_set_loc2 | OP_set_loc3 => {
-                cx.stack[bp + (op - OP_set_loc0).to_u32()] = cx.stack[sp - 1]
+                st[bp + (op - OP_set_loc0).to_u32()] = st[sp - 1]
             },
             OP_get_arg0 | OP_get_arg1 | OP_get_arg2 | OP_get_arg3 => {
-                cx.stack[sp] = cx.stack[ap + (op - OP_get_arg0).to_u32()]
+                st[sp] = st[ap + (op - OP_get_arg0).to_u32()]
                 sp += 1
             },
             OP_get_var_ref => {
-                cx.stack[sp] = cx.vrefs[cx.objs[fobj].vals[code_u16(cx, pc)].payload()].v
+                st[sp] = cx.vrefs[cx.objs[fobj].vals[code_u16(code, pc)].payload()].v
                 pc += 2
                 sp += 1
             },
             OP_put_var_ref => {
                 sp -= 1
-                cx.vrefs[cx.objs[fobj].vals[code_u16(cx, pc)].payload()].v = cx.stack[sp]
+                cx.vrefs[cx.objs[fobj].vals[code_u16(code, pc)].payload()].v = st[sp]
                 pc += 2
             },
             OP_set_var_ref => {
-                cx.vrefs[cx.objs[fobj].vals[code_u16(cx, pc)].payload()].v = cx.stack[sp - 1]
+                cx.vrefs[cx.objs[fobj].vals[code_u16(code, pc)].payload()].v = st[sp - 1]
                 pc += 2
             },
             OP_get_var_ref0 | OP_get_var_ref1 | OP_get_var_ref2 | OP_get_var_ref3 => {
-                cx.stack[sp] = cx.vrefs[cx.objs[fobj].vals[op - OP_get_var_ref0].payload()].v
+                st[sp] = cx.vrefs[cx.objs[fobj].vals[op - OP_get_var_ref0].payload()].v
                 sp += 1
             },
             OP_put_var_ref0 | OP_put_var_ref1 | OP_put_var_ref2 | OP_put_var_ref3 => {
                 sp -= 1
-                cx.vrefs[cx.objs[fobj].vals[op - OP_put_var_ref0].payload()].v = cx.stack[sp]
+                cx.vrefs[cx.objs[fobj].vals[op - OP_put_var_ref0].payload()].v = st[sp]
             },
             OP_get_var_ref_check => {
-                let idx = code_u16(cx, pc)
+                let idx = code_u16(code, pc)
                 pc += 2
                 let v = cx.vrefs[cx.objs[fobj].vals[idx].payload()].v
                 if v.is_uninit() {
-                    sync(mut cx, sp, pc)
+                    sync(mut cx, move st, move code, sp, pc)
                     fail cx.uninitialized_error2(cx.objs[fobj].a, idx, true)
                 }
-                cx.stack[sp] = v
+                st[sp] = v
                 sp += 1
             },
             OP_put_var_ref_check | OP_put_var_ref_check_init => {
-                let idx = code_u16(cx, pc)
+                let idx = code_u16(code, pc)
                 pc += 2
                 let r = cx.objs[fobj].vals[idx].payload()
                 if cx.vrefs[r].v.is_uninit() != (op == OP_put_var_ref_check_init) {
-                    sync(mut cx, sp, pc)
+                    sync(mut cx, move st, move code, sp, pc)
                     fail cx.uninitialized_error2(cx.objs[fobj].a, idx, true)
                 }
                 sp -= 1
-                cx.vrefs[r].v = cx.stack[sp]
+                cx.vrefs[r].v = st[sp]
             },
             OP_set_loc_uninitialized => {
-                cx.stack[bp + code_u16(cx, pc)] = UNINIT
+                st[bp + code_u16(code, pc)] = UNINIT
                 pc += 2
             },
             OP_set_loc_uninitialized_ref => {
-                cx.vrefs[cx.stack[bp + code_u16(cx, pc)].payload()].v = UNINIT
+                cx.vrefs[st[bp + code_u16(code, pc)].payload()].v = UNINIT
                 pc += 2
             },
             OP_get_loc_check | OP_get_loc_checkthis => {
-                let idx = code_u16(cx, pc)
+                let idx = code_u16(code, pc)
                 pc += 2
-                let v = cx.stack[bp + idx]
+                let v = st[bp + idx]
                 if v.is_uninit() {
-                    sync(mut cx, sp, pc)
+                    sync(mut cx, move st, move code, sp, pc)
                     if op == OP_get_loc_checkthis { cx.realm = cx.frames[top].realm }
                     fail cx.uninitialized_error2(cx.objs[fobj].a, idx, false)
                 }
-                cx.stack[sp] = v
+                st[sp] = v
                 sp += 1
             },
             OP_put_loc_check => {
-                let idx = code_u16(cx, pc)
+                let idx = code_u16(code, pc)
                 pc += 2
-                let v = cx.stack[bp + idx]
+                let v = st[bp + idx]
                 if v.is_uninit() {
-                    sync(mut cx, sp, pc)
+                    sync(mut cx, move st, move code, sp, pc)
                     fail cx.uninitialized_error2(cx.objs[fobj].a, idx, false)
                 }
                 sp -= 1
-                cx.stack[bp + idx] = cx.stack[sp]
+                st[bp + idx] = st[sp]
             },
             OP_set_loc_check => {
-                let idx = code_u16(cx, pc)
+                let idx = code_u16(code, pc)
                 pc += 2
-                let v = cx.stack[bp + idx]
+                let v = st[bp + idx]
                 if v.is_uninit() {
-                    sync(mut cx, sp, pc)
+                    sync(mut cx, move st, move code, sp, pc)
                     fail cx.uninitialized_error2(cx.objs[fobj].a, idx, false)
                 }
-                cx.stack[bp + idx] = cx.stack[sp - 1]
+                st[bp + idx] = st[sp - 1]
             },
             OP_put_loc_check_init => {
-                let idx = code_u16(cx, pc)
+                let idx = code_u16(code, pc)
                 pc += 2
-                if !cx.stack[bp + idx].is_uninit() {
-                    sync(mut cx, sp, pc)
+                if !st[bp + idx].is_uninit() {
+                    sync(mut cx, move st, move code, sp, pc)
                     fail cx.reference_error("'this' can be initialized only once")
                 }
                 sp -= 1
-                cx.stack[bp + idx] = cx.stack[sp]
+                st[bp + idx] = st[sp]
             },
             OP_get_loc_check_ref | OP_get_loc_checkthis_ref => {
-                let idx = code_u16(cx, pc)
+                let idx = code_u16(code, pc)
                 pc += 2
-                let v = cx.vrefs[cx.stack[bp + idx].payload()].v
+                let v = cx.vrefs[st[bp + idx].payload()].v
                 if v.is_uninit() {
-                    sync(mut cx, sp, pc)
+                    sync(mut cx, move st, move code, sp, pc)
                     if op == OP_get_loc_checkthis_ref { cx.realm = cx.frames[top].realm }
                     fail cx.uninitialized_error2(cx.objs[fobj].a, idx, false)
                 }
-                cx.stack[sp] = v
+                st[sp] = v
                 sp += 1
             },
             OP_put_loc_check_ref => {
-                let idx = code_u16(cx, pc)
+                let idx = code_u16(code, pc)
                 pc += 2
-                let v = cx.vrefs[cx.stack[bp + idx].payload()].v
+                let v = cx.vrefs[st[bp + idx].payload()].v
                 if v.is_uninit() {
-                    sync(mut cx, sp, pc)
+                    sync(mut cx, move st, move code, sp, pc)
                     fail cx.uninitialized_error2(cx.objs[fobj].a, idx, false)
                 }
                 sp -= 1
-                cx.vrefs[cx.stack[bp + idx].payload()].v = cx.stack[sp]
+                cx.vrefs[st[bp + idx].payload()].v = st[sp]
             },
             OP_set_loc_check_ref => {
-                let idx = code_u16(cx, pc)
+                let idx = code_u16(code, pc)
                 pc += 2
-                let v = cx.vrefs[cx.stack[bp + idx].payload()].v
+                let v = cx.vrefs[st[bp + idx].payload()].v
                 if v.is_uninit() {
-                    sync(mut cx, sp, pc)
+                    sync(mut cx, move st, move code, sp, pc)
                     fail cx.uninitialized_error2(cx.objs[fobj].a, idx, false)
                 }
-                cx.vrefs[cx.stack[bp + idx].payload()].v = cx.stack[sp - 1]
+                cx.vrefs[st[bp + idx].payload()].v = st[sp - 1]
             },
             OP_put_loc_check_init_ref => {
-                let idx = code_u16(cx, pc)
+                let idx = code_u16(code, pc)
                 pc += 2
-                if !cx.vrefs[cx.stack[bp + idx].payload()].v.is_uninit() {
-                    sync(mut cx, sp, pc)
+                if !cx.vrefs[st[bp + idx].payload()].v.is_uninit() {
+                    sync(mut cx, move st, move code, sp, pc)
                     fail cx.reference_error("'this' can be initialized only once")
                 }
                 sp -= 1
-                cx.vrefs[cx.stack[bp + idx].payload()].v = cx.stack[sp]
+                cx.vrefs[st[bp + idx].payload()].v = st[sp]
             },
             OP_close_loc => {
-                let at = bp + code_u16(cx, pc)
+                let at = bp + code_u16(code, pc)
                 pc += 2
-                let v = cx.vrefs[cx.stack[at].payload()].v
+                let v = cx.vrefs[st[at].payload()].v
                 let r = cx.new_vref(v)
-                cx.stack[at] = mk_cell(CELL_VREF, r)
+                st[at] = mk_cell(CELL_VREF, r)
             },
             OP_get_var | OP_get_var_undef => {
-                let idx = code_u16(cx, pc)
+                let idx = code_u16(code, pc)
                 pc += 2
                 let v = cx.vrefs[cx.objs[fobj].vals[idx].payload()].v
                 if v.is_uninit() {
-                    sync(mut cx, sp, pc)
+                    sync(mut cx, move st, move code, sp, pc)
                     v = js_get_var(mut cx, idx, op == OP_get_var)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
                 }
-                cx.stack[sp] = v
+                st[sp] = v
                 sp += 1
             },
             OP_put_var | OP_put_var_init => {
-                let idx = code_u16(cx, pc)
+                let idx = code_u16(code, pc)
                 pc += 2
                 let r = cx.objs[fobj].vals[idx].payload()
-                let v = cx.stack[sp - 1]
+                let v = st[sp - 1]
                 if cx.vrefs[r].v.is_uninit() || cx.vrefs[r].is_const {
-                    sync(mut cx, sp, pc)
+                    sync(mut cx, move st, move code, sp, pc)
                     js_put_var(mut cx, idx, r, v, op == OP_put_var_init)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
                 } else {
                     cx.vrefs[r].v = v
                 }
                 sp -= 1
             },
             OP_goto => {
-                let d = code_u32(cx, pc).to_i32()
+                let d = code_u32(code, pc).to_i32()
                 pc += d.to_u32()
-                if d < 0 { pc = poll(mut cx, sp, pc)? }
+                if d < 0 {
+                    cx.ticks -= 1
+                    if (cx.ticks & 15) == 0 && (cx.ticks == 0 || cx.alloc > cx.gc_threshold) {
+                        sync(mut cx, move st, move code, sp, pc)
+                        js_safepoint(mut cx)?
+                        pc = cx.pc
+                        st = std.mem.take(mut cx.stack)
+                        code = std.mem.take(mut cx.code)
+                    }
+                }
             },
             OP_goto8 => {
-                let d = code_i8(cx, pc)
+                let d = code_i8(code, pc)
                 pc += d.to_u32()
-                if d < 0 { pc = poll(mut cx, sp, pc)? }
+                if d < 0 {
+                    cx.ticks -= 1
+                    if (cx.ticks & 15) == 0 && (cx.ticks == 0 || cx.alloc > cx.gc_threshold) {
+                        sync(mut cx, move st, move code, sp, pc)
+                        js_safepoint(mut cx)?
+                        pc = cx.pc
+                        st = std.mem.take(mut cx.stack)
+                        code = std.mem.take(mut cx.code)
+                    }
+                }
             },
             OP_goto16 => {
-                let d = code_u16(cx, pc).to_i16().to_i32()
+                let d = code_u16(code, pc).to_i16().to_i32()
                 pc += d.to_u32()
-                if d < 0 { pc = poll(mut cx, sp, pc)? }
+                if d < 0 {
+                    cx.ticks -= 1
+                    if (cx.ticks & 15) == 0 && (cx.ticks == 0 || cx.alloc > cx.gc_threshold) {
+                        sync(mut cx, move st, move code, sp, pc)
+                        js_safepoint(mut cx)?
+                        pc = cx.pc
+                        st = std.mem.take(mut cx.stack)
+                        code = std.mem.take(mut cx.code)
+                    }
+                }
             },
             OP_if_false => {
                 sp -= 1
-                let v = cx.stack[sp]
+                let v = st[sp]
                 let t = if v.is_bool() { v == TRUE } else { js_to_bool(cx, v) }
                 if !t {
-                    let d = code_u32(cx, pc).to_i32()
+                    let d = code_u32(code, pc).to_i32()
                     pc += d.to_u32()
-                    if d < 0 { pc = poll(mut cx, sp, pc)? }
+                    if d < 0 {
+                        cx.ticks -= 1
+                        if (cx.ticks & 15) == 0 && (cx.ticks == 0 || cx.alloc > cx.gc_threshold) {
+                            sync(mut cx, move st, move code, sp, pc)
+                            js_safepoint(mut cx)?
+                            pc = cx.pc
+                            st = std.mem.take(mut cx.stack)
+                            code = std.mem.take(mut cx.code)
+                        }
+                    }
                 } else {
                     pc += 4
                 }
             },
             OP_if_true => {
                 sp -= 1
-                let v = cx.stack[sp]
+                let v = st[sp]
                 let t = if v.is_bool() { v == TRUE } else { js_to_bool(cx, v) }
                 if t {
-                    let d = code_u32(cx, pc).to_i32()
+                    let d = code_u32(code, pc).to_i32()
                     pc += d.to_u32()
-                    if d < 0 { pc = poll(mut cx, sp, pc)? }
+                    if d < 0 {
+                        cx.ticks -= 1
+                        if (cx.ticks & 15) == 0 && (cx.ticks == 0 || cx.alloc > cx.gc_threshold) {
+                            sync(mut cx, move st, move code, sp, pc)
+                            js_safepoint(mut cx)?
+                            pc = cx.pc
+                            st = std.mem.take(mut cx.stack)
+                            code = std.mem.take(mut cx.code)
+                        }
+                    }
                 } else {
                     pc += 4
                 }
             },
             OP_if_false8 => {
                 sp -= 1
-                let v = cx.stack[sp]
+                let v = st[sp]
                 let t = if v.is_bool() { v == TRUE } else { js_to_bool(cx, v) }
                 if !t {
-                    let d = code_i8(cx, pc)
+                    let d = code_i8(code, pc)
                     pc += d.to_u32()
-                    if d < 0 { pc = poll(mut cx, sp, pc)? }
+                    if d < 0 {
+                        cx.ticks -= 1
+                        if (cx.ticks & 15) == 0 && (cx.ticks == 0 || cx.alloc > cx.gc_threshold) {
+                            sync(mut cx, move st, move code, sp, pc)
+                            js_safepoint(mut cx)?
+                            pc = cx.pc
+                            st = std.mem.take(mut cx.stack)
+                            code = std.mem.take(mut cx.code)
+                        }
+                    }
                 } else {
                     pc += 1
                 }
             },
             OP_if_true8 => {
                 sp -= 1
-                let v = cx.stack[sp]
+                let v = st[sp]
                 let t = if v.is_bool() { v == TRUE } else { js_to_bool(cx, v) }
                 if t {
-                    let d = code_i8(cx, pc)
+                    let d = code_i8(code, pc)
                     pc += d.to_u32()
-                    if d < 0 { pc = poll(mut cx, sp, pc)? }
+                    if d < 0 {
+                        cx.ticks -= 1
+                        if (cx.ticks & 15) == 0 && (cx.ticks == 0 || cx.alloc > cx.gc_threshold) {
+                            sync(mut cx, move st, move code, sp, pc)
+                            js_safepoint(mut cx)?
+                            pc = cx.pc
+                            st = std.mem.take(mut cx.stack)
+                            code = std.mem.take(mut cx.code)
+                        }
+                    }
                 } else {
                     pc += 1
                 }
             },
             OP_add => {
-                let a = cx.stack[sp - 2]
-                let b = cx.stack[sp - 1]
+                let a = st[sp - 2]
+                let b = st[sp - 1]
                 if both_int(a, b) {
-                    cx.stack[sp - 2] = mk_i64(a.as_int().to_i64() + b.as_int().to_i64())
+                    st[sp - 2] = mk_i64(a.as_int().to_i64() + b.as_int().to_i64())
                 } else if a.is_number() && b.is_number() {
-                    cx.stack[sp - 2] = mk_f64(a.num() + b.num())
+                    st[sp - 2] = mk_f64(a.num() + b.num())
                 } else {
-                    sync(mut cx, sp, pc)
-                    cx.stack[sp - 2] = js_add_slow(mut cx, a, b)?
+                    sync(mut cx, move st, move code, sp, pc)
+                    let r = js_add_slow(mut cx, a, b)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
+                    st[sp - 2] = r
                 }
                 sp -= 1
             },
             OP_sub => {
-                let a = cx.stack[sp - 2]
-                let b = cx.stack[sp - 1]
+                let a = st[sp - 2]
+                let b = st[sp - 1]
                 if both_int(a, b) {
-                    cx.stack[sp - 2] = mk_i64(a.as_int().to_i64() - b.as_int().to_i64())
+                    st[sp - 2] = mk_i64(a.as_int().to_i64() - b.as_int().to_i64())
                 } else if a.is_number() && b.is_number() {
-                    cx.stack[sp - 2] = mk_f64(a.num() - b.num())
+                    st[sp - 2] = mk_f64(a.num() - b.num())
                 } else {
-                    sync(mut cx, sp, pc)
-                    cx.stack[sp - 2] = js_binary_arith_slow(mut cx, op, a, b)?
+                    sync(mut cx, move st, move code, sp, pc)
+                    let r = js_binary_arith_slow(mut cx, op, a, b)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
+                    st[sp - 2] = r
                 }
                 sp -= 1
             },
             OP_mul => {
-                let a = cx.stack[sp - 2]
-                let b = cx.stack[sp - 1]
+                let a = st[sp - 2]
+                let b = st[sp - 1]
                 if both_int(a, b) {
                     let r = a.as_int().to_i64() * b.as_int().to_i64()
                     // A zero from a negative factor is -0.
-                    cx.stack[sp - 2] = if r == 0 && (a.as_int() | b.as_int()) < 0 { mk_f64(-0.0) } else { mk_i64(r) }
+                    st[sp - 2] = if r == 0 && (a.as_int() | b.as_int()) < 0 { mk_f64(-0.0) } else { mk_i64(r) }
                 } else if a.is_number() && b.is_number() {
-                    cx.stack[sp - 2] = mk_f64(a.num() * b.num())
+                    st[sp - 2] = mk_f64(a.num() * b.num())
                 } else {
-                    sync(mut cx, sp, pc)
-                    cx.stack[sp - 2] = js_binary_arith_slow(mut cx, op, a, b)?
+                    sync(mut cx, move st, move code, sp, pc)
+                    let r = js_binary_arith_slow(mut cx, op, a, b)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
+                    st[sp - 2] = r
                 }
                 sp -= 1
             },
             OP_div => {
-                let a = cx.stack[sp - 2]
-                let b = cx.stack[sp - 1]
+                let a = st[sp - 2]
+                let b = st[sp - 1]
                 if a.is_number() && b.is_number() {
-                    cx.stack[sp - 2] = mk_num(a.num() / b.num())
+                    st[sp - 2] = mk_num(a.num() / b.num())
                 } else {
-                    sync(mut cx, sp, pc)
-                    cx.stack[sp - 2] = js_binary_arith_slow(mut cx, op, a, b)?
+                    sync(mut cx, move st, move code, sp, pc)
+                    let r = js_binary_arith_slow(mut cx, op, a, b)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
+                    st[sp - 2] = r
                 }
                 sp -= 1
             },
             OP_mod => {
-                let a = cx.stack[sp - 2]
-                let b = cx.stack[sp - 1]
+                let a = st[sp - 2]
+                let b = st[sp - 1]
                 if both_int(a, b) && a.as_int() >= 0 && b.as_int() > 0 {
-                    cx.stack[sp - 2] = mk_int(a.as_int() % b.as_int())
+                    st[sp - 2] = mk_int(a.as_int() % b.as_int())
                 } else {
-                    sync(mut cx, sp, pc)
-                    cx.stack[sp - 2] = js_binary_arith_slow(mut cx, op, a, b)?
+                    sync(mut cx, move st, move code, sp, pc)
+                    let r = js_binary_arith_slow(mut cx, op, a, b)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
+                    st[sp - 2] = r
                 }
                 sp -= 1
             },
             OP_lt => {
-                let a = cx.stack[sp - 2]
-                let b = cx.stack[sp - 1]
+                let a = st[sp - 2]
+                let b = st[sp - 1]
                 if both_int(a, b) {
-                    cx.stack[sp - 2] = mk_bool(a.as_int() < b.as_int())
+                    st[sp - 2] = mk_bool(a.as_int() < b.as_int())
                 } else if a.is_number() && b.is_number() {
-                    cx.stack[sp - 2] = mk_bool(a.num() < b.num())
+                    st[sp - 2] = mk_bool(a.num() < b.num())
                 } else {
-                    sync(mut cx, sp, pc)
-                    cx.stack[sp - 2] = js_relational_slow(mut cx, op, a, b)?
+                    sync(mut cx, move st, move code, sp, pc)
+                    let r = js_relational_slow(mut cx, op, a, b)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
+                    st[sp - 2] = r
                 }
                 sp -= 1
             },
             OP_lte => {
-                let a = cx.stack[sp - 2]
-                let b = cx.stack[sp - 1]
+                let a = st[sp - 2]
+                let b = st[sp - 1]
                 if both_int(a, b) {
-                    cx.stack[sp - 2] = mk_bool(a.as_int() <= b.as_int())
+                    st[sp - 2] = mk_bool(a.as_int() <= b.as_int())
                 } else if a.is_number() && b.is_number() {
-                    cx.stack[sp - 2] = mk_bool(a.num() <= b.num())
+                    st[sp - 2] = mk_bool(a.num() <= b.num())
                 } else {
-                    sync(mut cx, sp, pc)
-                    cx.stack[sp - 2] = js_relational_slow(mut cx, op, a, b)?
+                    sync(mut cx, move st, move code, sp, pc)
+                    let r = js_relational_slow(mut cx, op, a, b)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
+                    st[sp - 2] = r
                 }
                 sp -= 1
             },
             OP_gt => {
-                let a = cx.stack[sp - 2]
-                let b = cx.stack[sp - 1]
+                let a = st[sp - 2]
+                let b = st[sp - 1]
                 if both_int(a, b) {
-                    cx.stack[sp - 2] = mk_bool(a.as_int() > b.as_int())
+                    st[sp - 2] = mk_bool(a.as_int() > b.as_int())
                 } else if a.is_number() && b.is_number() {
-                    cx.stack[sp - 2] = mk_bool(a.num() > b.num())
+                    st[sp - 2] = mk_bool(a.num() > b.num())
                 } else {
-                    sync(mut cx, sp, pc)
-                    cx.stack[sp - 2] = js_relational_slow(mut cx, op, a, b)?
+                    sync(mut cx, move st, move code, sp, pc)
+                    let r = js_relational_slow(mut cx, op, a, b)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
+                    st[sp - 2] = r
                 }
                 sp -= 1
             },
             OP_gte => {
-                let a = cx.stack[sp - 2]
-                let b = cx.stack[sp - 1]
+                let a = st[sp - 2]
+                let b = st[sp - 1]
                 if both_int(a, b) {
-                    cx.stack[sp - 2] = mk_bool(a.as_int() >= b.as_int())
+                    st[sp - 2] = mk_bool(a.as_int() >= b.as_int())
                 } else if a.is_number() && b.is_number() {
-                    cx.stack[sp - 2] = mk_bool(a.num() >= b.num())
+                    st[sp - 2] = mk_bool(a.num() >= b.num())
                 } else {
-                    sync(mut cx, sp, pc)
-                    cx.stack[sp - 2] = js_relational_slow(mut cx, op, a, b)?
+                    sync(mut cx, move st, move code, sp, pc)
+                    let r = js_relational_slow(mut cx, op, a, b)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
+                    st[sp - 2] = r
                 }
                 sp -= 1
             },
             OP_and => {
-                let a = cx.stack[sp - 2]
-                let b = cx.stack[sp - 1]
+                let a = st[sp - 2]
+                let b = st[sp - 1]
                 if both_int(a, b) {
-                    cx.stack[sp - 2] = mk_int(a.as_int() & b.as_int())
+                    st[sp - 2] = mk_int(a.as_int() & b.as_int())
                 } else {
-                    sync(mut cx, sp, pc)
-                    cx.stack[sp - 2] = js_binary_logic_slow(mut cx, op, a, b)?
+                    sync(mut cx, move st, move code, sp, pc)
+                    let r = js_binary_logic_slow(mut cx, op, a, b)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
+                    st[sp - 2] = r
                 }
                 sp -= 1
             },
             OP_or => {
-                let a = cx.stack[sp - 2]
-                let b = cx.stack[sp - 1]
+                let a = st[sp - 2]
+                let b = st[sp - 1]
                 if both_int(a, b) {
-                    cx.stack[sp - 2] = mk_int(a.as_int() | b.as_int())
+                    st[sp - 2] = mk_int(a.as_int() | b.as_int())
                 } else {
-                    sync(mut cx, sp, pc)
-                    cx.stack[sp - 2] = js_binary_logic_slow(mut cx, op, a, b)?
+                    sync(mut cx, move st, move code, sp, pc)
+                    let r = js_binary_logic_slow(mut cx, op, a, b)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
+                    st[sp - 2] = r
                 }
                 sp -= 1
             },
             OP_xor => {
-                let a = cx.stack[sp - 2]
-                let b = cx.stack[sp - 1]
+                let a = st[sp - 2]
+                let b = st[sp - 1]
                 if both_int(a, b) {
-                    cx.stack[sp - 2] = mk_int(a.as_int() ^ b.as_int())
+                    st[sp - 2] = mk_int(a.as_int() ^ b.as_int())
                 } else {
-                    sync(mut cx, sp, pc)
-                    cx.stack[sp - 2] = js_binary_logic_slow(mut cx, op, a, b)?
+                    sync(mut cx, move st, move code, sp, pc)
+                    let r = js_binary_logic_slow(mut cx, op, a, b)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
+                    st[sp - 2] = r
                 }
                 sp -= 1
             },
             OP_shl => {
-                let a = cx.stack[sp - 2]
-                let b = cx.stack[sp - 1]
+                let a = st[sp - 2]
+                let b = st[sp - 1]
                 if both_int(a, b) {
-                    cx.stack[sp - 2] = mk_int((a.as_int().to_u32() << (b.as_int().to_u32() & 31)).to_i32())
+                    st[sp - 2] = mk_int((a.as_int().to_u32() << (b.as_int().to_u32() & 31)).to_i32())
                 } else {
-                    sync(mut cx, sp, pc)
-                    cx.stack[sp - 2] = js_binary_logic_slow(mut cx, op, a, b)?
+                    sync(mut cx, move st, move code, sp, pc)
+                    let r = js_binary_logic_slow(mut cx, op, a, b)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
+                    st[sp - 2] = r
                 }
                 sp -= 1
             },
             OP_sar => {
-                let a = cx.stack[sp - 2]
-                let b = cx.stack[sp - 1]
+                let a = st[sp - 2]
+                let b = st[sp - 1]
                 if both_int(a, b) {
-                    cx.stack[sp - 2] = mk_int(a.as_int() >> (b.as_int() & 31))
+                    st[sp - 2] = mk_int(a.as_int() >> (b.as_int() & 31))
                 } else {
-                    sync(mut cx, sp, pc)
-                    cx.stack[sp - 2] = js_binary_logic_slow(mut cx, op, a, b)?
+                    sync(mut cx, move st, move code, sp, pc)
+                    let r = js_binary_logic_slow(mut cx, op, a, b)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
+                    st[sp - 2] = r
                 }
                 sp -= 1
             },
             OP_shr => {
-                let a = cx.stack[sp - 2]
-                let b = cx.stack[sp - 1]
+                let a = st[sp - 2]
+                let b = st[sp - 1]
                 if both_int(a, b) {
-                    cx.stack[sp - 2] = mk_u32(a.as_int().to_u32() >> (b.as_int().to_u32() & 31))
+                    st[sp - 2] = mk_u32(a.as_int().to_u32() >> (b.as_int().to_u32() & 31))
                 } else {
-                    sync(mut cx, sp, pc)
-                    cx.stack[sp - 2] = js_shr_slow(mut cx, a, b)?
+                    sync(mut cx, move st, move code, sp, pc)
+                    let r = js_shr_slow(mut cx, a, b)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
+                    st[sp - 2] = r
                 }
                 sp -= 1
             },
             OP_eq => {
-                let a = cx.stack[sp - 2]
-                let b = cx.stack[sp - 1]
+                let a = st[sp - 2]
+                let b = st[sp - 1]
                 if both_int(a, b) {
-                    cx.stack[sp - 2] = mk_bool((a == b) != false)
+                    st[sp - 2] = mk_bool((a == b) != false)
                 } else if a.is_number() && b.is_number() {
-                    cx.stack[sp - 2] = mk_bool((a.num() == b.num()) != false)
+                    st[sp - 2] = mk_bool((a.num() == b.num()) != false)
                 } else {
-                    sync(mut cx, sp, pc)
-                    cx.stack[sp - 2] = js_eq_slow(mut cx, a, b, false)?
+                    sync(mut cx, move st, move code, sp, pc)
+                    let r = js_eq_slow(mut cx, a, b, false)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
+                    st[sp - 2] = r
                 }
                 sp -= 1
             },
             OP_neq => {
-                let a = cx.stack[sp - 2]
-                let b = cx.stack[sp - 1]
+                let a = st[sp - 2]
+                let b = st[sp - 1]
                 if both_int(a, b) {
-                    cx.stack[sp - 2] = mk_bool((a == b) != true)
+                    st[sp - 2] = mk_bool((a == b) != true)
                 } else if a.is_number() && b.is_number() {
-                    cx.stack[sp - 2] = mk_bool((a.num() == b.num()) != true)
+                    st[sp - 2] = mk_bool((a.num() == b.num()) != true)
                 } else {
-                    sync(mut cx, sp, pc)
-                    cx.stack[sp - 2] = js_eq_slow(mut cx, a, b, true)?
+                    sync(mut cx, move st, move code, sp, pc)
+                    let r = js_eq_slow(mut cx, a, b, true)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
+                    st[sp - 2] = r
                 }
                 sp -= 1
             },
             OP_strict_eq => {
-                let a = cx.stack[sp - 2]
-                let b = cx.stack[sp - 1]
+                let a = st[sp - 2]
+                let b = st[sp - 1]
                 let r = if both_int(a, b) { a == b } else if a.is_number() && b.is_number() { a.num() == b.num() } else { a == b || js_strict_eq(mut cx, a, b) }
-                cx.stack[sp - 2] = mk_bool(r != false)
+                st[sp - 2] = mk_bool(r != false)
                 sp -= 1
             },
             OP_strict_neq => {
-                let a = cx.stack[sp - 2]
-                let b = cx.stack[sp - 1]
+                let a = st[sp - 2]
+                let b = st[sp - 1]
                 let r = if both_int(a, b) { a == b } else if a.is_number() && b.is_number() { a.num() == b.num() } else { a == b || js_strict_eq(mut cx, a, b) }
-                cx.stack[sp - 2] = mk_bool(r != true)
+                st[sp - 2] = mk_bool(r != true)
                 sp -= 1
             },
             OP_inc => {
-                let a = cx.stack[sp - 1]
+                let a = st[sp - 1]
                 if a.is_int() && a.as_int() != 2147483647 {
-                    cx.stack[sp - 1] = mk_int(a.as_int() + 1)
+                    st[sp - 1] = mk_int(a.as_int() + 1)
                 } else {
-                    sync(mut cx, sp, pc)
-                    cx.stack[sp - 1] = js_unary_arith_slow(mut cx, op, a)?
+                    sync(mut cx, move st, move code, sp, pc)
+                    let r = js_unary_arith_slow(mut cx, op, a)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
+                    st[sp - 1] = r
                 }
             },
             OP_post_inc => {
-                let a = cx.stack[sp - 1]
+                let a = st[sp - 1]
                 if a.is_int() && a.as_int() != 2147483647 {
-                    cx.stack[sp] = mk_int(a.as_int() + 1)
+                    st[sp] = mk_int(a.as_int() + 1)
                 } else {
-                    sync(mut cx, sp, pc)
+                    sync(mut cx, move st, move code, sp, pc)
                     let r = js_post_inc_slow(mut cx, op, a)?
-                    cx.stack[sp - 1] = r.0
-                    cx.stack[sp] = r.1
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
+                    st[sp - 1] = r.0
+                    st[sp] = r.1
                 }
                 sp += 1
             },
             OP_inc_loc => {
-                let at = bp + cx.code[pc].to_u32()
+                let at = bp + code[pc].to_u32()
                 pc += 1
-                let a = cx.stack[at]
+                let a = st[at]
                 if a.is_int() && a.as_int() != 2147483647 {
-                    cx.stack[at] = mk_int(a.as_int() + 1)
+                    st[at] = mk_int(a.as_int() + 1)
                 } else {
-                    sync(mut cx, sp, pc)
-                    cx.stack[at] = js_unary_arith_slow(mut cx, OP_inc, a)?
+                    sync(mut cx, move st, move code, sp, pc)
+                    let r = js_unary_arith_slow(mut cx, OP_inc, a)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
+                    st[at] = r
                 }
             },
             OP_dec => {
-                let a = cx.stack[sp - 1]
+                let a = st[sp - 1]
                 if a.is_int() && a.as_int() != -2147483648 {
-                    cx.stack[sp - 1] = mk_int(a.as_int() - 1)
+                    st[sp - 1] = mk_int(a.as_int() - 1)
                 } else {
-                    sync(mut cx, sp, pc)
-                    cx.stack[sp - 1] = js_unary_arith_slow(mut cx, op, a)?
+                    sync(mut cx, move st, move code, sp, pc)
+                    let r = js_unary_arith_slow(mut cx, op, a)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
+                    st[sp - 1] = r
                 }
             },
             OP_post_dec => {
-                let a = cx.stack[sp - 1]
+                let a = st[sp - 1]
                 if a.is_int() && a.as_int() != -2147483648 {
-                    cx.stack[sp] = mk_int(a.as_int() - 1)
+                    st[sp] = mk_int(a.as_int() - 1)
                 } else {
-                    sync(mut cx, sp, pc)
+                    sync(mut cx, move st, move code, sp, pc)
                     let r = js_post_inc_slow(mut cx, op, a)?
-                    cx.stack[sp - 1] = r.0
-                    cx.stack[sp] = r.1
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
+                    st[sp - 1] = r.0
+                    st[sp] = r.1
                 }
                 sp += 1
             },
             OP_dec_loc => {
-                let at = bp + cx.code[pc].to_u32()
+                let at = bp + code[pc].to_u32()
                 pc += 1
-                let a = cx.stack[at]
+                let a = st[at]
                 if a.is_int() && a.as_int() != -2147483648 {
-                    cx.stack[at] = mk_int(a.as_int() - 1)
+                    st[at] = mk_int(a.as_int() - 1)
                 } else {
-                    sync(mut cx, sp, pc)
-                    cx.stack[at] = js_unary_arith_slow(mut cx, OP_dec, a)?
+                    sync(mut cx, move st, move code, sp, pc)
+                    let r = js_unary_arith_slow(mut cx, OP_dec, a)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
+                    st[at] = r
                 }
             },
             OP_add_loc => {
-                let at = bp + cx.code[pc].to_u32()
+                let at = bp + code[pc].to_u32()
                 pc += 1
-                let a = cx.stack[at]
-                let b = cx.stack[sp - 1]
+                let a = st[at]
+                let b = st[sp - 1]
                 if both_int(a, b) {
-                    cx.stack[at] = mk_i64(a.as_int().to_i64() + b.as_int().to_i64())
+                    st[at] = mk_i64(a.as_int().to_i64() + b.as_int().to_i64())
                 } else if a.is_number() && b.is_number() {
-                    cx.stack[at] = mk_f64(a.num() + b.num())
+                    st[at] = mk_f64(a.num() + b.num())
                 } else {
-                    sync(mut cx, sp, pc)
-                    cx.stack[at] = js_add_slow(mut cx, a, b)?
+                    sync(mut cx, move st, move code, sp, pc)
+                    let r = js_add_slow(mut cx, a, b)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
+                    st[at] = r
                 }
                 sp -= 1
             },
             OP_neg => {
-                let a = cx.stack[sp - 1]
+                let a = st[sp - 1]
                 if a.is_int() && a.as_int() != 0 {
-                    cx.stack[sp - 1] = mk_i64(0 - a.as_int().to_i64())
+                    st[sp - 1] = mk_i64(0 - a.as_int().to_i64())
                 } else if a.is_number() {
-                    cx.stack[sp - 1] = mk_f64(-a.num())
+                    st[sp - 1] = mk_f64(-a.num())
                 } else {
-                    sync(mut cx, sp, pc)
-                    cx.stack[sp - 1] = js_unary_arith_slow(mut cx, op, a)?
+                    sync(mut cx, move st, move code, sp, pc)
+                    let r = js_unary_arith_slow(mut cx, op, a)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
+                    st[sp - 1] = r
                 }
             },
             OP_plus => {
-                let a = cx.stack[sp - 1]
+                let a = st[sp - 1]
                 if !a.is_number() {
-                    sync(mut cx, sp, pc)
-                    cx.stack[sp - 1] = js_unary_arith_slow(mut cx, op, a)?
+                    sync(mut cx, move st, move code, sp, pc)
+                    let r = js_unary_arith_slow(mut cx, op, a)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
+                    st[sp - 1] = r
                 }
             },
             OP_not => {
-                let a = cx.stack[sp - 1]
+                let a = st[sp - 1]
                 if a.is_int() {
-                    cx.stack[sp - 1] = mk_int(~a.as_int())
+                    st[sp - 1] = mk_int(~a.as_int())
                 } else {
-                    sync(mut cx, sp, pc)
-                    cx.stack[sp - 1] = js_not_slow(mut cx, a)?
+                    sync(mut cx, move st, move code, sp, pc)
+                    let r = js_not_slow(mut cx, a)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
+                    st[sp - 1] = r
                 }
             },
             OP_lnot => {
-                let v = cx.stack[sp - 1]
-                cx.stack[sp - 1] = mk_bool(if v.is_bool() { v == FALSE } else { !js_to_bool(cx, v) })
+                let v = st[sp - 1]
+                st[sp - 1] = mk_bool(if v.is_bool() { v == FALSE } else { !js_to_bool(cx, v) })
             },
             OP_is_undefined_or_null => {
-                cx.stack[sp - 1] = mk_bool(cx.stack[sp - 1].is_nullish())
+                st[sp - 1] = mk_bool(st[sp - 1].is_nullish())
             },
             OP_is_undefined => {
-                cx.stack[sp - 1] = mk_bool(cx.stack[sp - 1].is_undef())
+                st[sp - 1] = mk_bool(st[sp - 1].is_undef())
             },
             OP_is_null => {
-                cx.stack[sp - 1] = mk_bool(cx.stack[sp - 1].is_null())
+                st[sp - 1] = mk_bool(st[sp - 1].is_null())
             },
             OP_typeof_is_undefined => {
-                cx.stack[sp - 1] = mk_bool(js_operator_typeof(cx, cx.stack[sp - 1]) == A_undefined)
+                st[sp - 1] = mk_bool(js_operator_typeof(cx, st[sp - 1]) == A_undefined)
             },
             OP_typeof_is_function => {
-                cx.stack[sp - 1] = mk_bool(js_operator_typeof(cx, cx.stack[sp - 1]) == A_function)
+                st[sp - 1] = mk_bool(js_operator_typeof(cx, st[sp - 1]) == A_function)
             },
             OP_get_field => {
-                let atom = code_u32(cx, pc)
+                let atom = code_u32(code, pc)
                 pc += 4
-                let o = cx.stack[sp - 1]
+                let o = st[sp - 1]
                 let v = get_field_fast(cx, o, atom)
                 if v.is_uninit() {
-                    sync(mut cx, sp, pc)
+                    sync(mut cx, move st, move code, sp, pc)
                     v = js_get_field_slow(mut cx, o, atom)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
                 }
-                cx.stack[sp - 1] = v
+                st[sp - 1] = v
             },
             OP_get_field2 => {
-                let atom = code_u32(cx, pc)
+                let atom = code_u32(code, pc)
                 pc += 4
-                let o = cx.stack[sp - 1]
+                let o = st[sp - 1]
                 let v = get_field_fast(cx, o, atom)
                 if v.is_uninit() {
-                    sync(mut cx, sp, pc)
+                    sync(mut cx, move st, move code, sp, pc)
                     v = js_get_field_slow(mut cx, o, atom)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
                 }
-                cx.stack[sp] = v
+                st[sp] = v
                 sp += 1
             },
             OP_get_length => {
-                let o = cx.stack[sp - 1]
+                let o = st[sp - 1]
                 let v = if o.is_str() { mk_u32(cx.str_len(o)) } else if cx.class_of(o) == CL_ARRAY { prop_value(cx, o.payload(), 0) } else { UNINIT }
                 if v.is_uninit() {
-                    sync(mut cx, sp, pc)
+                    sync(mut cx, move st, move code, sp, pc)
                     v = js_get_field_slow(mut cx, o, A_length)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
                 }
-                cx.stack[sp - 1] = v
+                st[sp - 1] = v
             },
             OP_put_field => {
-                let atom = code_u32(cx, pc)
+                let atom = code_u32(code, pc)
                 pc += 4
-                let o = cx.stack[sp - 2]
-                let v = cx.stack[sp - 1]
+                let o = st[sp - 2]
+                let v = st[sp - 1]
                 if !put_field_fast(mut cx, o, atom, v) {
-                    sync(mut cx, sp, pc)
+                    sync(mut cx, move st, move code, sp, pc)
                     js_put_field_slow(mut cx, o, atom, v)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
                 }
                 sp -= 2
             },
             OP_define_field => {
-                let atom = code_u32(cx, pc)
+                let atom = code_u32(code, pc)
                 pc += 4
-                sync(mut cx, sp, pc)
+                sync(mut cx, move st, move code, sp, pc)
                 js_define_field(mut cx, cx.stack[sp - 2], atom, cx.stack[sp - 1])?
+                st = std.mem.take(mut cx.stack)
+                code = std.mem.take(mut cx.code)
                 sp -= 1
             },
             OP_get_array_el => {
-                let o = cx.stack[sp - 2]
-                let k = cx.stack[sp - 1]
+                let o = st[sp - 2]
+                let k = st[sp - 1]
                 let v = get_el_fast(cx, o, k)
                 if v.is_uninit() {
-                    sync(mut cx, sp, pc)
+                    sync(mut cx, move st, move code, sp, pc)
                     v = js_get_property_value(mut cx, o, k)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
                 }
                 sp -= 1
-                cx.stack[sp - 1] = v
+                st[sp - 1] = v
             },
             OP_get_array_el2 => {
-                let o = cx.stack[sp - 2]
-                let k = cx.stack[sp - 1]
+                let o = st[sp - 2]
+                let k = st[sp - 1]
                 let v = get_el_fast(cx, o, k)
                 if v.is_uninit() {
-                    sync(mut cx, sp, pc)
+                    sync(mut cx, move st, move code, sp, pc)
                     v = js_get_property_value(mut cx, o, k)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
                 }
-                cx.stack[sp - 1] = v
+                st[sp - 1] = v
             },
             OP_put_array_el => {
-                let o = cx.stack[sp - 3]
-                let k = cx.stack[sp - 2]
-                let v = cx.stack[sp - 1]
+                let o = st[sp - 3]
+                let k = st[sp - 2]
+                let v = st[sp - 1]
                 if !put_el_fast(mut cx, o, k, v) {
-                    sync(mut cx, sp, pc)
+                    sync(mut cx, move st, move code, sp, pc)
                     let _ = js_set_property_value(mut cx, o, k, v, PF_THROW_STRICT)?
+                    st = std.mem.take(mut cx.stack)
+                    code = std.mem.take(mut cx.code)
                 }
                 sp -= 3
             },
             OP_call0 | OP_call1 | OP_call2 | OP_call3 => {
                 let n = (op - OP_call0).to_u32()
-                sync(mut cx, sp, pc)
+                sync(mut cx, move st, move code, sp, pc)
                 let _ = js_begin_call(mut cx, cx.stack[sp - n - 1], UNDEFINED, n, sp - n - 1, 0)?
                 break
             },
             OP_call => {
-                let n = code_u16(cx, pc)
+                let n = code_u16(code, pc)
                 pc += 2
-                sync(mut cx, sp, pc)
+                sync(mut cx, move st, move code, sp, pc)
                 let _ = js_begin_call(mut cx, cx.stack[sp - n - 1], UNDEFINED, n, sp - n - 1, 0)?
                 break
             },
             OP_call_method => {
-                let n = code_u16(cx, pc)
+                let n = code_u16(code, pc)
                 pc += 2
-                sync(mut cx, sp, pc)
+                sync(mut cx, move st, move code, sp, pc)
                 let _ = js_begin_call(mut cx, cx.stack[sp - n - 1], cx.stack[sp - n - 2], n, sp - n - 2, 0)?
                 break
             },
             OP_tail_call | OP_tail_call_method => {
-                let n = code_u16(cx, pc)
+                let n = code_u16(code, pc)
                 pc += 2
-                sync(mut cx, sp, pc)
+                sync(mut cx, move st, move code, sp, pc)
                 let this = if op == OP_tail_call { UNDEFINED } else { cx.stack[sp - n - 2] }
                 let x = js_begin_call(mut cx, cx.stack[sp - n - 1], this, n, sp - n - 1, FR_TAIL)?
                 if !x.is_uninit() { return x }
                 break
             },
             OP_call_constructor => {
-                let n = code_u16(cx, pc)
+                let n = code_u16(code, pc)
                 pc += 2
-                sync(mut cx, sp, pc)
+                sync(mut cx, move st, move code, sp, pc)
                 js_begin_construct(mut cx, cx.stack[sp - n - 2], cx.stack[sp - n - 1], n, sp - n - 2)?
                 break
             },
             OP_return | OP_return_undef => {
-                let r = if op == OP_return { cx.stack[sp - 1] } else { UNDEFINED }
-                sync(mut cx, sp, pc)
+                let r = if op == OP_return { st[sp - 1] } else { UNDEFINED }
+                sync(mut cx, move st, move code, sp, pc)
                 let x = js_end_call(mut cx, r)
                 if !x.is_uninit() { return x }
                 break
             },
             OP_initial_yield | OP_yield | OP_yield_star | OP_async_yield_star | OP_await | OP_return_async => {
-                sync(mut cx, sp, pc)
+                sync(mut cx, move st, move code, sp, pc)
                 return js_suspend(mut cx, op)
             },
             _ => {
-                sync(mut cx, sp, pc)
+                sync(mut cx, move st, move code, sp, pc)
                 js_run_slow(mut cx, op)?
                 break
             },
