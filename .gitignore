@@ -1,6 +1,6 @@
-ref/
-logs/
-out/
+ref
+logs
+out
 .blood/
 *.o
 .DS_Store
