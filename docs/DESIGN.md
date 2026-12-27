@@ -161,7 +161,15 @@ Buffer bytes count towards `cx.mem_limit`. A size over the limit, or one that ca
 
 ### Shared memory
 
-A SharedArrayBuffer is shared between objects and realms of one `Rt`, not between threads. Blood has no memory with atomic read-modify-write that threads can share without `Unsafe`: `std.sync.Shared` is linear and cannot be in an `Rt`, and `std.SharedReadWriteMap` needs a file and has only loads and stores. So Atomics operations are plain ones, `Atomics.notify` only finds `Atomics.waitAsync` calls of the same `Rt`, and `Atomics.wait` on an equal value always ends with "timed-out", or runs until it is interrupted.
+Each thread has its own `Rt`. The memory of SharedArrayBuffers that several threads use is outside of it, in blocks of `std.sync.Atomic<u64>` words that a `SharedMemory` holds (`engine/shared.blood`). `std.sync.Shared` is linear, so it cannot be a field of `Rt`. The engine reaches the blocks through three operations of `Host`: `shared` (one request: create, free, access an element, send to another runtime, wait, notify), `shared_load` and `shared_store` (runs of bytes).
+
+- An embedder with threads makes a `SharedMemory.new()` for its first runtime and `m.share()` for each other one, and its `Host` layer passes the three operations on to it. Without that, the defaults answer 0 and a SharedArrayBuffer is an ordinary buffer shared inside one `Rt`.
+- `ABuf.shm` is the block's slot in the runtime's `SharedMemory`, or 0. Then `data` is empty, `shm_len` is the byte length, and `View.count` stays 0, so the fast paths of typed arrays never see such a buffer and cost nothing extra. Use `abuf_len` and `js_typed_array_count` for lengths, and `buffer_load`, `buffer_store`, `buffer_bytes` and `buffer_put` for the contents.
+- An access inside a word is one atomic operation; elements of 1, 2 and 4 bytes use compare-and-exchange on their word. Ordinary loads and stores are relaxed, those of `Atomics` sequentially consistent. Only a DataView can cross words, and it goes byte by byte.
+- `js_write_object` with `WRITE_OBJ_SAB` puts a ticket for the block in the bytes. A ticket is good for one read. `js_shared_buffer_send` and `js_shared_buffer_receive` do the same for one buffer.
+- A growable buffer has its maximum size from the start. As in C, `grow` changes the length only for the runtime that calls it.
+- The collector has no `Host`, so the slots of dead buffers wait in `cx.ext.buf.shm_free` until the next buffer is made.
+- Waiters are in one list under one lock. A blocked `Atomics.wait` sleeps on a semaphore of its thread, in slices, and polls for interrupts. After `Atomics.notify`, `SharedMemory.take_wakes` has the threads whose `Atomics.waitAsync` is done: the embedder wakes their event loops.
 
 `Atomics.wait` throws unless the embedder calls `js_set_can_block(mut cx, true)`. An embedder that uses `Atomics.waitAsync` calls `js_atomics_poll_waiters` in its event loop.
 

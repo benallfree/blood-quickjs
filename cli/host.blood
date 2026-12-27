@@ -248,7 +248,7 @@ priv fn os_call(mut cx: js.Rt, st: std.sync.Mutex<CliState>, id: u32, args: js.A
     }
 }
 
-fn js_print(mut cx: js.Rt, st: std.sync.Mutex<CliState>, args: js.Args) -> js.Val needs { std.os.FdAtSys } {
+fn js_print(mut cx: js.Rt, st: std.sync.Mutex<CliState>, args: js.Args) -> js.Val needs { js.Host, std.os.FdAtSys } {
     let line = std.bytes.Bytes.new()
     for i in 0..args.n {
         if i != 0 { line.push_byte(' ') }

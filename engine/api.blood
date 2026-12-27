@@ -157,7 +157,7 @@ pub fn js_take_error(mut cx: Rt) -> Val {
 pub fn js_error_is_interrupt(cx: Rt) -> bool { js_has_exception(cx) && cx.exc_uncatchable }
 /// An exception as text: for an error object the message, then the stack with files and lines.
 /// Runs no JavaScript.
-pub fn js_error_text(mut cx: Rt, e: Val) -> str {
+pub fn js_error_text(mut cx: Rt, e: Val) -> str needs { Host } {
     let b = js_print_value(mut cx, e, PrintOptions {})
     std.text.from_utf8_lossy(b.view_of())
 }

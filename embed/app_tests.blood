@@ -11,7 +11,7 @@ fn eval_text2(mut cx: js.Rt, src: str) -> str needs { js.Host } fails { js.Throw
     js.js_to_text(mut cx, v)?
 }
 /// The first line of the pending exception.
-fn failure(mut cx: js.Rt) -> str {
+fn failure(mut cx: js.Rt) -> str needs { js.Host } {
     let e = js.js_take_error(mut cx)
     let t = js.js_error_text(mut cx, e)
     t.lines()[0].clone()

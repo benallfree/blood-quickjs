@@ -30,7 +30,7 @@ fn run_script(src: [str], stress: bool) -> str {
         if o is .Ok(v) { cx.text(v) } else { test_failure(mut cx) }
     }
 }
-fn test_failure(mut cx: Rt) -> str {
+fn test_failure(mut cx: Rt) -> str needs { Host } {
     let e = cx.take_exc()
     let b = js_print_value(mut cx, e, PrintOptions {})
     "Uncaught ${std.text.from_utf8_lossy(b.view_of())}"

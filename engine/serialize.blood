@@ -4,8 +4,8 @@ namespace js
 // for byte the same as in C; compiled code can only be read by the engine that wrote it.
 
 pub const WRITE_OBJ_BYTECODE: u32 = 1
-/// Allows SharedArrayBuffer. The bytes refer to the memory: read them in the same runtime, while
-/// the SharedArrayBuffer is alive.
+/// Allows SharedArrayBuffer. The bytes refer to the memory. If the host shares memory between
+/// threads, read them once, in any runtime; else in the same runtime, while the buffer is alive.
 pub const WRITE_OBJ_SAB: u32 = 4
 /// Allows objects that occur more than once, and cycles.
 pub const WRITE_OBJ_REFERENCE: u32 = 8
@@ -34,6 +34,8 @@ const BC_TAG_OBJECT_VALUE: u8 = 18
 const BC_TAG_OBJECT_REFERENCE: u8 = 19
 
 const BC_VERSION: u8 = 5
+/// Marks the ticket of a block of shared memory; else the number is an index in `bufs`.
+const SHARED_TICKET: u64 = 1u64 << 63
 
 struct BCWriter {
     out: Vec<u8> = []
@@ -49,6 +51,8 @@ struct BCWriter {
     /// The objects being written, without it.
     path: Vec<u32> = []
     level: u32 = 0
+    /// Where the blocks of shared memory are in `out`, and their buffers.
+    shared: Vec<(u64, u32)> = []
 }
 
 fn BCWriter.leb128(mut s: BCWriter, v: u32) {
@@ -280,23 +284,25 @@ fn js_write_typed_array(mut cx: Rt, mut s: BCWriter, o: u32) fails { Throw } {
     let v = cx.ext.buf.views[view_of(cx, o)]
     s.out.push(BC_TAG_TYPED_ARRAY)
     s.out.push((cx.objs[o].class - CL_UINT8C_ARRAY).to_u8())
-    s.leb128(v.count)
+    s.leb128(js_typed_array_count(cx, o))
     s.leb128(v.offset)
     js_write_object_rec(mut cx, mut s, mk_obj(cx.objs[o].b))?
 }
 fn write_buffer_sizes(cx: Rt, mut s: BCWriter, b: u32) {
-    s.leb128(cx.ext.buf.bufs[b].data.len().to_u32())
+    s.leb128(abuf_len(cx, b).to_u32())
     s.leb128(cx.ext.buf.bufs[b].max_len.to_u32())
 }
 fn js_write_array_buffer(mut cx: Rt, mut s: BCWriter, o: u32) fails { Throw } {
     let b = abuf_of(cx, o)
     if cx.ext.buf.bufs[b].detached { fail js_throw_type_error_detached_array_buffer(mut cx) }
-    js_buffer_check_memory(mut cx, s.out.len() + cx.ext.buf.bufs[b].data.len())?
+    js_buffer_check_memory(mut cx, s.out.len() + abuf_len(cx, b))?
     s.out.push(BC_TAG_ARRAY_BUFFER)
     write_buffer_sizes(cx, mut s, b)
     s.out.push_bytes(cx.ext.buf.bufs[b].data)
 }
 fn js_write_shared_array_buffer(cx: Rt, mut s: BCWriter, o: u32) {
+    // a block of shared memory gets its ticket at the end, when nothing can fail any more
+    if cx.ext.buf.bufs[abuf_of(cx, o)].shm != 0 { s.shared.push((s.out.len(), abuf_of(cx, o))) }
     let b = abuf_of(cx, o)
     s.out.push(BC_TAG_SHARED_ARRAY_BUFFER)
     write_buffer_sizes(cx, mut s, b)
@@ -389,7 +395,7 @@ fn js_write_object_value(mut cx: Rt, mut s: BCWriter, o: u32) fails { Throw } {
 
 /// The bytes of `obj`: a value, or with `WRITE_OBJ_BYTECODE` also the result of an
 /// `EVAL_COMPILE_ONLY` evaluation. `flags`: `WRITE_OBJ_*`. Runs no JavaScript.
-pub fn js_write_object(mut cx: Rt, obj: Val, flags: u32) -> Vec<u8> fails { Throw } {
+pub fn js_write_object(mut cx: Rt, obj: Val, flags: u32) -> Vec<u8> needs { Host } fails { Throw } {
     let s = BCWriter {
         allow_bytecode: (flags & WRITE_OBJ_BYTECODE) != 0,
         allow_sab: (flags & WRITE_OBJ_SAB) != 0,
@@ -400,6 +406,15 @@ pub fn js_write_object(mut cx: Rt, obj: Val, flags: u32) -> Vec<u8> fails { Thro
     let r = try js_write_object_rec(mut cx, mut s, obj)
     cx.depth = depth
     if r is .Err(_) { fail Throw {} }
+    for (from, b) in s.shared {
+        // after the tag and two numbers
+        let at = from + 1
+        for _ in 0..2 {
+            while s.out[at] >= 0x80 { at += 1 }
+            at += 1
+        }
+        s.out.put_u64_le(at, SHARED_TICKET | Host.shared(.Send { slot: cx.ext.buf.bufs[b].shm }))
+    }
     // the table of atoms comes first
     let body = std.mem.take(mut s.out)
     s.out.push(BC_VERSION)
@@ -681,11 +696,16 @@ fn js_read_array_buffer(mut cx: Rt, buf: [u8], mut s: BCReader) -> Val fails { T
     s.at += len
     obj
 }
-fn js_read_shared_array_buffer(mut cx: Rt, buf: [u8], mut s: BCReader) -> Val fails { Throw } {
+fn js_read_shared_array_buffer(mut cx: Rt, buf: [u8], mut s: BCReader) -> Val needs { Host } fails { Throw } {
     let (len, max) = read_buffer_sizes(mut cx, buf, mut s)?
     let b = bc_get_u64(mut cx, buf, mut s)?
+    if (b & SHARED_TICKET) != 0 {
+        let obj = js_shared_buffer_receive(mut cx, b & ~SHARED_TICKET, len, max)?
+        bc_add_object_ref(mut s, obj.obj())
+        return obj
+    }
     // the object it was written from may be gone
-    if b == 0 || b >= cx.ext.buf.bufs.len() || cx.ext.buf.bufs[b].refs == 0 || !cx.ext.buf.bufs[b].shared || cx.ext.buf.bufs[b].max_len != max || cx.ext.buf.bufs[b].data.len() < len {
+    if b == 0 || b >= cx.ext.buf.bufs.len() || cx.ext.buf.bufs[b].refs == 0 || !cx.ext.buf.bufs[b].shared || cx.ext.buf.bufs[b].max_len != max || abuf_len(cx, b.to_u32()) < len {
         fail cx.type_error("invalid array buffer")
     }
     let obj = js_new_object_class(mut cx, CL_SHARED_ARRAY_BUFFER)

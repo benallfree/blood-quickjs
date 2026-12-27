@@ -10,13 +10,19 @@ pub struct BufExt {
     pub views: Vec<View> = [View {}]
     pub views_free: Vec<u32> = []
     pub waiters: Vec<AsyncWaiter> = []
+    /// Slots of dead shared buffers, for `shared_flush`.
+    pub shm_free: Vec<u32> = []
     /// `Atomics.wait` may block.
     pub can_block: bool = false
 }
 
 pub struct ABuf {
-    /// Its length is the byte length: 0 when detached.
+    /// Its length is the byte length: 0 when detached. Empty when `shm` is not 0.
     pub data: Vec<u8> = []
+    /// Slot in the `SharedMemory` of the host, when other threads can use the memory; or 0.
+    pub shm: u32 = 0
+    /// The byte length then. As in C, a buffer that grows does so only for its own runtime.
+    pub shm_len: u32 = 0
     /// -1: not resizable.
     pub max_len: i64 = -1
     pub detached: bool = false
@@ -36,7 +42,8 @@ pub struct View {
     pub offset: u32 = 0
     /// In bytes.
     pub length: u32 = 0
-    /// Elements of a typed array now: 0 when the buffer is detached or too short.
+    /// Elements of a typed array now: 0 when the buffer is detached or too short, and always 0 when
+    /// other threads can use the memory, which keeps the fast paths away: see `js_typed_array_count`.
     pub count: u32 = 0
     /// log2 of the element size.
     pub shift: u8 = 0
@@ -61,6 +68,16 @@ pub fn view_of(cx: Rt, o: u32) -> u32 { cx.objs[o].a }
 @inline(always)
 pub fn view_abuf(cx: Rt, o: u32) -> u32 { cx.objs[cx.objs[o].b].a }
 
+/// The byte length of a buffer.
+@inline(always)
+pub fn abuf_len(cx: Rt, b: u32) -> u64 {
+    if cx.ext.buf.bufs[b].shm != 0 { cx.ext.buf.bufs[b].shm_len.to_u64() } else { cx.ext.buf.bufs[b].data.len() }
+}
+/// Gives the host the memory of dead shared buffers back.
+pub fn shared_flush(mut cx: Rt) needs { Host } {
+    while cx.ext.buf.shm_free.try_pop() is .Some(slot) { let _ = Host.shared(.Free { slot }) }
+}
+
 /// Room for `len` more bytes under `cx.mem_limit`?
 pub fn js_buffer_check_memory(mut cx: Rt, len: u64) fails { Throw } {
     if cx.mem_limit != 0 && cx.live_bytes + cx.alloc + len > cx.mem_limit { fail cx.out_of_memory() }
@@ -79,6 +96,13 @@ pub fn abuf_attach(mut cx: Rt, h: u32, move data: Vec<u8>, max_len: i64, shared:
     }
     cx.objs[h].a = i
 }
+/// Makes the block in `slot` the memory of SharedArrayBuffer object `h`.
+pub fn abuf_attach_shared(mut cx: Rt, h: u32, slot: u32, len: u64, max_len: i64) {
+    abuf_attach(mut cx, h, [], max_len, true)
+    let b = cx.objs[h].a
+    cx.ext.buf.bufs[b].shm = slot
+    cx.ext.buf.bufs[b].shm_len = len.to_u32()
+}
 /// Makes buffer object `h` use the memory `b` of another SharedArrayBuffer.
 pub fn abuf_share(mut cx: Rt, h: u32, b: u32) {
     cx.ext.buf.bufs[b].refs += 1
@@ -93,7 +117,7 @@ pub fn typed_array_init(mut cx: Rt, o: u32, buffer: u32, offset: u64, len: u64, 
     let next = cx.ext.buf.bufs[b].first
     let v = View {
         obj: o, buf: b, offset: offset.to_u32(), length: (len << shift.to_u64()).to_u32(),
-        count: if class == CL_DATAVIEW { 0 } else { len.to_u32() }, shift, track_rab, next,
+        count: if class == CL_DATAVIEW || cx.ext.buf.bufs[b].shm != 0 { 0 } else { len.to_u32() }, shift, track_rab, next,
     }
     let i: u32 = 0
     if cx.ext.buf.views_free.try_pop() is .Some(k) {
@@ -128,6 +152,7 @@ pub fn buffer_free_obj(mut cx: Rt, h: u32) {
             cx.ext.buf.views[v].next = 0
             v = next
         }
+        if cx.ext.buf.bufs[i].shm != 0 { cx.ext.buf.shm_free.push(cx.ext.buf.bufs[i].shm) }
         cx.ext.buf.bufs[i] = ABuf {}
         cx.ext.buf.bufs_free.push(i)
         return
@@ -143,7 +168,7 @@ pub fn buffer_free_obj(mut cx: Rt, h: u32) {
 /// Bytes held by the buffers.
 pub fn buffer_live_bytes(cx: Rt) -> u64 {
     let n: u64 = 0
-    for i in 1..cx.ext.buf.bufs.len() { n += cx.ext.buf.bufs[i].data.len() }
+    for i in 1..cx.ext.buf.bufs.len() { n += abuf_len(cx, i.to_u32()) }
     n
 }
 /// Marks what the waiters of `Atomics.waitAsync` hold.
@@ -156,7 +181,8 @@ pub fn buffer_mark_roots(mut cx: Rt) {
 
 /// Sets the lengths of all views after the length of buffer `b` changed.
 pub fn js_array_buffer_update_typed_arrays(mut cx: Rt, b: u32) {
-    let len = cx.ext.buf.bufs[b].data.len()
+    let shm = cx.ext.buf.bufs[b].shm != 0
+    let len = abuf_len(cx, b)
     let i = cx.ext.buf.bufs[b].first
     while i != 0 {
         let v = cx.ext.buf.views[i]
@@ -164,21 +190,33 @@ pub fn js_array_buffer_update_typed_arrays(mut cx: Rt, b: u32) {
         if cx.objs[v.obj].class == CL_DATAVIEW {
             if v.track_rab { cx.ext.buf.views[i].length = if offset < len { (len - offset).to_u32() } else { 0 } }
         } else {
-            let count: u64 = 0
-            if v.track_rab {
-                if len >= offset + (1u64 << v.shift.to_u64()) { count = (len - offset) >> v.shift.to_u64() }
-            } else if len >= offset + v.length.to_u64() {
-                count = v.length.to_u64() >> v.shift.to_u64()
-            }
-            cx.ext.buf.views[i].count = count.to_u32()
+            cx.ext.buf.views[i].count = if shm { 0 } else { view_count(v, len) }
         }
         i = v.next
     }
 }
 
+/// Elements of typed array `v` on a buffer of `len` bytes.
+fn view_count(v: View, len: u64) -> u32 {
+    let offset = v.offset.to_u64()
+    if v.track_rab {
+        if len >= offset + (1u64 << v.shift.to_u64()) { return ((len - offset) >> v.shift.to_u64()).to_u32() }
+    } else if len >= offset + v.length.to_u64() {
+        return v.length >> v.shift.to_u32()
+    }
+    0
+}
 /// Number of elements now: 0 when the buffer is detached or the array is out of bounds.
 @inline(always)
-pub fn js_typed_array_count(cx: Rt, o: u32) -> u32 { cx.ext.buf.views[cx.objs[o].a].count }
+pub fn js_typed_array_count(cx: Rt, o: u32) -> u32 {
+    let n = cx.ext.buf.views[cx.objs[o].a].count
+    if n != 0 { n } else { shared_count(cx, o) }
+}
+fn shared_count(cx: Rt, o: u32) -> u32 {
+    let v = cx.ext.buf.views[cx.objs[o].a]
+    if cx.ext.buf.bufs[v.buf].shm == 0 { return 0 }
+    view_count(v, cx.ext.buf.bufs[v.buf].shm_len.to_u64())
+}
 /// The buffer is immutable.
 @inline(always)
 pub fn js_typed_array_is_immutable(cx: Rt, o: u32) -> bool { cx.ext.buf.bufs[cx.ext.buf.views[cx.objs[o].a].buf].immutable }
@@ -210,7 +248,8 @@ fn load_number(cx: Rt, class: u16, b: u32, at: u64) -> Val {
     }
 }
 /// The element of type `class` at byte `at` of buffer `b`.
-pub fn buffer_load(mut cx: Rt, class: u16, b: u32, at: u64) -> Val {
+pub fn buffer_load(mut cx: Rt, class: u16, b: u32, at: u64) -> Val needs { Host } {
+    if cx.ext.buf.bufs[b].shm != 0 { return element_value(mut cx, class, buffer_load_raw(cx, typed_array_size_log2(class), b, at)) }
     if js_typed_array_is_bigint(class) {
         let v = std.bytes.load_u64_le(cx.ext.buf.bufs[b].data, at)
         return if class == CL_BIG_INT64_ARRAY { js_new_big_int64(mut cx, v.to_i64()) } else { js_new_big_uint64(mut cx, v) }
@@ -219,7 +258,16 @@ pub fn buffer_load(mut cx: Rt, class: u16, b: u32, at: u64) -> Val {
 }
 /// Stores the low `1 << shift` bytes of `x`.
 @inline(always)
-pub fn buffer_store(mut cx: Rt, shift: u8, b: u32, at: u64, x: u64) {
+pub fn buffer_store(mut cx: Rt, shift: u8, b: u32, at: u64, x: u64) needs { Host } {
+    if cx.ext.buf.bufs[b].shm != 0 {
+        let _ = Host.shared(.Access { slot: cx.ext.buf.bufs[b].shm, op: SHARED_OP_PLAIN_STORE, shift, at, v: x, rep: 0 })
+        return
+    }
+    buffer_store_own(mut cx, shift, b, at, x)
+}
+/// The same for memory that no other thread uses.
+@inline(always)
+fn buffer_store_own(mut cx: Rt, shift: u8, b: u32, at: u64, x: u64) {
     match shift {
         0 => { cx.ext.buf.bufs[b].data[at] = x.to_u8() },
         1 => cx.ext.buf.bufs[b].data.put_u16_le(at, x.to_u16()),
@@ -229,13 +277,25 @@ pub fn buffer_store(mut cx: Rt, shift: u8, b: u32, at: u64, x: u64) {
 }
 /// The `1 << shift` bytes at `at`.
 @inline(always)
-pub fn buffer_load_raw(cx: Rt, shift: u8, b: u32, at: u64) -> u64 {
+pub fn buffer_load_raw(cx: Rt, shift: u8, b: u32, at: u64) -> u64 needs { Host } {
+    if cx.ext.buf.bufs[b].shm != 0 { return Host.shared(.Access { slot: cx.ext.buf.bufs[b].shm, op: SHARED_OP_PLAIN_LOAD, shift, at, v: 0, rep: 0 }) }
     match shift {
         0 => cx.ext.buf.bufs[b].data[at].to_u64(),
         1 => std.bytes.load_u16_le(cx.ext.buf.bufs[b].data, at).to_u64(),
         2 => std.bytes.load_u32_le(cx.ext.buf.bufs[b].data, at).to_u64(),
         _ => std.bytes.load_u64_le(cx.ext.buf.bufs[b].data, at),
     }
+}
+
+/// A copy of `n` bytes at `at`.
+pub fn buffer_bytes(cx: Rt, b: u32, at: u64, n: u64) -> Vec<u8> needs { Host } {
+    if cx.ext.buf.bufs[b].shm != 0 { return Host.shared_load(cx.ext.buf.bufs[b].shm, at, n) }
+    cx.ext.buf.bufs[b].data.slice(at, at + n)
+}
+/// Stores `bytes` at `at`.
+pub fn buffer_put(mut cx: Rt, b: u32, at: u64, bytes: [u8]) needs { Host } {
+    if cx.ext.buf.bufs[b].shm != 0 { Host.shared_store(cx.ext.buf.bufs[b].shm, at, bytes) }
+    else { cx.ext.buf.bufs[b].data.copy_from_slice(at, bytes, 0, bytes.len) }
 }
 
 /// `o[idx]` of typed array `o` without calls or allocation. Uninitialized when `idx` is out of range
@@ -259,7 +319,7 @@ pub fn typed_array_set_fast(mut cx: Rt, o: u32, idx: u32, v: Val) -> bool {
     let shift = cx.ext.buf.views[w].shift
     let at = cx.ext.buf.views[w].offset.to_u64() + (idx.to_u64() << shift.to_u64())
     if v.is_int() && class >= CL_INT8_ARRAY && class <= CL_UINT32_ARRAY {
-        buffer_store(mut cx, shift, b, at, v.payload().to_u64())
+        buffer_store_own(mut cx, shift, b, at, v.payload().to_u64())
         return true
     }
     if class == CL_FLOAT64_ARRAY {
@@ -278,9 +338,9 @@ pub fn typed_array_set_fast(mut cx: Rt, o: u32, idx: u32, v: Val) -> bool {
 }
 
 /// Element `idx`, which is in range.
-pub fn js_typed_array_get(mut cx: Rt, o: u32, idx: u32) -> Val {
+pub fn js_typed_array_get(mut cx: Rt, o: u32, idx: u32) -> Val needs { Host } {
     let v = cx.ext.buf.views[cx.objs[o].a]
-    if idx >= v.count { return UNDEFINED }
+    if idx >= js_typed_array_count(cx, o) { return UNDEFINED }
     buffer_load(mut cx, cx.objs[o].class, v.buf, v.offset.to_u64() + (idx.to_u64() << v.shift.to_u64()))
 }
 
@@ -300,6 +360,6 @@ pub fn js_typed_array_set(mut cx: Rt, o: u32, idx: u32, val: Val, flags: u32) ->
     if js_typed_array_is_immutable(cx, o) { return js_throw_type_error_or_false(mut cx, flags, "ArrayBuffer is immutable")? }
     let x = js_typed_array_convert(mut cx, cx.objs[o].class, val)?
     let v = cx.ext.buf.views[cx.objs[o].a]
-    if idx < v.count { buffer_store(mut cx, v.shift, v.buf, v.offset.to_u64() + (idx.to_u64() << v.shift.to_u64()), x) }
+    if idx < js_typed_array_count(cx, o) { buffer_store(mut cx, v.shift, v.buf, v.offset.to_u64() + (idx.to_u64() << v.shift.to_u64()), x) }
     true
 }

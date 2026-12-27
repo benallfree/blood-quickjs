@@ -14,11 +14,11 @@ fn poll_fds(mut fds: Vec<std.os.PollFd>, timeout_ms: i32) needs { PollSys } {
 }
 
 /// Prints the pending exception.
-fn js_std_dump_error(mut cx: js.Rt, st: std.sync.Mutex<CliState>) needs { std.os.FdAtSys } {
+fn js_std_dump_error(mut cx: js.Rt, st: std.sync.Mutex<CliState>) needs { js.Host, std.os.FdAtSys } {
     let e = cx.take_exc()
     js_std_dump_error1(mut cx, st, e)
 }
-priv fn js_std_dump_error1(mut cx: js.Rt, st: std.sync.Mutex<CliState>, e: js.Val) needs { std.os.FdAtSys } {
+priv fn js_std_dump_error1(mut cx: js.Rt, st: std.sync.Mutex<CliState>, e: js.Val) needs { js.Host, std.os.FdAtSys } {
     let b = js.js_print_value(mut cx, e, js.PrintOptions {})
     b.push_byte(10)
     put(st, 2, b)
@@ -147,7 +147,7 @@ fn js_os_poll(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWa
 }
 
 /// Reports rejected promises that nothing handles, and ends the program.
-priv fn js_std_promise_rejection_check(mut cx: js.Rt, st: std.sync.Mutex<CliState>) needs { std.os.FdAtSys, std.sys.ProcSys, std.sys.Tty } {
+priv fn js_std_promise_rejection_check(mut cx: js.Rt, st: std.sync.Mutex<CliState>) needs { js.Host, std.os.FdAtSys, std.sys.ProcSys, std.sys.Tty } {
     let n = cx.ext.rejection.list.len()
     if n == 0 { return }
     for i in 0..n {

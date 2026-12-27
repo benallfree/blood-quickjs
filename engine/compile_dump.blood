@@ -82,7 +82,7 @@ fn put_constant(mut cx: Rt, mut out: std.bytes.Bytes, v: Val) {
         js_print_atom(mut cx, mut out, cx.funcs[v.payload()].name)
         out.push_byte(']')
     } else {
-        out.push_bytes(js_print_value(mut cx, v, PrintOptions {}).view_of())
+        provide { Host.Null } { out.push_bytes(js_print_value(mut cx, v, PrintOptions {}).view_of()) }
     }
 }
 

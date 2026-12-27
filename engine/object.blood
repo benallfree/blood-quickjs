@@ -419,7 +419,7 @@ pub fn fast_count(cx: Rt, o: u32) -> u32 {
 }
 /// Element `i` of an object with `OF_FAST_ARRAY`; `i` is in range.
 @inline(always)
-pub fn fast_get(mut cx: Rt, o: u32, i: u32) -> Val {
+pub fn fast_get(mut cx: Rt, o: u32, i: u32) -> Val needs { Host } {
     if is_typed_array_class(cx.objs[o].class) { return js_typed_array_get(mut cx, o, i) }
     let v = cx.objs[o].vals[i]
     if v.cell_kind() == CELL_VREF { return cx.vrefs[v.payload()].v }

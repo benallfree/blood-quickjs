@@ -27,7 +27,7 @@ priv struct PrintState {
 }
 
 /// `val` as text, for people to read.
-pub fn js_print_value(mut cx: Rt, val: Val, options: PrintOptions) -> std.bytes.Bytes {
+pub fn js_print_value(mut cx: Rt, val: Val, options: PrintOptions) -> std.bytes.Bytes needs { Host } {
     let o = options.clone()
     if o.max_depth == 0 || o.max_depth > PRINT_MAX_DEPTH { o.max_depth = PRINT_MAX_DEPTH }
     if o.max_string_length == 0 { o.max_string_length = std.u32.MAX }
@@ -318,7 +318,7 @@ priv fn valid_date(cx: Rt, o: u32) -> Option<f64> {
     if t >= -8.64e15 && t <= 8.64e15 { .Some(t) } else { .None }
 }
 
-priv fn print_object(mut cx: Rt, mut s: PrintState, o: u32) {
+priv fn print_object(mut cx: Rt, mut s: PrintState, o: u32) needs { Host } {
     let state: u8 = 0
     let class = cx.objs[o].class
     let is_array = false
@@ -431,7 +431,7 @@ priv fn print_object(mut cx: Rt, mut s: PrintState, o: u32) {
     if is_array { s.out.push_str(" ]") } else if state != 2 { s.out.push_str(" }") }
 }
 
-priv fn print_value(mut cx: Rt, mut s: PrintState, val: Val) {
+priv fn print_value(mut cx: Rt, mut s: PrintState, val: Val) needs { Host } {
     if val.is_int() { s.out.push_i64(val.as_int().to_i64()) }
     else if val.is_f64() { print_float64(mut s, val.as_f64()) }
     else if val == TRUE { s.out.push_str("true") }

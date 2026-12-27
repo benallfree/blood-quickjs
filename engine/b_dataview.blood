@@ -48,8 +48,8 @@ fn js_dataview_constructor(mut cx: Rt, new_target: Val, args: Args) -> Val needs
     let b = js_get_array_buffer(mut cx, buffer)?
     let offset = js_to_index(mut cx, cx.arg(args, 1))?
     if cx.ext.buf.bufs[b].detached { fail js_throw_type_error_detached_array_buffer(mut cx) }
-    if offset > cx.ext.buf.bufs[b].data.len() { fail cx.range_error("invalid byteOffset") }
-    let len = cx.ext.buf.bufs[b].data.len() - offset
+    if offset > abuf_len(cx, b) { fail cx.range_error("invalid byteOffset") }
+    let len = abuf_len(cx, b) - offset
     let recompute_len = false
     let track_rab = false
     let a2 = cx.arg(args, 2)
@@ -64,7 +64,7 @@ fn js_dataview_constructor(mut cx: Rt, new_target: Val, args: Args) -> Val needs
     let obj = js_create_from_constructor(mut cx, new_target, CL_DATAVIEW)?
     // The buffer could have been detached or resized since.
     if cx.ext.buf.bufs[b].detached { fail js_throw_type_error_detached_array_buffer(mut cx) }
-    let byte_length = cx.ext.buf.bufs[b].data.len()
+    let byte_length = abuf_len(cx, b)
     if offset > byte_length || (!recompute_len && offset + len > byte_length) { fail cx.range_error("invalid byteOffset or byteLength") }
     if recompute_len { len = byte_length - offset }
     typed_array_init(mut cx, obj.obj(), buffer.obj(), offset, len, track_rab)
@@ -75,7 +75,7 @@ fn dataview_is_oob(cx: Rt, o: u32) -> bool {
     let b = view_abuf(cx, o)
     if cx.ext.buf.bufs[b].detached { return true }
     let v = cx.ext.buf.views[view_of(cx, o)]
-    let len = cx.ext.buf.bufs[b].data.len()
+    let len = abuf_len(cx, b)
     if v.offset.to_u64() > len { return true }
     if v.track_rab { return false }
     v.offset.to_u64() + v.length.to_u64() > len
@@ -105,7 +105,7 @@ fn dataview_position(mut cx: Rt, o: u32, b: u32, pos: u64, size: u64) -> u64 fai
     let v = cx.ext.buf.views[view_of(cx, o)]
     // The order of these two checks matters.
     if pos + size > v.length.to_u64() { fail cx.range_error("out of bound") }
-    if v.offset.to_u64() + v.length.to_u64() > cx.ext.buf.bufs[b].data.len() { fail cx.type_error("out of bound") }
+    if v.offset.to_u64() + v.length.to_u64() > abuf_len(cx, b) { fail cx.type_error("out of bound") }
     v.offset.to_u64() + pos
 }
 fn swap_element(shift: u8, x: u64) -> u64 {

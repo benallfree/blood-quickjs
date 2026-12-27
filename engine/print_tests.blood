@@ -1,6 +1,6 @@
 namespace js
 
-priv fn shown(mut cx: Rt, v: Val) -> str { std.text.from_utf8_lossy(js_print_value(mut cx, v, PrintOptions {})) }
+priv fn shown(mut cx: Rt, v: Val) -> str { provide { Host.Null } { std.text.from_utf8_lossy(js_print_value(mut cx, v, PrintOptions {})) } }
 
 test "print primitive values" {
     let cx = Rt.bare()
