@@ -23,36 +23,6 @@ fn js_safepoint(mut cx: Rt) needs { Host } fails { Throw } {
     if cx.gc_stress { cx.ticks = 1 }
     js_check_memory(mut cx, 0)?
 }
-/// A property found as plain data in `v` or its prototypes, undefined when there is none, or
-/// UNINIT when the lookup needs the general path.
-@inline(always)
-fn get_field_fast(cx: Rt, v: Val, atom: u32) -> Val {
-    if !v.is_obj() { return UNINIT }
-    let p = v.payload()
-    while p != 0 {
-        let s = cx.objs[p].shape
-        let i = shape_find(cx, s, atom)
-        if i != NO_PROP {
-            if (cx.shapes[s].props[i].flags & PF_TMASK) == 0 { return cx.slots[cx.objs[p].slots + i] }
-            return UNINIT
-        }
-        if (cx.objs[p].flags & OF_EXOTIC) != 0 && (cx.objs[p].class != CL_ARRAY || atom_is_int(atom)) { return UNINIT }
-        p = cx.shapes[s].proto
-    }
-    UNDEFINED
-}
-/// Sets an own writable data property. False: use the general path.
-@inline(always)
-fn put_field_fast(mut cx: Rt, o: Val, atom: u32, v: Val) -> bool {
-    if !o.is_obj() { return false }
-    let h = o.payload()
-    let s = cx.objs[h].shape
-    let i = shape_find(cx, s, atom)
-    if i == NO_PROP || (cx.shapes[s].props[i].flags & (PF_TMASK | PF_WRITABLE | PF_LENGTH)) != PF_WRITABLE { return false }
-    let at = cx.objs[h].slots + i
-    cx.slots[at] = v
-    true
-}
 /// `s[k]` when that one-unit string exists, or UNINIT.
 @inline(never)
 fn get_char_fast(cx: Rt, s: Val, k: u32) -> Val {
@@ -210,16 +180,6 @@ fn return_fast(mut cx: Rt, r1: Val) -> Val {
     cx.sp = cx.frames[top - 1].sp
     r
 }
-/// Adds a property to a plain object that has none of that name. False: use the general path.
-@inline(never)
-fn add_field_fast(mut cx: Rt, o: Val, atom: u32, v: Val) -> bool {
-    let h = o.obj()
-    if h == 0 || cx.objs[h].class != CL_OBJECT || (cx.objs[h].flags & (OF_EXTENSIBLE | OF_EXOTIC)) != OF_EXTENSIBLE
-        || shape_find(cx, cx.objs[h].shape, atom) != NO_PROP { return false }
-    add_property(mut cx, h, atom, PF_C_W_E, v)
-    true
-}
-
 /// Runs opcodes of the top frame, and the bytecode functions it calls, until one comes up
 /// that can throw, run native code or need more stack. Stops before it and returns it: `cx.pc` is then at its operands. Returns 0 when it is time for
 /// `js_safepoint`. All that is slow or rare stays out of this function: it is the hot loop.
@@ -227,7 +187,7 @@ fn add_field_fast(mut cx: Rt, o: Val, atom: u32, v: Val) -> bool {
 @overflow(wrap)
 fn js_loop(mut cx: Rt) -> u8 {
     let st = std.mem.take(mut cx.stack)
-    let code = std.mem.take(mut cx.code)
+    let code = std.mem.take(mut cx.xcode)
     let op: u8 = 0
     let room = st.len()
     {
@@ -1067,14 +1027,24 @@ fn js_loop(mut cx: Rt) -> u8 {
                         s[sp - 1] = mk_bool(js_operator_typeof(cx, s[sp - 1]) == A_function)
                     },
                     OP_get_field => {
-                        let v = get_field_fast(cx, s[sp - 1], op_u32(code, pc))
-                        if v.is_uninit() { break }
+                        let k = op_u32(code, pc)
+                        let o = s[sp - 1]
+                        let v = ic_get(cx, k, o)
+                        if v.is_uninit() {
+                            v = ic_get_miss(mut cx, k, o)
+                            if v.is_uninit() { break }
+                        }
                         pc += 4
                         s[sp - 1] = v
                     },
                     OP_get_field2 => {
-                        let v = get_field_fast(cx, s[sp - 1], op_u32(code, pc))
-                        if v.is_uninit() { break }
+                        let k = op_u32(code, pc)
+                        let o = s[sp - 1]
+                        let v = ic_get(cx, k, o)
+                        if v.is_uninit() {
+                            v = ic_get_miss(mut cx, k, o)
+                            if v.is_uninit() { break }
+                        }
                         pc += 4
                         s[sp] = v
                         sp += 1
@@ -1090,13 +1060,13 @@ fn js_loop(mut cx: Rt) -> u8 {
                         }
                     },
                     OP_put_field => {
-                        let atom = op_u32(code, pc)
-                        if !put_field_fast(mut cx, s[sp - 2], atom, s[sp - 1]) { break }
+                        let k = op_u32(code, pc)
+                        if !ic_put(mut cx, k, s[sp - 2], s[sp - 1]) && !ic_put_miss(mut cx, k, s[sp - 2], s[sp - 1]) { break }
                         pc += 4
                         sp -= 2
                     },
                     OP_define_field => {
-                        if !add_field_fast(mut cx, s[sp - 2], op_u32(code, pc), s[sp - 1]) { break }
+                        if !ic_define(mut cx, op_u32(code, pc), s[sp - 2], s[sp - 1]) { break }
                         pc += 4
                         sp -= 1
                     },
@@ -1156,23 +1126,19 @@ fn js_loop(mut cx: Rt) -> u8 {
                         enter = true
                         break
                     },
-                    // All that is left, by number: with 256 cases the jump needs no range check.
-                    0 | 3 | 4 | 5 | 8 | 12 | 13 | 16 | 18 | 20 | 23 | 24 | 25 | 26 | 28 | 29 | 30 | 31 | 32 | 33 | 35 | 37 |
-                        38 | 39 | 42 | 43 | 44 | 45 | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 59 | 60 | 64 | 65 | 66 |
-                        69 | 71 | 72 | 74 | 75 | 76 | 77 | 78 | 79 | 80 | 81 | 82 | 83 | 84 | 107 | 108 | 109 | 110 | 111 |
-                        112 | 113 | 114 | 115 | 116 | 117 | 118 | 119 | 120 | 121 | 122 | 123 | 124 | 125 | 126 | 127 | 128 |
-                        129 | 130 | 131 | 132 | 133 | 134 | 135 | 136 | 137 | 149 | 150 | 151 | 157 | 165 | 166 | 175 | 176 |
-                        177 | 178 | 179 | 180 | 181 | 182 | 195 | 208 | 209 | 250 | 251 | 252 | 253 | 254 | 255 => { break },
+                    // The unused numbers too: with 256 cases the jump needs no range check.
+                    0 | XOP_slow | 3 | 4 | 5 | 8 | 12 | 13 | 16 | 18 | 20 | 23 | 24 | 25 | 26 | 28 | 29 | 30 | 31 | 32 | 33 | 35 | 37 | 38 | 39 | 42 | 43 | 44 | 45 | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 59 | 60 | 64 | 65 | 66 | 69 | 71 | 72 | 74 | 75 | 76 | 77 | 78 | 79 | 80 | 81 | 82 | 83 | 84 | 107 | 108 | 109 | 110 | 111 | 112 | 113 | 114 | 115 | 116 | 117 | 118 | 119 | 120 | 121 | 122 | 123 | 124 | 125 | 126 | 127 | 128 | 129 | 130 | 131 | 132 | 133 | 134 | 135 | 136 | 137 | 149 | 150 | 151 | 157 | 165 | 166 | 175 | 176 | 177 | 178 | 179 | 180 | 181 | 182 | 195 | 208 | 209 | 250 | 251 | 252 | 253 | 254 => { break },
                 }
             }
             if !enter {
                 cx.sp = sp.to_u32()
                 cx.pc = pc.to_u32()
+                if op != 0 { op = cx.code[pc - 1] }
             }
         }
     }
     cx.stack = move st
-    cx.code = move code
+    cx.xcode = move code
     op
 }
 

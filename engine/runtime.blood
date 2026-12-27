@@ -56,6 +56,8 @@ pub struct Shape {
     pub deleted: u32 = 0
     pub hashed: bool = false
     pub live: bool = true
+    /// `IC_*`: what inline caches rely on.
+    pub ic: u8 = 0
     pub props: Vec<ShapeProp> = []
     /// Power of two sized: index + 1 into `props`.
     pub table: Vec<u32> = []
@@ -320,6 +322,12 @@ pub struct Rt {
     pub funcs: Vec<FuncB> = []
     pub funcs_free: Vec<u32> = []
     pub code: Vec<u8> = []
+    /// What `js_loop` runs: `code` with the opcodes that `quicken` puts in, at the same offsets.
+    pub xcode: Vec<u8> = []
+    /// Inline caches of property accesses, by the operand of their opcodes in `xcode`.
+    pub ics: Vec<Ic> = []
+    /// Changes when a prototype that a cache relies on does.
+    pub ic_epoch: u32 = 1
     /// Bytes of `code` that belong to freed functions.
     pub code_dead: u32 = 0
     pub sources: Vec<Vec<u8>> = []
@@ -527,6 +535,7 @@ pub fn Rt.new_func(mut cx: Rt, move f: FuncB, code: [u8]) -> Val {
     f.code_len = code.len().to_u32()
     f.realm = cx.realm
     push_slice(mut cx.code, code)
+    quicken(mut cx, code)
     cx.alloc += 256 + code.len() + f.cpool.len() * 8 + f.vardefs.len() * 16
     let h: u32 = 0
     if cx.funcs_free.try_pop() is .Some(i) {

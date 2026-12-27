@@ -199,11 +199,16 @@ fn shape_push(mut cx: Rt, s: u32, atom: u32, flags: u32) {
     cx.shapes[s].table[b] = (n + 1).to_u32()
 }
 
-/// Makes the object's shape its own and unlisted, so that it can be changed in place.
+/// Makes the object's shape its own and unlisted, so that it can be changed in place. A shape that
+/// inline caches know keeps its number and contents: the object gets another one.
 pub fn js_shape_prepare_update(mut cx: Rt, o: u32) {
     let s = cx.objs[o].shape
-    if !cx.shapes[s].hashed { return }
-    if cx.shapes[s].refs != 1 {
+    if (cx.shapes[s].ic & IC_PROTO) != 0 { ic_new_epoch(mut cx) }
+    if !cx.shapes[s].hashed {
+        if (cx.shapes[s].ic & (IC_OWN | IC_ABSENT)) != 0 { shape_renumber(mut cx, o) }
+        return
+    }
+    if cx.shapes[s].refs != 1 || cx.shapes[s].ic != 0 {
         let c = js_clone_shape(mut cx, s)
         cx.shapes[c].refs = 1
         cx.shapes[s].refs -= 1
@@ -211,6 +216,15 @@ pub fn js_shape_prepare_update(mut cx: Rt, o: u32) {
     } else {
         shape_unlink(mut cx, s)
     }
+}
+
+/// Moves the object's unlisted shape to a number that no inline cache knows. The old number stays
+/// taken until the next collection, which also clears the caches that have it.
+fn shape_renumber(mut cx: Rt, o: u32) {
+    let s = cx.objs[o].shape
+    let c = std.mem.replace(mut cx.shapes[s], Shape {})
+    c.ic = 0
+    cx.objs[o].shape = shape_alloc(mut cx, move c)
 }
 
 /// Changes the flags of property `i`.
@@ -289,6 +303,7 @@ pub fn add_property(mut cx: Rt, o: u32, atom: u32, flags: u32, v: Val) {
     }
     let s = cx.objs[o].shape
     let n = cx.shapes[s].props.len()
+    if (cx.shapes[s].ic & IC_PROTO) != 0 { ic_new_epoch(mut cx) }
     if cx.shapes[s].hashed {
         let hash = shape_mix(shape_mix(cx.shapes[s].hash, atom), flags)
         let i = cx.shape_hash[shape_bucket(cx, hash)]
@@ -303,7 +318,7 @@ pub fn add_property(mut cx: Rt, o: u32, atom: u32, flags: u32, v: Val) {
             }
             i = cx.shapes[i].next
         }
-        if cx.shapes[s].refs != 1 {
+        if cx.shapes[s].refs != 1 || (cx.shapes[s].ic & IC_ABSENT) != 0 {
             let c = js_clone_shape(mut cx, s)
             cx.shapes[c].refs = 1
             cx.shapes[s].refs -= 1
@@ -316,6 +331,10 @@ pub fn add_property(mut cx: Rt, o: u32, atom: u32, flags: u32, v: Val) {
         cx.shapes[s].hash = hash
         shape_link(mut cx, s)
     } else {
+        if (cx.shapes[s].ic & IC_ABSENT) != 0 {
+            shape_renumber(mut cx, o)
+            s = cx.objs[o].shape
+        }
         shape_push(mut cx, s, atom, flags)
     }
     cx.grow_slots(o, n + 1)

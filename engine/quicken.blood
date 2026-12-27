@@ -1,0 +1,218 @@
+namespace js
+
+/// The opcodes of `Rt.xcode`. It has the same instructions at the same offsets as `Rt.code`, but:
+/// opcodes that `js_loop` leaves to others are `XOP_slow`, and the operand of a property access is
+/// the number of its inline cache instead of an atom. When `js_loop` stops, `Rt.code` tells at what.
+/// Numbers of opcodes that become `XOP_slow` are free for other uses.
+pub const XOP_slow: u8 = 255
+
+/// 1: `js_loop` runs the simple cases of this opcode of `Rt.code`.
+const XOP_FAST: [u8; 256] = [0, 1, 1, 0, 0, 0, 1, 1, 0, 1, 1, 1, 0, 0, 1, 1, 0, 1, 0, 1, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 0, 0, 0, 1, 1, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0]
+
+/// The last result of a property lookup at one place in the bytecode.
+/// It holds for objects whose shape is `shape`. Shapes and prototypes that a cache relies on are
+/// marked (`IC_*`), so whoever changes them gets the object another shape or starts a new epoch.
+@derive(Copy)
+pub struct Ic {
+    pub atom: u32 = 0
+    /// 0: empty.
+    pub shape: u32 = 0
+    /// Index of the property in the object, or in `holder`.
+    pub slot: u32 = 0
+    /// Reads: the prototype that has the property; 0: the object itself.
+    pub holder: u32 = 0
+    /// Writes: the shape with the property, when the write adds it; else 0.
+    pub next: u32 = 0
+    /// With a `holder`, and for assignments with `next`: `Rt.ic_epoch` at that time.
+    pub epoch: u32 = 0
+}
+/// A cache has the index of a property of objects with this shape.
+pub const IC_OWN: u8 = 1
+/// A cache relies on what the shape does not have.
+pub const IC_ABSENT: u8 = 2
+/// The shape of a prototype that a cache looked through; it is unlisted.
+pub const IC_PROTO: u8 = 4
+
+/// Appends the code of a function, just added to `Rt.code`, to `Rt.xcode`.
+fn quicken(mut cx: Rt, code: [u8]) {
+    let base = cx.xcode.len()
+    push_slice(mut cx.xcode, code)
+    let pc: u64 = 0
+    while pc < code.len() {
+        let op = code[pc]
+        let at = base + pc
+        if XOP_FAST[op] == 0 {
+            cx.xcode[at] = XOP_slow
+        } else if op == OP_get_field || op == OP_get_field2 || op == OP_put_field || op == OP_define_field {
+            let k = cx.ics.len().to_u32()
+            cx.ics.push(Ic { atom: std.bytes.load_u32_le(code, pc + 1) })
+            for i in 0..4 { cx.xcode[at + 1 + i] = (k >> (8 * i).to_u32()).to_u8() }
+        }
+        pc += OPI_SIZE[op].to_u64()
+    }
+}
+
+fn ic_new_epoch(mut cx: Rt) {
+    if cx.ic_epoch == 0xffff_ffff {
+        for i in 0..cx.ics.len() { cx.ics[i].shape = 0 }
+        cx.ic_epoch = 0
+    }
+    cx.ic_epoch += 1
+}
+/// Empties the caches of shapes that the collector has freed.
+fn gc_clear_ics(mut cx: Rt) {
+    for i in 0..cx.ics.len() {
+        let c = cx.ics[i]
+        if c.shape != 0 && (!cx.shapes[c.shape].live || !cx.shapes[c.next].live) { cx.ics[i].shape = 0 }
+    }
+}
+/// Makes caches rely on the objects from `p` up to `last` in the prototype chain; 0: all.
+fn ic_rely_on_protos(mut cx: Rt, p1: u32, last: u32) {
+    let p = p1
+    while p != 0 {
+        let s = cx.objs[p].shape
+        if (cx.shapes[s].ic & IC_PROTO) == 0 {
+            if cx.shapes[s].hashed {
+                js_shape_prepare_update(mut cx, p)
+                s = cx.objs[p].shape
+            }
+            cx.shapes[s].ic |= IC_PROTO
+        }
+        if p == last { return }
+        p = cx.shapes[s].proto
+    }
+}
+/// No property is found in the object other than through its shape and prototype. `atom` is not an
+/// array index.
+@inline(always)
+fn ic_plain(cx: Rt, o: u32) -> bool { (cx.objs[o].flags & OF_EXOTIC) == 0 || cx.objs[o].class == CL_ARRAY }
+
+/// The property of `v` that cache `k` knows, or UNINIT.
+@inline(always)
+@overflow(wrap)
+fn ic_get(cx: Rt, k: u32, v: Val) -> Val {
+    if !v.is_obj() { return UNINIT }
+    let o = v.payload()
+    if cx.objs[o].shape != cx.ics[k].shape { return UNINIT }
+    let h = cx.ics[k].holder
+    if h == 0 { return cx.slots[cx.objs[o].slots + cx.ics[k].slot] }
+    if cx.ics[k].epoch != cx.ic_epoch || !ic_plain(cx, o) { return UNINIT }
+    cx.slots[cx.objs[h].slots + cx.ics[k].slot]
+}
+/// Looks the property up and fills the cache. Undefined when there is none; UNINIT when it needs
+/// the general path.
+@inline(never)
+fn ic_get_miss(mut cx: Rt, k: u32, v: Val) -> Val {
+    let atom = cx.ics[k].atom
+    if atom_is_int(atom) { return UNINIT }
+    let p = v.obj()
+    if p == 0 {
+        if atom == A_length { return UNINIT }
+        p = js_get_prototype_primitive(cx, v).obj()
+        if p == 0 { return UNINIT }
+    }
+    let first = p
+    while p != 0 {
+        let s = cx.objs[p].shape
+        let i = shape_find(cx, s, atom)
+        if i != NO_PROP {
+            if (cx.shapes[s].props[i].flags & PF_TMASK) != 0 { return UNINIT }
+            let r = cx.slots[cx.objs[p].slots + i]
+            if !v.is_obj() { return r }
+            let holder: u32 = 0
+            s = cx.objs[first].shape
+            if p == first {
+                cx.shapes[s].ic |= IC_OWN
+            } else {
+                holder = p
+                ic_rely_on_protos(mut cx, cx.shapes[s].proto, p)
+                cx.shapes[s].ic |= IC_ABSENT
+            }
+            cx.ics[k] = Ic { atom, shape: s, slot: i, holder, epoch: cx.ic_epoch }
+            return r
+        }
+        if !ic_plain(cx, p) { return UNINIT }
+        p = cx.shapes[s].proto
+    }
+    UNDEFINED
+}
+
+/// Sets an own writable data property that cache `k` knows, or adds one. False: nothing happened.
+@inline(always)
+@overflow(wrap)
+fn ic_put(mut cx: Rt, k: u32, v: Val, x: Val) -> bool {
+    if !v.is_obj() { return false }
+    let o = v.payload()
+    if cx.objs[o].shape != cx.ics[k].shape { return false }
+    if cx.ics[k].next != 0 { return cx.ics[k].epoch == cx.ic_epoch && ic_add(mut cx, k, o, x) }
+    let at = cx.objs[o].slots + cx.ics[k].slot
+    cx.slots[at] = x
+    true
+}
+/// Adds the property of cache `k` to `o`, whose shape is the one in the cache.
+@inline(never)
+fn ic_add(mut cx: Rt, k: u32, o: u32, x: Val) -> bool {
+    if cx.objs[o].class != CL_OBJECT || (cx.objs[o].flags & OF_EXTENSIBLE) == 0 { return false }
+    let c = cx.ics[k]
+    cx.shapes[c.next].refs += 1
+    js_free_shape(mut cx, c.shape)
+    cx.objs[o].shape = c.next
+    cx.grow_slots(o, c.slot.to_u64() + 1)
+    let at = cx.objs[o].slots + c.slot
+    cx.slots[at] = x
+    true
+}
+/// Shapes with more properties are not cached when a property is added: that needs a copy.
+const IC_ADD_MAX: u64 = 64
+
+/// Adds a property that `o`, a plain object, does not have, and fills the cache.
+fn ic_add_miss(mut cx: Rt, k: u32, o: u32, x: Val) {
+    let atom = cx.ics[k].atom
+    let s = cx.objs[o].shape
+    let n = cx.shapes[s].props.len()
+    let keep = cx.shapes[s].hashed && n < IC_ADD_MAX && !atom_is_int(atom)
+    // The object then leaves the shape as it is.
+    if keep { cx.shapes[s].ic |= IC_ABSENT }
+    add_property(mut cx, o, atom, PF_C_W_E, x)
+    if keep {
+        let next = cx.objs[o].shape
+        cx.shapes[next].ic |= IC_ABSENT
+        cx.ics[k] = Ic { atom, shape: s, slot: n.to_u32(), next, epoch: cx.ic_epoch }
+    }
+}
+@inline(never)
+fn ic_put_miss(mut cx: Rt, k: u32, v: Val, x: Val) -> bool {
+    let atom = cx.ics[k].atom
+    let o = v.obj()
+    if o == 0 { return false }
+    let s = cx.objs[o].shape
+    let i = shape_find(cx, s, atom)
+    if i != NO_PROP {
+        if (cx.shapes[s].props[i].flags & (PF_TMASK | PF_WRITABLE | PF_LENGTH)) != PF_WRITABLE { return false }
+        cx.shapes[s].ic |= IC_OWN
+        cx.ics[k] = Ic { atom, shape: s, slot: i }
+        set_prop_value(mut cx, o, i, x)
+        return true
+    }
+    if cx.objs[o].class != CL_OBJECT || (cx.objs[o].flags & (OF_EXTENSIBLE | OF_EXOTIC)) != OF_EXTENSIBLE || atom_is_int(atom) { return false }
+    let p = cx.shapes[s].proto
+    while p != 0 {
+        if !ic_plain(cx, p) || find_own_property(cx, p, atom) != NO_PROP { return false }
+        p = cx.proto(p)
+    }
+    ic_rely_on_protos(mut cx, cx.shapes[s].proto, 0)
+    ic_add_miss(mut cx, k, o, x)
+    true
+}
+/// Adds a property of an object literal or a class field to a plain object that has none of that
+/// name. False: use the general path.
+@inline(never)
+fn ic_define(mut cx: Rt, k: u32, v: Val, x: Val) -> bool {
+    let o = v.obj()
+    if o == 0 { return false }
+    if cx.objs[o].shape == cx.ics[k].shape { return ic_add(mut cx, k, o, x) }
+    if cx.objs[o].class != CL_OBJECT || (cx.objs[o].flags & (OF_EXTENSIBLE | OF_EXOTIC)) != OF_EXTENSIBLE
+        || find_own_property(cx, o, cx.ics[k].atom) != NO_PROP { return false }
+    ic_add_miss(mut cx, k, o, x)
+    true
+}
