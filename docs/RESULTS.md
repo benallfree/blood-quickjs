@@ -57,3 +57,21 @@ The list of `make test`, `tools/own_tests.sh`. The C build passes all of them. `
 What is left above 1.3 in the first table is `iter`, iterator helpers. Its profile has no single hot place: every item goes from native code into a JavaScript callback and back, and through a native frame for each helper, which stack traces show.
 
 A build with a profile (`blood build qjs.main --pgo generate=DIR`, a run, `xcrun llvm-profdata merge`, `--pgo use=FILE`) was 8 to 17 % faster on `iter`, `sort`, `loop`, `alloc`, `prop` and `fib`, and 6 to 9 % slower on `push` and `float`. This was measured before the last changes. It is not the default.
+
+## Memory and size
+
+`tools/bench/measure.py 3`, 2026-12-27: peak memory in MB and CPU time in seconds. "Before" is 0d191eb.
+
+| Script | Blood before | Blood | C | Blood/C | CPU before | CPU | CPU of C |
+|---|---|---|---|---|---|---|---|
+| mem/json | 501 | 132 | 78 | 1.70 | 0.60 | 0.31 | 0.41 |
+| mem/strings | 135 | 38 | 27 | 1.38 | 0.09 | 0.05 | 0.04 |
+| mem/tree | 196 | 142 | 109 | 1.30 | 0.09 | 0.10 | 0.17 |
+| mem/array | 107 | 52 | 42 | 1.23 | 0.13 | 0.13 | 0.15 |
+| mem/churn | 20 | 8 | 3 | 3.25 | 0.62 | 0.62 | 0.49 |
+| join | 24 | 7 | 3 | 2.61 | 0.08 | 0.06 | 0.07 |
+| alloc | 19 | 8 | 3 | 3.10 | 0.27 | 0.29 | 0.33 |
+| push | 15 | 10 | 4 | 2.26 | 0.21 | 0.21 | 0.30 |
+| empty | 5 | 5 | 2 | 1.82 | 0.44 | 0.45 | 0.45 |
+
+`qjs` is 3.78 MB (before: 4.96 MB; C, stripped: 2.14 MB). `blood build --opt 2` makes it 0.2 MB smaller, with the same times in the six benchmarks that were compared. About 0.4 MB of it are strings, mostly the locale tables of Intl.
