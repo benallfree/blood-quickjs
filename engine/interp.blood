@@ -721,7 +721,7 @@ fn js_run(mut cx: Rt) -> Val needs { Host } fails { Throw } {
                 let a = cx.stack[sp - 2]
                 let b = cx.stack[sp - 1]
                 if both_int(a, b) {
-                    cx.stack[sp - 2] = mk_int(a.as_int() >> (b.as_int().to_u32() & 31))
+                    cx.stack[sp - 2] = mk_int(a.as_int() >> (b.as_int() & 31))
                 } else {
                     sync(mut cx, sp, pc)
                     cx.stack[sp - 2] = js_binary_logic_slow(mut cx, op, a, b)?

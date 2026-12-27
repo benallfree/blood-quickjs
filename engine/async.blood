@@ -34,7 +34,8 @@ fn js_async_function_resume(mut cx: Rt, h: u32) needs { Host } fails { Throw } {
             return
         }
         let value = async_func_take(mut cx, h)
-        if try js_async_function_await(mut cx, h, value) is .Ok(_) { return }
+        let w = try js_async_function_await(mut cx, h, value)
+        if w.is_ok() { return }
     }
     let e = js_get_exception(mut cx)?
     js_call_resolving(mut cx, cx.ext.gen.states[h].reject, e)?
@@ -183,7 +184,8 @@ fn js_async_generator_resume_next(mut cx: Rt, o: u32) needs { Host } fails { Thr
                 js_async_generator_resolve(mut cx, o, value, false)?
                 break
             }
-            if try js_async_generator_await(mut cx, o, value) is .Ok(_) { return }
+            let w = try js_async_generator_await(mut cx, o, value)
+            if w.is_ok() { return }
             cx.ext.gen.states[h].throw_flag = true
         }
     }
