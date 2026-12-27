@@ -173,10 +173,10 @@ fn js_os_exec(mut cx: js.Rt, st: std.sync.Mutex<CliState>, args: js.Args) -> js.
 priv fn build_envp(mut cx: js.Rt, o: js.Val) -> Vec<str> needs { js.Host } fails { js.Throw } {
     let out: Vec<str> = []
     if !o.is_obj() { fail cx.type_error("not an object") }
-    for a in js.js_get_own_property_names(mut cx, o.obj(), js.GPN_STRING_MASK | js.GPN_ENUM_ONLY)? {
-        let v = js.js_get_property(mut cx, o, a)?
+    for e in js.js_get_own_property_names(mut cx, o, js.GPN_STRING_MASK | js.GPN_ENUM_ONLY)? {
+        let v = js.js_get_property(mut cx, o, e.atom)?
         let s = to_cstring(mut cx, v)?
-        out.push("${cx.atom_text(a)}=$s")
+        out.push("${cx.atom_text(e.atom)}=$s")
     }
     out
 }
