@@ -1,10 +1,10 @@
 namespace qjs
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, std.sys.FsSys } { run_main() }
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, std.sys.FsSys, PollSys } { run_main() }
 }
 
-priv fn run_main() -> u8 needs { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, std.sys.FsSys } {
+priv fn run_main() -> u8 needs { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys, std.sys.FsSys } {
     let args = std.os.args()
     let worker = args.len() == 3 && args[0] == WORKER_ARG
     let o = parse_options(if worker { [] } else { std.os.args() }) catch {
@@ -48,7 +48,7 @@ priv fn run_main() -> u8 needs { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.
 const DEFAULT_STACK: u64 = 1048576
 
 /// Runs what the command line asks for. False: it failed.
-priv fn run(o: CmdLine, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher) -> bool needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys } {
+priv fn run(o: CmdLine, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher) -> bool needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
     let cx = js.js_new_runtime()
     cx.mem_limit = o.memory_limit
     cx.deadline = st.with { mut h => h.limit }
@@ -75,7 +75,7 @@ priv fn run(o: CmdLine, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher
 }
 
 /// Runs module `name`, named by script `base`, as a worker.
-priv fn run_worker(base: str, name: str, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher) -> bool needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys } {
+priv fn run_worker(base: str, name: str, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher) -> bool needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
     let cx = js.js_new_runtime()
     js.js_set_can_block(mut cx, true)
     let _ = js.js_new_context(mut cx)
@@ -87,14 +87,14 @@ priv fn run_worker(base: str, name: str, st: std.sync.Mutex<CliState>, sig: std.
     js_std_loop(mut cx, st, sig)
     true
 }
-priv fn load_worker(mut cx: js.Rt, base: str, name: str, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher) needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys } fails { js.Throw } {
+priv fn load_worker(mut cx: js.Rt, base: str, name: str, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher) needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } fails { js.Throw } {
     let p = js.js_load_module(mut cx, base, name)?
     let _ = js_std_await(mut cx, st, sig, p)?
 }
 
 const STD_PRELUDE: str = "import * as std from 'std';\nimport * as os from 'os';\nglobalThis.std = std;\nglobalThis.os = os;\n"
 
-priv fn run_files(mut cx: js.Rt, o: CmdLine, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher) -> bool needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys } {
+priv fn run_files(mut cx: js.Rt, o: CmdLine, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher) -> bool needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
     let r = try js_init_modules(mut cx)
     if r.is_err() {
         js_std_dump_error(mut cx, st)
@@ -124,13 +124,13 @@ priv fn run_files(mut cx: js.Rt, o: CmdLine, st: std.sync.Mutex<CliState>, sig: 
 }
 
 /// Runs source text; a module is awaited. False: it threw, and the error was printed.
-priv fn eval_buf(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher, src: [u8], filename: str, flags: u32) -> bool needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys } {
+priv fn eval_buf(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher, src: [u8], filename: str, flags: u32) -> bool needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
     let r = try eval_wait(mut cx, st, sig, src, filename, flags)
     if r.is_err() { js_std_dump_error(mut cx, st) }
     cx.release(0)
     r.is_ok()
 }
-priv fn eval_wait(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher, src: [u8], filename: str, flags: u32) needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys } fails { js.Throw } {
+priv fn eval_wait(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher, src: [u8], filename: str, flags: u32) needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } fails { js.Throw } {
     if (flags & js.EVAL_TYPE_MASK) != js.EVAL_TYPE_MODULE {
         let _ = eval_bytes(mut cx, src, filename, flags)?
         return
@@ -142,7 +142,7 @@ priv fn eval_wait(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.Sign
 }
 
 /// Runs a file. `module`: `.None` to decide from the name and the source.
-priv fn eval_file(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher, filename: str, module: Option<bool>, strict: bool) -> bool needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys } {
+priv fn eval_file(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher, filename: str, module: Option<bool>, strict: bool) -> bool needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
     match js_load_file(st, filename) {
         .Err(code) => {
             put(st, 2, std.bytes.of_str("$filename: ${std.os.Errno { code }.message()}\n"))

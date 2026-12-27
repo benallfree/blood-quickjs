@@ -2,6 +2,17 @@ namespace qjs
 
 // The event loop.
 
+/// `poll` for any number of descriptors; `std.os.Libc.poll` takes 16.
+extern service PollSys {
+    fn poll(@ptr mut fds: [std.os.PollFd], nfds: std.ffi.CNfds, timeout_ms: i32) -> i32 fails { std.os.Errno } = "poll"
+}
+/// Waits until a descriptor is ready or the time is up, and sets every `revents`.
+fn poll_fds(mut fds: Vec<std.os.PollFd>, timeout_ms: i32) needs { PollSys } {
+    let n = std.ffi.CNfds.from_u64(fds.len())
+    let r = try PollSys.poll(mut fds, n, timeout_ms)
+    if r.is_err() { for i in 0..fds.len() { fds[i].revents = 0 } }
+}
+
 /// Prints the pending exception.
 fn js_std_dump_error(mut cx: js.Rt, st: std.sync.Mutex<CliState>) needs { std.os.FdAtSys } {
     let e = cx.take_exc()
@@ -25,7 +36,7 @@ priv fn call_handler(mut cx: js.Rt, st: std.sync.Mutex<CliState>, func: js.Val) 
 }
 
 /// Runs one handler, or waits for an event. False: there is nothing to wait for.
-fn js_os_poll(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher) -> bool needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys } {
+fn js_os_poll(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher) -> bool needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
     check_limit(st)
     poll_signals(st, sig)
     let arrived = st.with { mut h =>
@@ -90,33 +101,28 @@ fn js_os_poll(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWa
         for x in h.handlers { list.push(x) }
         list
     }
-    // the first element is the signal watcher; poll takes 16 descriptors at most
+    // the first element is the signal watcher
     let watcher: i32 = -1
     if std.sys.Signals.poll_fd(sig) is .Some(b) { watcher = b.raw_fd() }
-    let fds = std.os.poll_batch(watcher, std.os.POLLIN)
-    let n: u64 = 1
+    let fds: Vec<std.os.PollFd> = [std.os.PollFd { fd: watcher, events: std.os.POLLIN, revents: 0 }]
     for x in list {
-        if n == 16 { break }
         let events: i16 = 0
         if x.read.is_some() { events |= std.os.POLLIN }
         if x.write.is_some() { events |= std.os.POLLOUT }
-        fds.items[n] = std.os.PollFd { fd: x.fd, events, revents: 0 }
-        n += 1
+        fds.push(std.os.PollFd { fd: x.fd, events, revents: 0 })
     }
-    let first_port = n
+    let first_port = fds.len()
     for (_, fd, reads, writes) in ports {
-        if n == 16 { break }
         let events: i16 = 0
         if reads { events |= std.os.POLLIN }
         if writes { events |= std.os.POLLOUT }
-        fds.items[n] = std.os.PollFd { fd, events, revents: 0 }
-        n += 1
+        fds.push(std.os.PollFd { fd, events, revents: 0 })
     }
-    let _ = try std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(n), wait.to_i32())
+    poll_fds(mut fds, wait.to_i32())
     let bad = std.os.POLLERR | std.os.POLLHUP | 0x20
-    for i in first_port..n {
+    for i in first_port..fds.len() {
         let (k, _, _, _) = ports[i - first_port]
-        let got = fds.items[i].revents
+        let got = fds[i].revents
         st.with { mut h =>
             if got & (bad | std.os.POLLOUT) != 0 { h.ports[k].send() }
             if got & (bad | std.os.POLLIN) != 0 { h.ports[k].receive() }
@@ -126,7 +132,7 @@ fn js_os_poll(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWa
     if st.with({ mut h => h.is_worker && h.ports.len() > 0 && h.ports[0].closed && !h.ports[0].has_message() }) { exit_process(st, 0) }
     for i in 1..first_port {
         let x = list[i - 1]
-        let got = fds.items[i].revents
+        let got = fds[i].revents
         let func: Option<u32> = .None
         if got & (bad | std.os.POLLIN) != 0 { func = x.read }
         if func.is_none() && got & (bad | std.os.POLLOUT) != 0 { func = x.write }
@@ -169,7 +175,7 @@ priv fn run_job(mut cx: js.Rt, st: std.sync.Mutex<CliState>) -> bool needs { js.
 }
 
 /// Runs jobs and handlers until there are none.
-fn js_std_loop(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher) needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys } {
+fn js_std_loop(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher) needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
     loop {
         while run_job(mut cx, st) { check_limit(st) }
         js_std_promise_rejection_check(mut cx, st)
@@ -179,7 +185,7 @@ fn js_std_loop(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.SignalW
 
 /// Waits for a promise: its value, or its reason as an exception. Other values are returned as
 /// they are.
-fn js_std_await(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher, v: js.Val) -> js.Val needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys } fails { js.Throw } {
+fn js_std_await(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher, v: js.Val) -> js.Val needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } fails { js.Throw } {
     let id = cx.root(v)
     loop {
         let p = cx.rooted(id)

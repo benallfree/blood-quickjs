@@ -1,7 +1,7 @@
 namespace qjs
 
 /// The engine's host.
-layer CliHost(st: view std.sync.Mutex<CliState>, sig: view std.sys.SignalWatcher): js.Host needs { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, std.sys.FsSys } {
+layer CliHost(st: view std.sync.Mutex<CliState>, sig: view std.sys.SignalWatcher): js.Host needs { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys, std.sys.FsSys } {
     fn write(s: [u8]) { put(st, 1, s) }
     fn now_ms() -> f64 { (std.sys.Clock.wall().ns / 1_000_000).to_f64() }
     fn now_ns() -> u64 {
@@ -52,7 +52,7 @@ fn poll_signals(st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher) needs 
     }
 }
 
-fn host_call(mut cx: js.Rt, st: std.sync.Mutex<CliState>, id: u32, this: js.Val, args: js.Args) -> js.Val needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, std.sys.FsSys } fails { js.Throw } {
+fn host_call(mut cx: js.Rt, st: std.sync.Mutex<CliState>, id: u32, this: js.Val, args: js.Args) -> js.Val needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys, std.sys.FsSys } fails { js.Throw } {
     if id >= O_FN_OPEN { return os_call(mut cx, st, id, args)? }
     if id == F_CLOSE { return js_std_file_close(mut cx, st, this)? }
     if id > F_CLOSE {
@@ -156,7 +156,7 @@ fn host_call(mut cx: js.Rt, st: std.sync.Mutex<CliState>, id: u32, this: js.Val,
     }
 }
 /// A method of the file at entry `i` of the file table.
-priv fn file_call(mut cx: js.Rt, st: std.sync.Mutex<CliState>, id: u32, i: u64, args: js.Args) -> js.Val needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, std.sys.FsSys } fails { js.Throw } {
+priv fn file_call(mut cx: js.Rt, st: std.sync.Mutex<CliState>, id: u32, i: u64, args: js.Args) -> js.Val needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys, std.sys.FsSys } fails { js.Throw } {
     match id {
         F_PUTS => js_std_file_puts(mut cx, st, i, args)?,
         F_PRINTF => {
@@ -206,7 +206,7 @@ priv fn file_call(mut cx: js.Rt, st: std.sync.Mutex<CliState>, id: u32, i: u64, 
         _ => js.UNDEFINED,
     }
 }
-priv fn os_call(mut cx: js.Rt, st: std.sync.Mutex<CliState>, id: u32, args: js.Args) -> js.Val needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, std.sys.FsSys } fails { js.Throw } {
+priv fn os_call(mut cx: js.Rt, st: std.sync.Mutex<CliState>, id: u32, args: js.Args) -> js.Val needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys, std.sys.FsSys } fails { js.Throw } {
     match id {
         O_FN_OPEN => js_os_open(mut cx, st, args)?,
         O_FN_CLOSE => js_os_close(mut cx, args)?,

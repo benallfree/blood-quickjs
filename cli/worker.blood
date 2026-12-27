@@ -64,7 +64,7 @@ fn js_worker_init(mut cx: js.Rt, st: std.sync.Mutex<CliState>) -> js.Val needs {
 }
 
 /// `new Worker(module_name)`.
-fn js_worker_ctor(mut cx: js.Rt, st: std.sync.Mutex<CliState>, this: js.Val, args: js.Args) -> js.Val needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys } fails { js.Throw } {
+fn js_worker_ctor(mut cx: js.Rt, st: std.sync.Mutex<CliState>, this: js.Val, args: js.Args) -> js.Val needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } fails { js.Throw } {
     // workers inside workers are not supported
     if st.with({ mut h => h.is_worker }) { fail cx.type_error("cannot create a worker inside a worker") }
     let base = js.js_get_script_or_module_name(cx, 1)
@@ -77,7 +77,7 @@ fn js_worker_ctor(mut cx: js.Rt, st: std.sync.Mutex<CliState>, this: js.Val, arg
         .Err(_) => { fail cx.type_error("could not create worker") },
     }
 }
-priv fn start_worker(st: std.sync.Mutex<CliState>, base: str, name: str) -> Result<Port, i32> needs { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys } {
+priv fn start_worker(st: std.sync.Mutex<CliState>, base: str, name: str) -> Result<Port, i32> needs { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
     let program = st.with { mut h => h.program.clone() }
     if program.is_empty() { return .Err(std.os.ENOENT) }
     st.with { mut h => let _ = h.files[1].flush() }

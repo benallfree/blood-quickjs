@@ -4,5 +4,5 @@ Package {
     version: "0.1.0"
     entry: "qjs.main"
     deps: [Dep { name: "quickjs" }, Dep { name: "quickjs_ext" }]
-    ffi: Ffi {}
+    ffi: Ffi { symbols: ["poll"] }
 }
