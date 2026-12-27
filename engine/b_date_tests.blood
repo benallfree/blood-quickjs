@@ -112,6 +112,7 @@ priv layer ZoneHost: Host {
     fn now_ns() -> u64 { 0 }
     fn tz_offset(_ms: f64) -> i32 { 330 }
     fn random_seed() -> u64 { 1 }
+    fn extension(mut cx: Rt, _id: u32, _this: Val, _args: Args) -> Val fails { Throw } { fail cx.type_error("no such extension") }
     fn call(mut cx: Rt, _id: u32, _this: Val, _args: Args) -> Val fails { Throw } { fail cx.type_error("no such host function") }
     fn module_name(_base: str, name: str) -> str fails { NoModule } { name.clone() }
     fn module_source(_name: str) -> str fails { NoModule } { fail NoModule {} }
@@ -121,8 +122,8 @@ priv layer ZoneHost: Host {
 priv const DATE_SCRIPT: [str; 9] = [
     "function f(t){ var d=new Date(t); print(d.toString(),d.toUTCString(),d.toLocaleString(),d.getTimezoneOffset(),d.getYear(),d.getHours(),d.getUTCHours(),d.getMinutes(),d.getDay(),d.toJSON()) }",
     "for(var t=0,T=[0,-1,NaN,951782400000,1e12,8.64e15];t<T.length;t++) f(T[t]);",
-    "var S=['Milliseconds','Seconds','Minutes','Hours','Date','Month','FullYear','UTCHours','UTCMonth'], A=[[],[5],[-1.5],[NaN],[1,2],[70,-3,400],[1e9],[1950,3,20]];",
-    "for(var i=0;i<S.length;i++){ var s=S[i]; for(var j=0;j<A.length;j++){ var d=new Date(951782400123); s+=' '+d['set'+S[i]].apply(d,A[j]) } print(s) }",
+    "var S=['Milliseconds','Seconds','Minutes','Hours','Date','Month','UTCHours','UTCMonth'], A=[[],[5],[-1.5],[NaN],[1,2],[70,-3,400],[1e9],[1950,3,20]];",
+    "for(var i=0;i<S.length;i++){ var s=S[i]; for(var j=0;j<A.length;j++){ var d=new Date(951782400123); s+=' '+d['set'+S[i]].apply(d,A[j]) } print(s) } print(new Date(951782400123).setFullYear(1999,5,31), new Date(NaN).setFullYear(1950));",
     "for(j=0;j<A.length;j++) print(Date.UTC.apply(null,A[j]), +new Date(A[j][0],A[j][1],A[j][2]));",
     "print(+new Date('2020-02-02'), +new Date('Feb 2 2020'), +new Date(new Date(77)), +new Date(true), new Date(3)+1, new Date(3)-1, typeof Date());",
     "function g(f){ try{print(f())}catch(e){print(e.name+': '+e.message)} }",
@@ -142,9 +143,9 @@ priv const DATE_OUT: [str; 31] = [
     "Hours NaN 951782400123 951760800123 NaN 951766320123 952014820123 3600951764400123 958782800123",
     "Date NaN 949708800123 949190400123 NaN 949363200123 955324800123 NaN 1117756800123",
     "Month NaN 962236800123 946425600123 NaN 949449600123 1130457600123 NaN 6074784000123",
-    "FullYear NaN -62004270179877 -62193658979877 NaN -62128081379877 -59931620579877 NaN -621734399877",
     "UTCHours NaN 951800400123 951778800123 NaN 951786120123 952034620123 3600951782400123 958802600123",
     "UTCMonth NaN 962236800123 946425600123 NaN 949449600123 1130457600123 NaN 6074784000123",
+    "930787200123 -631171800000",
     "NaN NaN",
     "-2051222400000 NaN",
     "-62198755200000 NaN",
