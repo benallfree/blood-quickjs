@@ -49,78 +49,11 @@ pub fn find_line_num(cx: Rt, b: u32, pc_value: i32) -> (i32, i32) {
     (line_num, col_num)
 }
 
-/// The text of a string with special characters escaped, as `sep`-quoted strings are printed.
-fn js_print_string1(mut out: std.bytes.Bytes, s: SV, len: u64, sep: u32) {
-    let i: u64 = 0
-    while i < len {
-        let c = s.at(i)
-        i += 1
-        let q: u8 = match c {
-            9 => 't',
-            13 => 'r',
-            10 => 'n',
-            8 => 'b',
-            12 => 'f',
-            92 => '\\',
-            _ => 0,
-        }
-        if q == 0 && c == sep { q = c.to_u8() }
-        if q != 0 {
-            out.push_byte('\\')
-            out.push_byte(q)
-        } else if c >= 32 && c <= 126 {
-            out.push_byte(c.to_u8())
-        } else if c < 32 || (c >= 0x7f && c <= 0x9f) || (c >= 0xdc00 && c < 0xe000) {
-            put_u4(mut out, c)
-        } else if c >= 0xd800 && c < 0xdc00 {
-            let c1 = if i < len { s.at(i) } else { 0 }
-            if c1 >= 0xdc00 && c1 < 0xe000 {
-                i += 1
-                put_utf8(mut out, 0x10000 + ((c - 0xd800) << 10) + (c1 - 0xdc00))
-            } else {
-                put_u4(mut out, c)
-            }
-        } else {
-            put_utf8(mut out, c)
-        }
-    }
-}
-fn put_u4(mut out: std.bytes.Bytes, c: u32) {
-    out.push_str("\\u")
-    for k in 0u32..4 {
-        let d = (c >> (12 - k * 4)) & 15
-        out.push_byte(if d < 10 { '0' + d.to_u8() } else { 'a' + (d - 10).to_u8() })
-    }
-}
-
-/// An atom, quoted when it is not an identifier (print_atom).
+/// An atom, quoted when it is not an identifier.
 fn js_print_atom(mut cx: Rt, mut out: std.bytes.Bytes, a: u32) {
-    if atom_is_int(a) {
-        out.push_u64(atom_to_u32(a).to_u64())
-        return
-    }
-    if a == A_NULL {
-        out.push_str("<null>")
-        return
-    }
-    let v = cx.atom_str(a)
-    let _ = cx.flat(v)
-    let s = cx.sv(v)
-    let n = s.len()
-    if cx.atom_kind(a) == ATOM_SYMBOL || cx.atom_kind(a) == ATOM_GLOBAL_SYMBOL {
-        out.push_str("Symbol(\"")
-        js_print_string1(mut out, s, n, 34)
-        out.push_str("\")")
-        return
-    }
-    let ident = n > 0
-    for i in 0..n {
-        let c = s.at(i)
-        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' || (c >= '0' && c <= '9' && i > 0)) { ident = false }
-    }
-    if !ident { out.push_byte('"') }
-    js_print_string1(mut out, s, n, 34)
-    if !ident { out.push_byte('"') }
+    let s = PrintState { opts: PrintOptions {} }
+    print_atom(mut cx, mut s, a, false)
+    out.push_bytes(s.out.view_of())
 }
 
 /// The text of an atom (JS_AtomGetStr).
@@ -139,64 +72,13 @@ fn put_atom_text(mut cx: Rt, mut out: std.bytes.Bytes, a: u32) {
     }
 }
 
-/// Values that are found in constant pools, as JS_PrintValue prints them.
-fn js_print_value(mut cx: Rt, mut out: std.bytes.Bytes, v: Val, level: u32) {
-    if v.is_int() {
-        out.push_i64(v.as_int().to_i64())
-    } else if v.is_f64() {
-        let r = js_dtoa(v.as_f64(), 10, 0, JS_DTOA_FORMAT_FREE | JS_DTOA_MINUS_ZERO)
-        out.push_bytes(r.view_of())
-    } else if v == TRUE {
-        out.push_str("true")
-    } else if v == FALSE {
-        out.push_str("false")
-    } else if v.is_null() {
-        out.push_str("null")
-    } else if v.is_undef() {
-        out.push_str("undefined")
-    } else if v.is_uninit() {
-        out.push_str("uninitialized")
-    } else if v.is_str() {
-        let _ = cx.flat(v)
-        let s = cx.sv(v)
-        let n = s.len()
-        out.push_byte('"')
-        js_print_string1(mut out, s, if n < 1000 { n } else { 1000 }, 34)
-        out.push_byte('"')
-        if n > 1000 {
-            out.push_str("... ${n - 1000} more character")
-            if n > 1001 { out.push_byte('s') }
-        }
-    } else if v.is_bigint() {
-        let t = js_bigint_to_string(mut cx, v, 10)
-        out.push_str(cx.text(t))
-        out.push_byte('n')
-    } else if v.cell_kind() == CELL_FUNCB {
+fn put_constant(mut cx: Rt, mut out: std.bytes.Bytes, v: Val) {
+    if v.cell_kind() == CELL_FUNCB {
         out.push_str("[bytecode ")
         js_print_atom(mut cx, mut out, cx.funcs[v.payload()].name)
         out.push_byte(']')
-    } else if v.cell_kind() == CELL_MODULE {
-        out.push_str("[module]")
-    } else if v.is_symbol() {
-        js_print_atom(mut cx, mut out, v.payload())
-    } else if cx.class_of(v) == CL_ARRAY && level < 2 {
-        out.push_str("[ ")
-        let h = v.payload()
-        let n = cx.objs[h].vals.len()
-        for i in 0..n {
-            if i > 0 { out.push_str(", ") }
-            if i == 100 {
-                out.push_str("... ${n - 100} more item")
-                if n > 101 { out.push_byte('s') }
-                break
-            }
-            js_print_value(mut cx, mut out, cx.objs[h].vals[i], level + 1)
-        }
-        out.push_str(" ]")
-    } else if v.is_obj() {
-        out.push_str("[object]")
     } else {
-        out.push_str("[unknown tag]")
+        out.push_bytes(js_print_value(mut cx, v, PrintOptions {}).view_of())
     }
 }
 
@@ -310,7 +192,7 @@ fn dump_byte_code(mut cx: Rt, mut out: std.bytes.Bytes, b: u32) {
             FMT_const8 | FMT_const => {
                 let i = if OPI_FMT[op] == FMT_const8 { tab[at].to_u32() } else { bc_u32(tab, at) }
                 out.push_str(" $i: ")
-                if i.to_u64() < cx.funcs[b].cpool.len() { js_print_value(mut cx, mut out, cx.funcs[b].cpool[i], 0) }
+                if i.to_u64() < cx.funcs[b].cpool.len() { put_constant(mut cx, mut out, cx.funcs[b].cpool[i]) }
             },
             FMT_atom | FMT_atom_u8 | FMT_atom_u16 => {
                 out.push_byte(' ')
