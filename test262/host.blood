@@ -4,6 +4,8 @@ namespace run262
 struct HostState {
     /// Calls of `$$DONE` without an error; 2 after an error.
     async_done: u32 = 0
+    /// What `$$DONE` reported.
+    async_error: str = ""
     /// Output of the test, when it is wanted.
     out: str = ""
     show: bool = false
@@ -121,7 +123,10 @@ fn js_print(mut cx: js.Rt, st: std.sync.Mutex<HostState>, args: js.Args) -> js.V
             let s = cx.text(v)
             st.with { mut h =>
                 if s == "Test262:AsyncTestComplete" { h.async_done += 1 }
-                else if s.starts_with("Test262:AsyncTestFailure") { h.async_done = 2 }
+                else if s.starts_with("Test262:AsyncTestFailure") {
+                    h.async_done = 2
+                    if h.async_error.is_empty() { h.async_error = s.clone() }
+                }
             }
             line.push(s)
         } else {

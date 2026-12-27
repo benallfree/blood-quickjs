@@ -65,7 +65,10 @@ priv fn eval_test(mut cx: js.Rt, st: std.sync.Mutex<HostState>, t: TestInfo, fil
         js.Host.sleep_ns(std.num.min(delay.to_u64(), 10) * 1_000_000)
     }
     if t.is_async {
-        if st.with({ mut h => h.async_done }) != 1 { fail cx.type_error("$$DONE() not called") }
+        if st.with({ mut h => h.async_done }) != 1 {
+            let why = st.with { mut h => h.async_error.clone() }
+            fail cx.type_error(if why.is_empty() { "$$DONE() not called" } else { "$$DONE() not called: $why" })
+        }
         return
     }
     let p = cx.rooted(promise)
