@@ -36,7 +36,7 @@ priv fn same(src: str, want: str) {
         cx.gc_stress = stress
         provide { ObjTestHost } {
             let r = try {
-                let v = mini_eval(mut cx, "$PRELUDE$src")?
+                let v = js_eval(mut cx, "(function() {$PRELUDE$src\n})()", "<test>", EVAL_TYPE_GLOBAL)?
                 let s = js_to_string(mut cx, v)?
                 cx.text(s)
             } catch {
@@ -270,4 +270,44 @@ test "objects 53" {
 test "objects 54" {
     same("var k = {toString: function() { return \"key\" }}; var o = {}; o[k] = 1; return Object.keys(o)[0] + o[k] + Object.hasOwn(o, k) + tr(function() { return Object.hasOwn(o, {toString: function() { return {} }, valueOf: null}) })",
         "key1trueTypeError: toPrimitive")
+}
+test "objects 55" {
+    same("var s = Object.assign({a: 1}, {b: 2, a: 3}); return str(s) + s.a + s.b",
+        "{a,b}32")
+}
+test "objects 56" {
+    same("var f = function(a, b, c) { return this.k + a + b + c }; var g = f.bind({k: \"k\"}, 1, 2); return g(3) + g.length + g.name + \";\" + all(g) + tr(function() { return OP.toString.bind.call(1) })",
+        "k1231bound f;length(v:1 w:false e:false c:true) name(v:bound f w:false e:false c:true) TypeError: not a function")
+}
+test "objects 57" {
+    same("var F = function(a, b) { this.s = a + b }; var G = F.bind(null, \"x\"); var o = new G(\"y\"); return o.s + (Object.getPrototypeOf(o) === F.prototype) + desc(G, \"prototype\")",
+        "xytruenone")
+}
+test "objects 58" {
+    same("var f = function(a, b) { return str(this) + a + b }; return f.call(\"t\", 1, 2) + f.apply(null, [3, 4]) + f.apply(null) + f.call() + tr(function() { return f.apply(null, 1) }) + f.apply(null, {length: 2, 0: 5, 1: 6}) + tr(function() { return f.call.call(1) })",
+        "t12[object global]34[object global]undefinedundefined[object global]undefinedundefinedTypeError: not a object[object global]56TypeError: not a function")
+}
+test "objects 59" {
+    same("var f = function() { return 1 }; return Object.keys.toString() + f.bind().name + f.toString.call(f.bind()) + tr(function() { return f.toString.call({}) })",
+        "function keys() {\n    [native code]\n}bound ffunction bound f() {\n    [native code]\n}TypeError: not a function")
+}
+test "objects 60" {
+    same("\"use strict\"; return tr(function() { undefinedVar = 1 }) + tr(function() { Object.freeze([1])[0] = 2 }) + tr(function() { Object.freeze({a: 1}).a = 2 }) + tr(function() { delete Object.freeze({a: 1}).a }) + tr(function() { \"abc\"[0] = \"x\" }) + tr(function() { \"abc\".length = 1 }) + tr(function() { (5).x = 1 }) + tr(function() { ({get a() { return 1 }}).a = 1 }) + tr(function() { NaN = 1 }) + tr(function() { Object.preventExtensions({}).x = 1 })",
+        "undefinedundefinedundefinedundefinedundefinedundefinedundefinedundefinedundefinedundefined")
+}
+test "objects 61" {
+    same("var args = function(a, b) { arguments[0] = 9; b = 8; Object.defineProperty(arguments, 1, {writable: false}); b = 5; delete arguments[0]; arguments[0] = 3; return [a, b, arguments[0], arguments[1], arguments.length] }; return str(args(1, 2, 3))",
+        "[9,5,3,8,3]")
+}
+test "objects 62" {
+    same("class A { constructor() { this.x = 1 } static #c = 1; #m() { return this.x } call() { return this.#m() } static bad() { A.prototype.call.call({}) } has(o) { return #m in o } static get(o) { return o.#c } } return new A().call() + tr(function() { return A.bad() }) + tr(function() { return A() }) + new A().has({}) + new A().has(new A()) + A.get(A) + tr(function() { return A.get({}) })",
+        "1TypeError: invalid brand on objectTypeError: class constructors must be invoked with 'new'falsetrue1TypeError: private class field '#c' does not exist")
+}
+test "objects 63" {
+    same("var f = Function(\"a\", \"b\", \"return a + b\"); return f(1, 2) + f.name + f.toString() + tr(function() { return Function(\"a\", \"}{\") }) + tr(function() { return Function(\"/*\", \"*/){\") }) + new Function().toString()",
+        "3anonymousfunction anonymous(a,b\n) {\nreturn a + b\n}SyntaxError: expecting ')'function anonymous(/*\n) {\n*/){\n}function anonymous(\n) {\n\n}")
+}
+test "objects 64" {
+    same("var f = function f1() { null.x }; var g = function g1(h) { return h() }; try { g(f) } catch (e) { return e.stack.split(\"\\n\").length + e.message }",
+        "5cannot read property 'x' of null")
 }

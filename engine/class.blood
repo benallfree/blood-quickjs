@@ -14,7 +14,7 @@ pub fn js_method_set_home_object(mut cx: Rt, func_obj: Val, home_obj: Val) {
 /// The `name` of a function stored under property `name`: "[x]" for a symbol with a description.
 pub fn js_get_function_name(mut cx: Rt, name: u32) -> Val {
     let s = cx.atom_str(name)
-    if !cx.atom_is_symbol(name) || cx.atoms[name].str == 0 { return s }
+    if !js_atom_symbol_has_description(cx, name) { return s }
     js_name_with(mut cx, "[", s, "]")
 }
 fn js_name_with(mut cx: Rt, before: str, s: Val, after: str) -> Val {
