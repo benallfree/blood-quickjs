@@ -3,16 +3,19 @@ namespace run262
 const JS_HEAP_LIMIT: u64 = 2_000_000_000
 
 /// Runs a test once, in a runtime of its own.
-fn run_test_buf(w: Worker, t: TestInfo, filename: str, harness: str, src: str, is_strict: bool, mut r: Report, mut memory: u64) -> Outcome needs { std.sys.Fs, std.sys.Clock } {
+fn run_test_buf(w: Worker, t: TestInfo, filename: str, harness: str, src: str, is_strict: bool, mut r: Report, mut memory: u64) -> Outcome needs { std.sys.Fs, std.sys.Clock, Starter } {
     if w.fake { return run_fake(src) }
     let st = std.sync.Mutex.new(HostState { show: w.show, filename: filename.clone(), time_zone: w.time_zone.clone() })
+    let agents = Agents.new()
     let cx = js.js_new_runtime()
     cx.mem_limit = JS_HEAP_LIMIT
     js.js_set_can_block(mut cx, t.can_block)
-    let o = provide { TestHost(st) } { run_in(mut cx, st, t, filename, harness, src, is_strict) }
+    let o = provide { TestHost(st, agents) } { run_in(mut cx, st, t, filename, harness, src, is_strict) }
     memory = std.num.max(memory, cx.live_bytes + cx.alloc)
+    let said = js_agent_free(move agents)
     let h = std.sync.Mutex.into_inner(move st)
     r.text.push(h.out)
+    r.text.push(said)
     o
 }
 

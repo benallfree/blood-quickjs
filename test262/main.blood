@@ -1,5 +1,5 @@
 namespace run262
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.sys.FsSys, std.tasks.PoolTasks } { run_main() }
+    provide { std.sys.Host, std.sys.FsSys, std.sys.Threads.Live, std.tasks.PoolTasks } { run_main() }
 }

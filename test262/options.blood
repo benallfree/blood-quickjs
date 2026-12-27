@@ -123,7 +123,7 @@ priv fn takes_argument(a: str) -> bool {
     l.contains(a)
 }
 
-fn run_main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.FsSys, std.tasks.Tasks } {
+fn run_main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.FsSys, std.sys.Threads, std.tasks.Tasks } {
     let args = std.os.args()
     try { run_cmd(args, parse_args(args)?)? } catch {
         ConfError { message, code } => {
@@ -139,7 +139,7 @@ priv fn load_error_file(c: Cmd) -> ErrorFile needs { std.sys.Fs } {
     ErrorFile { present: true, text }
 }
 
-priv fn run_cmd(args: [str], move c: Cmd) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.FsSys, std.tasks.Tasks } fails { ConfError } {
+priv fn run_cmd(args: [str], move c: Cmd) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.FsSys, std.sys.Threads, std.tasks.Tasks } fails { ConfError } {
     let error_file = load_error_file(c)
     if c.update_errors {
         if !may_write(c.conf.error_filename) { fail ConfError { message: "will not write ${c.conf.error_filename}: use a directory named logs or out (option -e)", code: 2 } }

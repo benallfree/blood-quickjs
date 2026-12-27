@@ -173,6 +173,8 @@ Each thread has its own `Rt`. The memory of SharedArrayBuffers that several thre
 
 `Atomics.wait` throws unless the embedder calls `js_set_can_block(mut cx, true)`. An embedder that uses `Atomics.waitAsync` calls `js_atomics_poll_waiters` in its event loop.
 
+`$262.agent` of the test262 runner (`test262/agent.blood`) starts each agent as a thread with its own `Rt`. A trap or an endless loop in an agent ends the worker process, which counts as a failure of that test only.
+
 ## Serialization
 
 `js_write_object(mut cx, v, flags)` gives the bytes of a value, and `js_read_object(mut cx, bytes, flags)` the value (`engine/serialize.blood`). For values the format is that of C. With `WRITE_OBJ_BYTECODE` it also takes what `js_eval` returns for `EVAL_COMPILE_ONLY`. The bytecode differs from C's, so each engine reads only its own. To run what was read, call `js_eval_function`, and for a module `js_resolve_module` first.

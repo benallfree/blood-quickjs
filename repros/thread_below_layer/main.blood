@@ -1,0 +1,26 @@
+namespace repro
+
+service Host { fn call(n: u64) -> u64 }
+service Starter { fn go(n: u64) -> u64 }
+layer No: Starter { fn go(_n: u64) -> u64 { 0 } }
+layer Yes: Starter needs { std.sys.Threads, std.sys.Clock } { fn go(n: u64) -> u64 { start(n) } }
+layer Live(base: view u64): Host needs { Starter, std.sys.Clock } {
+    fn call(n: u64) -> u64 { if std.sys.Clock.now() == 0 { base + 0 } else { Starter.go(n) + n } }
+}
+fn start(n: u64) -> u64 needs { std.sys.Threads, std.sys.Clock } {
+    match std.sys.Thread.spawn(n - 1, std.sys.Thread.Options {}, { move m => thread(m) }) {
+        .Ok(t) => std.sys.Thread.join(move t) + 1
+        .Err(_) => 0
+    }
+}
+fn thread(n: u64) -> u64 needs { std.sys.Clock } {
+    let base = n
+    provide { No, Live(base) } { Host.call(n) }
+}
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let base: u64 = 3
+        let r = provide { Yes, Live(base) } { Host.call(3) }
+        if r == 6 { 0 } else { 1 }
+    }
+}

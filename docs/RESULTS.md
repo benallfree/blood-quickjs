@@ -13,6 +13,8 @@ At 9384803, every test that fails in C fails here too (33), and 113 more: 112 At
 
 At efbe4d2, 7,676 of the 7,799 tests that fail only in Blood are Temporal and Intl tests, not finished yet. The other 123 are almost all Atomics tests that need several threads sharing memory.
 
+Since then (2026-12-27 03:55), with agents as threads: `built-ins/Atomics` 0 errors of 398, as in C; `SharedArrayBuffer`, `ArrayBuffer`, `DataView` and `TypedArrayConstructors` also 0.
+
 ## QuickJS's own tests
 
 The list of `make test`, `tools/own_tests.sh`. The C build passes all of them. `test_bjson` and `test_point` need shared libraries, which the C build does not make on macOS.

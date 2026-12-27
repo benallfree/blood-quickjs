@@ -14,6 +14,8 @@ struct HostState {
     /// Files that the module loader read.
     loaded: str = ""
     time_zone: str = "UTC"
+    /// In an agent: the root of the function that waits for a broadcast.
+    broadcast_func: Option<u32> = .None
 }
 
 const H_PRINT: u32 = 1
@@ -26,7 +28,7 @@ const H_GC: u32 = 7
 const H_AGENT: u32 = 10
 
 /// The engine's host while a test runs.
-layer TestHost(st: view std.sync.Mutex<HostState>): js.Host needs { std.sys.Fs, std.sys.Clock } {
+layer TestHost(st: view std.sync.Mutex<HostState>, agents: view Agents): js.Host needs { std.sys.Fs, std.sys.Clock, Starter } {
     fn write(s: [u8]) {
         let t = std.text.from_utf8_lossy(s)
         st.with { mut h => if h.show { h.out.push(t) } }
@@ -38,10 +40,10 @@ layer TestHost(st: view std.sync.Mutex<HostState>): js.Host needs { std.sys.Fs, 
     fn wall_ns() -> i64 { std.sys.Clock.wall().ns }
     fn time_zone() -> str { st.with({ mut h => h.time_zone.clone() }) }
     fn extension(mut cx: js.Rt, id: u32, this: js.Val, args: js.Args) -> js.Val fails { js.Throw } {
-        provide { TestHost(st) } { intl.extension_call(mut cx, id, this, args)? }
+        provide { TestHost(st, agents) } { intl.extension_call(mut cx, id, this, args)? }
     }
     fn call(mut cx: js.Rt, id: u32, this: js.Val, args: js.Args) -> js.Val fails { js.Throw } {
-        provide { TestHost(st) } { host_call(mut cx, st, id, this, args)? }
+        provide { TestHost(st, agents) } { host_call(mut cx, st, agents, id, this, args)? }
     }
     fn module_name(base: str, name: str) -> str fails { js.NoModule } { module_name(st, base, name) }
     fn module_source(name: str) -> str fails { js.NoModule } {
@@ -49,6 +51,9 @@ layer TestHost(st: view std.sync.Mutex<HostState>): js.Host needs { std.sys.Fs, 
         std.text.from_utf8_lossy(b)
     }
     fn sleep_ns(ns: u64) { std.sys.Clock.sleep(std.time.nanos(ns)) }
+    fn shared(r: js.SharedRequest) -> u64 { agents.memory.request(r) }
+    fn shared_load(slot: u32, at: u64, n: u64) -> Vec<u8> { agents.memory.load(slot, at, n) }
+    fn shared_store(slot: u32, at: u64, b: [u8]) { agents.memory.store(slot, at, b) }
 }
 
 /// The name of the system's time zone.
@@ -97,7 +102,7 @@ fn js_default_module_normalize_name(base: str, name: str) -> str {
     if dir.is_empty() { rest } else { "$dir/$rest" }
 }
 
-fn host_call(mut cx: js.Rt, st: std.sync.Mutex<HostState>, id: u32, _this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+fn host_call(mut cx: js.Rt, st: std.sync.Mutex<HostState>, agents: Agents, id: u32, _this: js.Val, args: js.Args) -> js.Val needs { js.Host, Starter } fails { js.Throw } {
     if id == H_PRINT { return js_print(mut cx, st, args)? }
     if id == H_DETACH {
         let v = cx.arg(args, 0)
@@ -125,7 +130,7 @@ fn host_call(mut cx: js.Rt, st: std.sync.Mutex<HostState>, id: u32, _this: js.Va
         js.js_run_gc(mut cx)
         return js.UNDEFINED
     }
-    fail cx.type_error("agents are not supported")
+    agent_call(mut cx, st, agents, id - H_AGENT, args)?
 }
 
 fn js_print(mut cx: js.Rt, st: std.sync.Mutex<HostState>, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
@@ -174,7 +179,7 @@ fn define_function(mut cx: js.Rt, o: js.Val, id: u32, name: str, len: u8) {
     define(mut cx, o, name, f)
 }
 
-const AGENT_NAMES: [str; 9] = ["start", "getReport", "broadcast", "report", "leaving", "receiveBroadcast", "sleep", "monotonicNow", "x"]
+const AGENT_NAMES: [str; 8] = ["start", "getReport", "broadcast", "report", "leaving", "receiveBroadcast", "sleep", "monotonicNow"]
 
 /// Makes the `$$262` object of the current realm.
 fn add_helpers1(mut cx: js.Rt) -> js.Val {

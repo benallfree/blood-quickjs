@@ -11,8 +11,6 @@
 - Stack traces have an extra `at <anonymous> (native)` line for functions of class `C_FUNCTION_DATA` (promise reactions of modules, for example). In C those calls, and the calls of other classes with a `call` method, push no stack frame. To do: skip them in `build_backtrace`.
 - Proxies of proxies: each level counts as a call, so an operation on more than `cx.max_depth` levels is a "stack overflow". C's limit depends on its stack size.
 - WeakRef and FinalizationRegistry: a target dies at the next collection. In C it dies with its last reference, or at the next cycle collection.
-- A SharedArrayBuffer cannot be shared between threads (`docs/DESIGN.md`, Shared memory). Workers and test262 agents need that.
-- test262 agents (`$262.agent`): a runtime's buffers cannot be shared between threads or processes, so `start` throws "agents are not supported" and these tests fail.
 - `os.Worker` runs the worker as a process, not a thread. Messages are copies; a SharedArrayBuffer in a message is an "unsupported tag" error.
 - `os.signal` handlers: SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGUSR1 and SIGUSR2 only. For other signals only `null` and `undefined` work.
 - `os.exec`: the options `uid` and `gid` throw a TypeError. A script without a `#!` line is not run through the shell.
@@ -21,4 +19,4 @@
 - Text read by `std` and `os` that is not UTF-8 gets `U+FFFD` for the bad bytes.
 - Native modules (`.so`) cannot be imported.
 - `qjs`: `-T` is accepted without effect, and so are `-s` and `--strip-source`. New: `--time-limit`.
-- Serialization: a SharedArrayBuffer can only be read in the runtime that wrote it, while the original is alive. `JS_READ_OBJ_ROM_DATA` is not ported. Damaged input with an empty UTF-16 string or a BigInt with too many bytes is read into the normal form; C keeps the redundant one.
+- Serialization: the bytes of a SharedArrayBuffer are good for one read when the host shares memory between threads. Without that, only the runtime that wrote them can read them, while the original is alive. `JS_READ_OBJ_ROM_DATA` is not ported. Damaged input with an empty UTF-16 string or a BigInt with too many bytes is read into the normal form; C keeps the redundant one.

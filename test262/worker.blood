@@ -1,7 +1,24 @@
 namespace run262
 
 /// Answers the parent's requests until its end of the pipe closes.
-fn worker_main(w: Worker) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+fn worker_main(w: Worker) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Threads } {
+    let requests = std.sync.Channel.unbounded<AgentArg>()
+    let sink = requests.sink()
+    match std.sys.Thread.spawn(move requests, std.sys.Thread.Options { name: .Some("starter") }, { move c => starter_main(move c) }) {
+        .Ok(t) => {
+            provide { ChannelStarter(sink) } { answer_requests(w) }
+            sink.release()
+            std.sys.Thread.join(move t)
+        }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            arg.close_drain { move a => free_agent_arg(move a) }
+            sink.release()
+            std.sys.Stdio.eprintln("cannot start a thread")
+        }
+    }
+}
+fn answer_requests(w: Worker) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, Starter } {
     let b = std.bytes.Bytes.new()
     loop {
         let end: u64 = 0
@@ -31,7 +48,7 @@ struct Worker {
 }
 
 /// Runs one test file, in the modes that the settings and the file ask for.
-fn run_test(w: Worker, filename: str, index: u64) -> Answer needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+fn run_test(w: Worker, filename: str, index: u64) -> Answer needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, Starter } {
     let bytes = std.sys.Fs.read(filename) catch {
         std.sys.IoError { kind, .. } => {
             let m = "$filename: ${io_text(kind)}"
