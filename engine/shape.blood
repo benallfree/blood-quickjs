@@ -106,12 +106,26 @@ pub fn js_clone_shape(mut cx: Rt, s: u32) -> u32 {
     }
     shape_alloc(mut cx, move c)
 }
-/// Drops one reference.
+/// Drops one reference. A listed shape without references stays until the next collection:
+/// objects made the same way go through the same shapes again.
 pub fn js_free_shape(mut cx: Rt, s: u32) {
     if cx.shapes[s].refs > 1 {
         cx.shapes[s].refs -= 1
         return
     }
+    if cx.shapes[s].hashed {
+        cx.shapes[s].refs = 0
+        return
+    }
+    shape_release(mut cx, s)
+}
+/// Frees the shapes that have no references.
+fn gc_sweep_shapes(mut cx: Rt) {
+    for i in 1..cx.shapes.len() {
+        if cx.shapes[i].live && cx.shapes[i].refs == 0 { shape_release(mut cx, i.to_u32()) }
+    }
+}
+fn shape_release(mut cx: Rt, s: u32) {
     if cx.shapes[s].hashed { shape_unlink(mut cx, s) }
     cx.shapes[s] = Shape { live: false }
     cx.shapes_free.push(s)

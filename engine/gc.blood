@@ -186,6 +186,7 @@ fn gc_sweep(mut cx: Rt) {
         }
         gc_free_obj(mut cx, i.to_u32())
     }
+    gc_sweep_shapes(mut cx)
     for i in 1..cx.funcs.len() {
         if !cx.funcs[i].live { continue }
         if cx.funcs[i].mark {
