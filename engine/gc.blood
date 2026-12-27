@@ -217,6 +217,7 @@ fn gc_sweep(mut cx: Rt) {
         }
     }
     live += gc_sweep_bigints(mut cx)
+    live += gc_sweep_sources(mut cx)
     cx.live_bytes = live + cx.slots.len() * 8
 }
 

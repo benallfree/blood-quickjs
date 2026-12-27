@@ -19,3 +19,7 @@ pub fn js_async_function_call(mut cx: Rt, _func: Val, _this: Val, _args: [Val]) 
 pub fn js_parse_json2(mut cx: Rt, _src: str, _filename: str, _ext: bool) -> Val fails { Throw } {
     fail cx.internal_error("js_parse_json2 is not implemented")
 }
+/// A new Uint8Array with a copy of `buf`.
+pub fn js_new_uint8_array_copy2(mut cx: Rt, _buf: [u8], _is_immutable: bool) -> Val fails { Throw } {
+    fail cx.internal_error("js_new_uint8_array_copy2 is not implemented")
+}

@@ -13,7 +13,7 @@ pub fn js_new_module_def(mut cx: Rt, name: u32) -> u32 {
     (cx.modules.len() - 1).to_u32()
 }
 /// Forgets a module that failed to load, so that the next import tries again.
-priv fn js_free_module_def(mut cx: Rt, m: u32) { cx.modules[m].name = 0 }
+priv fn js_free_module_def(mut cx: Rt, m: u32) { cx.modules[m] = ModuleDef {} }
 
 /// Adds a requested module; returns its index in `reqs`.
 pub fn add_req_module_entry(mut cx: Rt, m: u32, name: u32, attributes: Val) -> i32 {
@@ -112,7 +112,7 @@ priv fn js_host_resolve_imported_module(mut cx: Rt, base: str, name: str, attrib
     m2
 }
 
-/// Loads and compiles a module. The attribute `type` can be "json", "json5" or "text"; a name
+/// Loads and compiles a module. The attribute `type` can be "json", "json5", "text" or "bytes"; a name
 /// that ends in ".json" is JSON by default.
 priv fn js_module_loader(mut cx: Rt, cname: str, attributes: Val) -> u32 needs { Host } fails { Throw } {
     let type: str = ""
@@ -120,18 +120,18 @@ priv fn js_module_loader(mut cx: Rt, cname: str, attributes: Val) -> u32 needs {
         let type_atom = cx.atom("type")
         let i = find_own_property(cx, attributes.obj(), type_atom)
         if i != NO_PROP { type = cx.text(prop_value(cx, attributes.obj(), i)) }
-        if type != "" && type != "json" && type != "json5" && type != "text" {
+        if type != "" && type != "bytes" && type != "json" && type != "json5" && type != "text" {
             fail cx.type_error("unsupported module type: '$type'")
         }
     }
-    let src = Host.module_source(cname) catch { NoModule {} => { fail cx.reference_error("could not load module '$cname'") } }
+    let src = Host.module_source(cname) catch { NoModule {} => { fail cx.reference_error("could not load module filename '$cname'") } }
     if type == "" && !cname.ends_with(".json") {
         let v = js_eval(mut cx, src, cname, EVAL_TYPE_MODULE | EVAL_COMPILE_ONLY)?
         let m = v.payload()
         js_module_set_import_meta(mut cx, m, false)
         return m
     }
-    let val = if type == "text" { cx.str(src) } else { js_parse_json2(mut cx, src, cname, type == "json5")? }
+    let val = if type == "bytes" { js_new_uint8_array_copy2(mut cx, std.bytes.of_str(src), true)? } else if type == "text" { cx.str(src) } else { js_parse_json2(mut cx, src, cname, type == "json5")? }
     // only the "default" symbol is exported
     let m = js_new_cmodule(mut cx, cname, native_module_id(NM_DATA_MODULE_INIT))
     js_add_module_export(mut cx, m, "default")?
