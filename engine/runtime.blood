@@ -218,6 +218,8 @@ pub const FR_CTOR: u16 = 4
 /// The frame belongs to a generator or an async function.
 pub const FR_SUSPENDABLE: u16 = 8
 pub const FR_BARRIER: u16 = 16
+/// The caller returns this frame's result as its own.
+pub const FR_TAIL: u16 = 32
 
 /// A call in progress.
 @derive(Copy)
@@ -239,6 +241,8 @@ pub struct Frame {
     pub tmp: u32 = 0
     pub realm: u32 = 0
     pub flags: u16 = 0
+    /// Saved state of a `FR_SUSPENDABLE` frame: index in `Rt.ext.gen.states`.
+    pub gen: u32 = 0
 }
 
 pub struct Realm {
@@ -271,6 +275,7 @@ pub struct Realm {
 /// default field values and adds one line here.
 pub struct Ext {
     pub reserved: u8 = 0
+    pub gen: GenExt = GenExt {}
 }
 
 /// Everything one engine owns. Handles are indexes into its pools; 0 is never a valid handle.
@@ -326,6 +331,8 @@ pub struct Rt {
     pub exc: Val = UNINIT
     /// No handler may catch it (interrupts, `std.exit`).
     pub exc_uncatchable: bool = false
+    /// Second result of a `CF_ITERATOR_NEXT` function: `ITER_*`.
+    pub iter_done: u8 = 0
     /// Nested native calls and parser recursion.
     pub depth: u32 = 0
     pub max_depth: u32 = 400

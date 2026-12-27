@@ -40,6 +40,8 @@ pub const CELL_CATCH: u8 = 6
 /// An atom kept alive on the temporary root stack.
 pub const CELL_ATOM: u8 = 7
 pub const CELL_SHAPE: u8 = 8
+/// Payload: a `Rt.ext.gen.states` index (the saved frame of a generator or async function).
+pub const CELL_ASYNC: u8 = 9
 
 @inline(always)
 pub fn Val.tag(v: Val) -> u64 { v.bits >> 48 }

@@ -22,6 +22,13 @@ pub const CF_FUNC: u8 = 0
 pub const CF_CTOR: u8 = 1
 /// Callable both ways; `this` is new.target, undefined for a plain call.
 pub const CF_CTOR_OR_FUNC: u8 = 2
+/// An iterator's `next`: sets `cx.iter_done` to an `ITER_*` value and returns the bare value. The
+/// call dispatcher builds the result object when JavaScript calls it.
+pub const CF_ITERATOR_NEXT: u8 = 3
+pub const ITER_VALUE: u8 = 0
+pub const ITER_DONE: u8 = 1
+/// The returned value is itself an iterator result object.
+pub const ITER_RESULT: u8 = 2
 
 /// Definition list entry kinds.
 pub const DEF_FUNC: u8 = 0
@@ -116,10 +123,13 @@ pub fn js_function_set_properties(mut cx: Rt, f: Val, name: Val, len: u32) {
 /// Native function ids are `module << 16 | index`; each module's file has the `match`.
 pub const MOD_HOST: u32 = 255
 pub const MOD_TEST: u32 = 254
+/// Generators, async functions and async generators: `interp_native`.
+pub const MOD_INTERP: u32 = 1
 
 pub fn native_dispatch(mut cx: Rt, id: u32, this: Val, args: Args) -> Val needs { Host } fails { Throw } {
     let i = id & 0xffff
     match id >> 16 {
+        MOD_INTERP => interp_native(mut cx, i, this, args)?,
         255 => Host.call(mut cx, i, this, args)?,
         _ => { fail cx.internal_error("unknown native function $id") },
     }

@@ -1,0 +1,15 @@
+namespace js
+
+// Functions other files will own. Whoever adds the real one deletes the stub.
+
+pub fn js_is_function(cx: Rt, v: Val) -> bool {
+    let c = cx.class_of(v)
+    if c == CL_PROXY { return cx.objs[v.payload()].a != 0 }
+    c == CL_BYTECODE_FUNCTION || c == CL_C_FUNCTION || c == CL_BOUND_FUNCTION || c == CL_C_FUNCTION_DATA || c == CL_GENERATOR_FUNCTION
+        || c == CL_PROMISE_RESOLVE_FUNCTION || c == CL_PROMISE_REJECT_FUNCTION || c == CL_ASYNC_FUNCTION
+        || c == CL_ASYNC_FUNCTION_RESOLVE || c == CL_ASYNC_FUNCTION_REJECT || c == CL_ASYNC_GENERATOR_FUNCTION
+}
+pub fn js_is_constructor(cx: Rt, v: Val) -> bool { v.is_obj() && (cx.objs[v.payload()].flags & OF_CONSTRUCTOR) != 0 }
+pub fn js_create_async_from_sync_iterator(mut cx: Rt, _iter: Val) -> Val needs { Host } fails { Throw } {
+    fail cx.internal_error("js_create_async_from_sync_iterator is not implemented")
+}

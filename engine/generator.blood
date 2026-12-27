@@ -1,0 +1,25 @@
+namespace js
+
+/// The suspended frame of a generator or async function (JSAsyncFunctionState).
+pub struct AsyncState {
+    pub live: bool = true
+    pub mark: bool = false
+    pub throw_flag: bool = false
+    pub is_completed: bool = false
+    /// Positions are relative to the start of `stack`, and `pc` to the function's code.
+    pub frame: Frame = Frame {}
+    /// Arguments, local variables and operands; empty while the function runs.
+    pub stack: Vec<Val> = []
+    /// Resolving functions of an async function's promise.
+    pub resolve: Val = UNDEFINED
+    pub reject: Val = UNDEFINED
+}
+pub struct GenExt {
+    pub states: Vec<AsyncState> = []
+    pub free: Vec<u32> = []
+}
+
+/// Native functions of this module and async.blood.
+pub fn interp_native(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } {
+    fail cx.internal_error("unknown native function $i")
+}

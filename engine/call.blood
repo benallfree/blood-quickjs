@@ -79,6 +79,84 @@ fn js_call_native(mut cx: Rt, f: Val, this: Val, nt: Val, n: u32) -> Val needs {
     }
 }
 
+/// Calls an iterator's `next` that is a `CF_ITERATOR_NEXT` function; "done" is in `cx.iter_done`.
+pub fn js_call_iterator_next(mut cx: Rt, f: Val, this: Val, args: [Val]) -> Val needs { Host } fails { Throw } {
+    js_call(mut cx, f, this, args)?
+}
+
+/// `new f(...args)` with new.target `nt`.
+pub fn js_call_constructor2(mut cx: Rt, f: Val, nt: Val, args: [Val]) -> Val needs { Host } fails { Throw } {
+    let n = args.len().to_u32()
+    cx.need_stack(n)?
+    let sp = cx.sp
+    let pc = cx.pc
+    for i in 0..n { cx.stack[sp + i] = args[i] }
+    cx.sp = sp + n
+    let r = try js_construct_at(mut cx, f, nt, n)
+    cx.sp = sp
+    cx.pc = pc
+    match r {
+        .Ok(v) => cx.keep(v),
+        .Err(_) => { fail Throw {} },
+    }
+}
+pub fn js_call_constructor(mut cx: Rt, f: Val, args: [Val]) -> Val needs { Host } fails { Throw } {
+    js_call_constructor2(mut cx, f, f, args)?
+}
+/// Constructs with the `n` values on top of the VM stack as arguments (JS_CallConstructorInternal).
+pub fn js_construct_at(mut cx: Rt, f: Val, nt: Val, n: u32) -> Val needs { Host } fails { Throw } {
+    if !f.is_obj() { fail cx.type_error("not a function") }
+    if !js_is_constructor(cx, f) { fail cx.type_error("not a constructor") }
+    js_call_at(mut cx, f, UNDEFINED, nt, n)?
+}
+/// Calls method `atom` of `this`.
+pub fn js_invoke(mut cx: Rt, this: Val, atom: u32, args: [Val]) -> Val needs { Host } fails { Throw } {
+    let f = js_get_property(mut cx, this, atom)?
+    js_call(mut cx, f, this, args)?
+}
+/// The realm a function was made in.
+pub fn js_get_function_realm(mut cx: Rt, f: Val) -> u32 fails { Throw } {
+    let v = f
+    while v.is_obj() {
+        let o = v.payload()
+        let c = cx.objs[o].class
+        if c == CL_C_FUNCTION { return cx.nats[cx.objs[o].a].realm }
+        if js_class_has_bytecode(c) { return cx.funcs[cx.objs[o].a].realm }
+        if c == CL_PROXY {
+            if cx.objs[o].vals.len() < 2 || !cx.objs[o].vals[1].is_obj() { fail cx.type_error("revoked proxy") }
+        } else if c != CL_BOUND_FUNCTION { return cx.realm }
+        v = cx.objs[o].vals[0]
+    }
+    cx.realm
+}
+/// A new object of `class` whose prototype is `ctor.prototype`, or the class's prototype in the
+/// constructor's realm. `ctor` may be undefined.
+pub fn js_create_from_constructor(mut cx: Rt, ctor: Val, class: u16) -> Val needs { Host } fails { Throw } {
+    let proto = cx.class_proto(class)
+    if !ctor.is_undef() {
+        proto = js_get_property(mut cx, ctor, A_prototype)?
+        if !proto.is_obj() {
+            let r = js_get_function_realm(mut cx, ctor)?
+            proto = if cx.realms[r].class_proto.len() > class.to_u64() { cx.realms[r].class_proto[class] } else { NULL }
+        }
+    }
+    js_new_object_proto_class(mut cx, proto.obj(), class)
+}
+/// A native function with data values: `cx.func_data(args, i)` reads them (JS_NewCFunctionData).
+pub fn js_new_cfunction_data(mut cx: Rt, id: u32, len: u8, magic: i32, data: [Val]) -> Val {
+    let p = cx.realms[cx.realm].function_proto.obj()
+    let f = js_new_object_proto_class(mut cx, p, CL_C_FUNCTION_DATA)
+    let nat = cx.new_nat(NatInfo { id, realm: cx.realm, magic, len })
+    let o = f.payload()
+    cx.objs[o].a = nat
+    for v in data { cx.objs[o].vals.push(v) }
+    let n = cx.empty()
+    js_function_set_properties(mut cx, f, n, len.to_u32())
+    f
+}
+@inline(always)
+pub fn Rt.func_data(cx: Rt, args: Args, i: u32) -> Val { cx.objs[args.func.payload()].vals[i] }
+
 /// Pushes a frame for bytecode function `f`, whose `n` arguments are on top of the VM stack.
 fn js_enter(mut cx: Rt, f: Val, this: Val, nt: Val, n: u32, flags: u16) fails { Throw } {
     let fb = cx.objs[f.payload()].a

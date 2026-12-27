@@ -1,0 +1,25 @@
+namespace js
+
+pub fn js_class_has_bytecode(class: u16) -> bool {
+    class == CL_BYTECODE_FUNCTION || class == CL_GENERATOR_FUNCTION || class == CL_ASYNC_FUNCTION || class == CL_ASYNC_GENERATOR_FUNCTION
+}
+/// The `funcs` index of a function with bytecode, or 0.
+pub fn js_get_function_bytecode(cx: Rt, v: Val) -> u32 {
+    if v.is_obj() && js_class_has_bytecode(cx.objs[v.payload()].class) { cx.objs[v.payload()].a } else { 0 }
+}
+pub fn js_method_set_home_object(mut cx: Rt, func_obj: Val, home_obj: Val) {
+    let fb = js_get_function_bytecode(cx, func_obj)
+    if fb != 0 && cx.funcs[fb].need_home_object { cx.objs[func_obj.payload()].b = home_obj.obj() }
+}
+/// The `name` of a function stored under property `name`: "[x]" for a symbol with a description.
+pub fn js_get_function_name(mut cx: Rt, name: u32) -> Val {
+    let s = cx.atom_str(name)
+    if !cx.atom_is_symbol(name) || cx.atoms[name].str == 0 { return s }
+    let b = StrBuf {}
+    b.put("[")
+    let _ = cx.flat(s)
+    let v = cx.sv(s)
+    b.put_sv(v, 0, v.len())
+    b.put("]")
+    b.end(mut cx)
+}

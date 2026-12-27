@@ -31,6 +31,8 @@ What the object fields hold, by class (add a line when you add one):
 | BOUND_FUNCTION | | | target, this, arguments |
 | NUMBER, STRING, BOOLEAN, SYMBOL, BIG_INT, DATE | | | the primitive value |
 | PROXY | 1: callable | | target, handler |
+| GENERATOR, ASYNC_GENERATOR | saved frame (`Rt.ext.gen.states`) | state | the frame's `CELL_ASYNC`; then the request queue |
+| ASYNC_FUNCTION_RESOLVE, ASYNC_FUNCTION_REJECT | saved frame | | the frame's `CELL_ASYNC` |
 | GLOBAL_OBJECT | | | the object that holds uninitialized variables |
 
 Array `length` is always property 0 of an array.
@@ -62,6 +64,12 @@ One value stack, `cx.stack`, and one frame list, `cx.frames`. A call from byteco
 with arguments from `cx.arg(args, i)`, which is `undefined` past the end. `args.nt` is new.target, `args.magic` the magic number, and `args.func` the function object. For constructors `this` is new.target, as in C.
 
 Native functions are called by number, because Blood function pointers cannot fail or need services. A number is `module << 16 | index`. Each built-in file has a definition table (`[Def; N]`) and one `match` from index to function. `native_dispatch` in `native.blood` picks the module.
+
+An iterator's `next` (C's `JS_CFUNC_iterator_next`) has kind `CF_ITERATOR_NEXT`. It returns the bare value and sets `cx.iter_done` to `ITER_VALUE`, `ITER_DONE` or `ITER_RESULT`. The dispatcher builds the `{value, done}` object when JavaScript calls it; `js_iterator_next` does not need one.
+
+A native function with data (`js_new_cfunction_data`) reads it with `cx.func_data(args, i)`.
+
+`js_iterator_close(mut cx, iter, true)?` throws the pending exception again.
 
 Variables captured by a closure live in a `VarRef` from function entry on. The compiler emits `*_ref` variants of the local and argument opcodes for them (`get_loc_ref`, ...), whose slot holds a `CELL_VREF`. `set_loc_uninitialized_ref` makes a fresh `VarRef`. `close_loc` replaces the `VarRef` by a fresh one with the same value. So a generator's frame can be copied out of the stack and back.
 
