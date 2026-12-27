@@ -21,19 +21,19 @@ const FUNC_CALL_SUPER_CTOR: u8 = 2
 const FUNC_CALL_TEMPLATE: u8 = 3
 
 // An opcode with its operand.
-priv fn put_op_u8(mut s: Parser, op: u8, val: u8) {
+priv fn emit_op_u8(mut s: Parser, op: u8, val: u8) {
     emit_op(mut s, op)
     emit_u8(mut s, val)
 }
-priv fn put_op_u16(mut s: Parser, op: u8, val: u32) {
+priv fn emit_op_u16(mut s: Parser, op: u8, val: u32) {
     emit_op(mut s, op)
     emit_u16(mut s, val)
 }
-priv fn put_op_u32(mut s: Parser, op: u8, val: u32) {
+priv fn emit_op_u32(mut s: Parser, op: u8, val: u32) {
     emit_op(mut s, op)
     emit_u32(mut s, val)
 }
-priv fn put_op_scope(mut s: Parser, op: u8, name: u32, scope: i32) {
+priv fn emit_op_scope(mut s: Parser, op: u8, name: u32, scope: i32) {
     emit_op(mut s, op)
     emit_u32(mut s, name)
     emit_u16(mut s, scope.to_u32())
@@ -326,7 +326,7 @@ pub fn set_object_name(mut s: Parser, name: u32) {
     let opcode = get_prev_opcode(s, fd)
     if opcode == OP_set_name {
         drop_last_opcode(mut s, fd)
-        put_op_u32(mut s, OP_set_name, name)
+        emit_op_u32(mut s, OP_set_name, name)
     } else if opcode == OP_set_class_name {
         let p = define_class_pos(s, fd)
         fd_put_u32(mut s, fd, p + 1, name)
@@ -357,15 +357,15 @@ pub fn js_parse_object_literal(mut cx: Rt, mut s: Parser) fails { Throw } {
             next_token(mut cx, mut s)?
             js_parse_assign_expr(mut cx, mut s)?
             emit_op(mut s, OP_null) // no excluded names
-            put_op_u8(mut s, OP_copy_data_properties, 2 | (1 << 2))
+            emit_op_u8(mut s, OP_copy_data_properties, 2 | (1 << 2))
             emit_op(mut s, OP_drop)
             emit_op(mut s, OP_drop)
         } else {
             let (prop_type, name) = js_parse_property_name(mut cx, mut s, true, true, false)?
             if prop_type == PROP_TYPE_VAR {
                 let scope = s.fds[s.fd].scope_level
-                put_op_scope(mut s, OP_scope_get_var, name, scope)
-                put_op_u32(mut s, OP_define_field, name)
+                emit_op_scope(mut s, OP_scope_get_var, name, scope)
+                emit_op_u32(mut s, OP_define_field, name)
             } else if s.token.val == '(' {
                 let func_type = match prop_type {
                     PROP_TYPE_GET => PFT_GETTER
@@ -379,7 +379,7 @@ pub fn js_parse_object_literal(mut cx: Rt, mut s: Parser) fails { Throw } {
                     _ => FK_NORMAL
                 }
                 js_parse_function_decl(mut cx, mut s, func_type, func_kind, 0, start_ptr)?
-                if name == 0 { emit_op(mut s, OP_define_method_computed) } else { put_op_u32(mut s, OP_define_method, name) }
+                if name == 0 { emit_op(mut s, OP_define_method_computed) } else { emit_op_u32(mut s, OP_define_method, name) }
                 let flags = match prop_type {
                     PROP_TYPE_GET => OP_DEFINE_METHOD_GETTER
                     PROP_TYPE_SET => OP_DEFINE_METHOD_SETTER
@@ -401,7 +401,7 @@ pub fn js_parse_object_literal(mut cx: Rt, mut s: Parser) fails { Throw } {
                     has_proto = true
                 } else {
                     set_object_name(mut s, name)
-                    put_op_u32(mut s, OP_define_field, name)
+                    emit_op_u32(mut s, OP_define_field, name)
                 }
             }
         }
@@ -436,7 +436,7 @@ pub fn js_parse_array_literal(mut cx: Rt, mut s: Parser) fails { Throw } {
             return
         }
     }
-    put_op_u16(mut s, OP_array_from, idx)
+    emit_op_u16(mut s, OP_array_from, idx)
     // Larger arrays and holes use explicit indexes.
     let need_length = false
     while s.token.val != ']' && idx < 0x7fff_ffff {
@@ -444,7 +444,7 @@ pub fn js_parse_array_literal(mut cx: Rt, mut s: Parser) fails { Throw } {
         need_length = true
         if s.token.val != ',' {
             js_parse_assign_expr(mut cx, mut s)?
-            put_op_u32(mut s, OP_define_field, atom_from_u32(idx))
+            emit_op_u32(mut s, OP_define_field, atom_from_u32(idx))
             need_length = false
         }
         idx += 1
@@ -458,14 +458,14 @@ pub fn js_parse_array_literal(mut cx: Rt, mut s: Parser) fails { Throw } {
     if s.token.val == ']' {
         if need_length {
             emit_op(mut s, OP_dup)
-            put_op_u32(mut s, OP_push_i32, idx)
-            put_op_u32(mut s, OP_put_field, A_length)
+            emit_op_u32(mut s, OP_push_i32, idx)
+            emit_op_u32(mut s, OP_put_field, A_length)
         }
         js_parse_expect(mut cx, mut s, ']')?
         return
     }
     // Spread elements need the index on the stack: array idx
-    put_op_u32(mut s, OP_push_i32, idx)
+    emit_op_u32(mut s, OP_push_i32, idx)
     while s.token.val != ']' {
         if s.token.val == TOK_ELLIPSIS {
             next_token(mut cx, mut s)?
@@ -485,7 +485,7 @@ pub fn js_parse_array_literal(mut cx: Rt, mut s: Parser) fails { Throw } {
     }
     if need_length {
         emit_op(mut s, OP_dup1) // array length - array array length
-        put_op_u32(mut s, OP_put_field, A_length)
+        emit_op_u32(mut s, OP_put_field, A_length)
     } else {
         emit_op(mut s, OP_drop)
     }
@@ -554,7 +554,7 @@ pub fn get_lvalue(mut cx: Rt, mut s: Parser, keep: bool, tok: i32) -> LValue fai
             if strict || tok == TOK_LAND_ASSIGN || tok == TOK_LOR_ASSIGN || tok == TOK_DOUBLE_QUESTION_MARK_ASSIGN || tok == '[' || tok == '{' {
                 fail invalid_lvalue(mut cx, mut s, tok)
             }
-            put_op_u32(mut s, OP_throw_error, 0)
+            emit_op_u32(mut s, OP_throw_error, 0)
             emit_u8(mut s, JS_THROW_ERROR_INVALID_LVALUE_CALL)
             lv.opcode = OP_call
             return lv
@@ -564,7 +564,7 @@ pub fn get_lvalue(mut cx: Rt, mut s: Parser, keep: bool, tok: i32) -> LValue fai
     drop_last_opcode(mut s, fd)
     if lv.opcode == OP_scope_get_var && lv.depth != 0 {
         lv.label = new_label(mut s)
-        put_op_u32(mut s, OP_scope_make_ref, lv.name)
+        emit_op_u32(mut s, OP_scope_make_ref, lv.name)
         emit_u32(mut s, lv.label.to_u32())
         emit_u16(mut s, lv.scope.to_u32())
         let _ = update_label(mut s, fd, lv.label, 1)
@@ -574,9 +574,9 @@ pub fn get_lvalue(mut cx: Rt, mut s: Parser, keep: bool, tok: i32) -> LValue fai
     }
     if keep {
         match lv.opcode {
-            OP_scope_get_var => put_op_scope(mut s, OP_scope_get_var, lv.name, lv.scope)
-            OP_get_field => put_op_u32(mut s, OP_get_field2, lv.name)
-            OP_scope_get_private_field => put_op_scope(mut s, OP_scope_get_private_field2, lv.name, lv.scope)
+            OP_scope_get_var => emit_op_scope(mut s, OP_scope_get_var, lv.name, lv.scope)
+            OP_get_field => emit_op_u32(mut s, OP_get_field2, lv.name)
+            OP_scope_get_private_field => emit_op_scope(mut s, OP_scope_get_private_field2, lv.name, lv.scope)
             OP_get_array_el => emit_op(mut s, OP_get_array_el3)
             _ => {
                 emit_op(mut s, OP_to_propkey)
@@ -618,9 +618,9 @@ pub fn put_lvalue(mut s: Parser, lv: LValue, special: u8, is_let: bool) {
         _ => {}
     }
     match lv.opcode {
-        OP_scope_get_var => put_op_scope(mut s, if is_let { OP_scope_put_var_init } else { OP_scope_put_var }, lv.name, lv.scope)
-        OP_get_field => put_op_u32(mut s, OP_put_field, lv.name)
-        OP_scope_get_private_field => put_op_scope(mut s, OP_scope_put_private_field, lv.name, lv.scope)
+        OP_scope_get_var => emit_op_scope(mut s, if is_let { OP_scope_put_var_init } else { OP_scope_put_var }, lv.name, lv.scope)
+        OP_get_field => emit_op_u32(mut s, OP_put_field, lv.name)
+        OP_scope_get_private_field => emit_op_scope(mut s, OP_scope_put_private_field, lv.name, lv.scope)
         OP_get_array_el => emit_op(mut s, OP_put_array_el)
         OP_get_ref_value => emit_op(mut s, OP_put_ref_value)
         OP_get_super_value => emit_op(mut s, OP_put_super_value)
@@ -654,9 +654,9 @@ priv fn optional_chain_test(mut s: Parser, mut chain_label: i32, drop_count: u32
 /// Pushes a constant number.
 priv fn emit_number(mut cx: Rt, mut s: Parser, v: Val) {
     if v.is_int() {
-        put_op_u32(mut s, OP_push_i32, v.payload())
+        emit_op_u32(mut s, OP_push_i32, v.payload())
     } else if v.is_bigint() && (v.bits & (1u64 << 32)) != 0 {
-        put_op_u32(mut s, OP_push_bigint_i32, v.payload())
+        emit_op_u32(mut s, OP_push_bigint_i32, v.payload())
     } else {
         emit_push_const(mut cx, mut s, v, false)
     }
@@ -705,7 +705,7 @@ pub fn js_parse_postfix_expr(mut cx: Rt, mut s: Parser, parse_flags: u32) fails 
         }
         TOK_THIS => {
             next_token(mut cx, mut s)?
-            put_op_scope(mut s, OP_scope_get_var, A_this, 0)
+            emit_op_scope(mut s, OP_scope_get_var, A_this, 0)
         }
         TOK_FALSE => {
             next_token(mut cx, mut s)?
@@ -729,7 +729,7 @@ pub fn js_parse_postfix_expr(mut cx: Rt, mut s: Parser, parse_flags: u32) fails 
             } else {
                 emit_source_pos(mut s, source_ptr)
                 let scope = s.fds[fd].scope_level
-                put_op_scope(mut s, OP_scope_get_var, name, scope)
+                emit_op_scope(mut s, OP_scope_get_var, name, scope)
             }
         }
         '{' => js_parse_object_literal(mut cx, mut s)?
@@ -741,7 +741,7 @@ pub fn js_parse_postfix_expr(mut cx: Rt, mut s: Parser, parse_flags: u32) fails 
                 if !token_is_pseudo_keyword(s, A_target) { fail js_parse_error(mut cx, mut s, "expecting target") }
                 if !s.fds[fd].new_target_allowed { fail js_parse_error(mut cx, mut s, "new.target only allowed within functions") }
                 next_token(mut cx, mut s)?
-                put_op_scope(mut s, OP_scope_get_var, A_new_target, 0)
+                emit_op_scope(mut s, OP_scope_get_var, A_new_target, 0)
             } else {
                 cx.depth += 1
                 js_parse_postfix_expr(mut cx, mut s, 0)?
@@ -752,7 +752,7 @@ pub fn js_parse_postfix_expr(mut cx: Rt, mut s: Parser, parse_flags: u32) fails 
                     let ptr = s.token.ptr
                     emit_source_pos(mut s, ptr)
                     emit_op(mut s, OP_dup)
-                    put_op_u16(mut s, OP_call_constructor, 0)
+                    emit_op_u16(mut s, OP_call_constructor, 0)
                 } else {
                     call_type = FUNC_CALL_NEW
                 }
@@ -765,8 +765,8 @@ pub fn js_parse_postfix_expr(mut cx: Rt, mut s: Parser, parse_flags: u32) fails 
                 call_type = FUNC_CALL_SUPER_CTOR
             } else if s.token.val == '.' || s.token.val == '[' {
                 if !s.fds[fd].super_allowed { fail js_parse_error(mut cx, mut s, "'super' is only valid in a method") }
-                put_op_scope(mut s, OP_scope_get_var, A_this, 0)
-                put_op_scope(mut s, OP_scope_get_var, A_home_object, 0)
+                emit_op_scope(mut s, OP_scope_get_var, A_this, 0)
+                emit_op_scope(mut s, OP_scope_get_var, A_home_object, 0)
                 emit_op(mut s, OP_get_super)
             } else {
                 fail js_parse_error(mut cx, mut s, "invalid use of 'super'")
@@ -810,7 +810,7 @@ pub fn js_parse_postfix_expr(mut cx: Rt, mut s: Parser, parse_flags: u32) fails 
                 if get_prev_opcode(s, fd) == OP_get_super { fail js_parse_error(mut cx, mut s, "private class field forbidden after super") }
                 if in_chain { optional_chain_test(mut s, mut chain_label, 1) }
                 let scope = s.fds[fd].scope_level
-                put_op_scope(mut s, OP_scope_get_private_field, name, scope)
+                emit_op_scope(mut s, OP_scope_get_private_field, name, scope)
             } else {
                 if !token_is_ident(s.token.val) { fail js_parse_error(mut cx, mut s, "expecting field name") }
                 if get_prev_opcode(s, fd) == OP_get_super {
@@ -819,7 +819,7 @@ pub fn js_parse_postfix_expr(mut cx: Rt, mut s: Parser, parse_flags: u32) fails 
                     emit_op(mut s, OP_get_super_value)
                 } else {
                     if in_chain { optional_chain_test(mut s, mut chain_label, 1) }
-                    put_op_u32(mut s, OP_get_field, name)
+                    emit_op_u32(mut s, OP_get_field, name)
                 }
             }
             next_token(mut cx, mut s)?
@@ -846,7 +846,7 @@ priv fn js_parse_import_expr(mut cx: Rt, mut s: Parser, accept_lparen: bool) fai
         if !token_is_pseudo_keyword(s, A_meta) { fail js_parse_error(mut cx, mut s, "meta expected") }
         if !s.is_module { fail js_parse_error(mut cx, mut s, "import.meta only valid in module code") }
         next_token(mut cx, mut s)?
-        put_op_u8(mut s, OP_special_object, OP_SPECIAL_OBJECT_IMPORT_META)
+        emit_op_u8(mut s, OP_special_object, OP_SPECIAL_OBJECT_IMPORT_META)
         return
     }
     js_parse_expect(mut cx, mut s, '(')?
@@ -946,9 +946,9 @@ priv fn js_parse_call(mut cx: Rt, mut s: Parser, call_type: u8, in_chain: bool, 
         return
     }
     if call_type == FUNC_CALL_SUPER_CTOR {
-        put_op_scope(mut s, OP_scope_get_var, A_this_active_func, 0)
+        emit_op_scope(mut s, OP_scope_get_var, A_this_active_func, 0)
         emit_op(mut s, OP_get_super)
-        put_op_scope(mut s, OP_scope_get_var, A_new_target, 0)
+        emit_op_scope(mut s, OP_scope_get_var, A_new_target, 0)
     } else if call_type == FUNC_CALL_NEW {
         emit_op(mut s, OP_dup) // new.target
     }
@@ -966,8 +966,8 @@ priv fn js_parse_call(mut cx: Rt, mut s: Parser, call_type: u8, in_chain: bool, 
         emit_call(mut s, call_type, opcode, op_ptr, arg_count)
         return
     }
-    put_op_u16(mut s, OP_array_from, arg_count)
-    put_op_u32(mut s, OP_push_i32, arg_count)
+    emit_op_u16(mut s, OP_array_from, arg_count)
+    emit_op_u32(mut s, OP_push_i32, arg_count)
     while s.token.val != ')' {
         if s.token.val == TOK_ELLIPSIS {
             next_token(mut cx, mut s)?
@@ -987,23 +987,23 @@ priv fn js_parse_call(mut cx: Rt, mut s: Parser, call_type: u8, in_chain: bool, 
     match opcode {
         OP_get_field | OP_scope_get_private_field | OP_get_array_el | OP_scope_get_ref => {
             emit_op(mut s, OP_perm3) // obj func array -> func obj array
-            put_op_u16(mut s, OP_apply, 0)
+            emit_op_u16(mut s, OP_apply, 0)
         }
         OP_eval => {
-            put_op_u16(mut s, OP_apply_eval, s.fds[fd].scope_level.to_u32())
+            emit_op_u16(mut s, OP_apply_eval, s.fds[fd].scope_level.to_u32())
             s.fds[fd].has_eval_call = true
         }
         _ => {
             if call_type == FUNC_CALL_SUPER_CTOR {
-                put_op_u16(mut s, OP_apply, 1)
+                emit_op_u16(mut s, OP_apply, 1)
                 emit_super_result(mut s)
             } else if call_type == FUNC_CALL_NEW {
                 emit_op(mut s, OP_perm3) // obj func array -> func obj array
-                put_op_u16(mut s, OP_apply, 1)
+                emit_op_u16(mut s, OP_apply, 1)
             } else {
                 emit_op(mut s, OP_undefined) // func array -> func undef array
                 emit_op(mut s, OP_swap)
-                put_op_u16(mut s, OP_apply, 0)
+                emit_op_u16(mut s, OP_apply, 0)
             }
         }
     }
@@ -1012,20 +1012,20 @@ priv fn emit_call(mut s: Parser, call_type: u8, opcode: u8, op_ptr: u32, arg_cou
     let fd = s.fd
     emit_source_pos(mut s, op_ptr)
     match opcode {
-        OP_get_field | OP_scope_get_private_field | OP_get_array_el | OP_scope_get_ref => put_op_u16(mut s, OP_call_method, arg_count)
+        OP_get_field | OP_scope_get_private_field | OP_get_array_el | OP_scope_get_ref => emit_op_u16(mut s, OP_call_method, arg_count)
         OP_eval => {
-            put_op_u16(mut s, OP_eval, arg_count)
+            emit_op_u16(mut s, OP_eval, arg_count)
             emit_u16(mut s, s.fds[fd].scope_level.to_u32())
             s.fds[fd].has_eval_call = true
         }
         _ => {
             if call_type == FUNC_CALL_SUPER_CTOR {
-                put_op_u16(mut s, OP_call_constructor, arg_count)
+                emit_op_u16(mut s, OP_call_constructor, arg_count)
                 emit_super_result(mut s)
             } else if call_type == FUNC_CALL_NEW {
-                put_op_u16(mut s, OP_call_constructor, arg_count)
+                emit_op_u16(mut s, OP_call_constructor, arg_count)
             } else {
-                put_op_u16(mut s, OP_call, arg_count)
+                emit_op_u16(mut s, OP_call, arg_count)
             }
         }
     }
@@ -1033,7 +1033,7 @@ priv fn emit_call(mut s: Parser, call_type: u8, opcode: u8, op_ptr: u32, arg_cou
 /// Sets `this` to the result of `super(..)` and initializes the fields.
 priv fn emit_super_result(mut s: Parser) {
     emit_op(mut s, OP_dup)
-    put_op_scope(mut s, OP_scope_put_var_init, A_this, 0)
+    emit_op_scope(mut s, OP_scope_put_var_init, A_this, 0)
     emit_class_field_init(mut s)
 }
 
@@ -1087,7 +1087,7 @@ priv fn js_parse_delete(mut cx: Rt, mut s: Parser) fails { Throw } {
         OP_scope_get_private_field => fail js_parse_error(mut cx, mut s, "cannot delete a private class field")
         OP_get_super_value => {
             drop_last_opcode(mut s, fd)
-            put_op_u32(mut s, OP_throw_error, 0)
+            emit_op_u32(mut s, OP_throw_error, 0)
             emit_u8(mut s, JS_THROW_ERROR_DELETE_SUPER)
         }
         _ => {
@@ -1246,7 +1246,7 @@ priv fn js_parse_expr_binary(mut cx: Rt, mut s: Parser, level: i32, parse_flags:
         js_parse_expect(mut cx, mut s, TOK_IN)?
         js_parse_expr_binary(mut cx, mut s, level - 1, parse_flags)?
         let scope = s.fds[s.fd].scope_level
-        put_op_scope(mut s, OP_scope_in_private_field, atom, scope)
+        emit_op_scope(mut s, OP_scope_in_private_field, atom, scope)
         return
     }
     js_parse_expr_binary(mut cx, mut s, level - 1, parse_flags)?
@@ -1353,11 +1353,11 @@ priv fn js_parse_yield(mut cx: Rt, mut s: Parser, parse_flags: u32) fails { Thro
     emit_op(mut s, OP_iterator_next)
     if is_async { emit_op(mut s, OP_await) }
     emit_op(mut s, OP_iterator_check_object)
-    put_op_u32(mut s, OP_get_field2, A_done)
+    emit_op_u32(mut s, OP_get_field2, A_done)
     let label_next = emit_goto(mut s, OP_if_true, -1) // end of loop
     let _ = emit_label(mut s, label_yield)
     if is_async {
-        put_op_u32(mut s, OP_get_field, A_value)
+        emit_op_u32(mut s, OP_get_field, A_value)
         emit_op(mut s, OP_async_yield_star)
     } else {
         // takes { value, done }
@@ -1369,19 +1369,19 @@ priv fn js_parse_yield(mut cx: Rt, mut s: Parser, parse_flags: u32) fails { Thro
     let _ = emit_goto(mut s, OP_goto, label_loop)
 
     let _ = emit_label(mut s, label_return)
-    put_op_u32(mut s, OP_push_i32, 2)
+    emit_op_u32(mut s, OP_push_i32, 2)
     emit_op(mut s, OP_strict_eq)
     let label_throw = emit_goto(mut s, OP_if_true, -1)
 
     // return
     if is_async { emit_op(mut s, OP_await) }
-    put_op_u8(mut s, OP_iterator_call, 0)
+    emit_op_u8(mut s, OP_iterator_call, 0)
     let label_return1 = emit_goto(mut s, OP_if_true, -1)
     if is_async { emit_op(mut s, OP_await) }
     emit_op(mut s, OP_iterator_check_object)
-    put_op_u32(mut s, OP_get_field2, A_done)
+    emit_op_u32(mut s, OP_get_field2, A_done)
     let _ = emit_goto(mut s, OP_if_false, label_yield)
-    put_op_u32(mut s, OP_get_field, A_value)
+    emit_op_u32(mut s, OP_get_field, A_value)
     let _ = emit_label(mut s, label_return1)
     emit_op(mut s, OP_nip)
     emit_op(mut s, OP_nip)
@@ -1390,24 +1390,24 @@ priv fn js_parse_yield(mut cx: Rt, mut s: Parser, parse_flags: u32) fails { Thro
 
     // throw
     let _ = emit_label(mut s, label_throw)
-    put_op_u8(mut s, OP_iterator_call, 1)
+    emit_op_u8(mut s, OP_iterator_call, 1)
     let label_throw1 = emit_goto(mut s, OP_if_true, -1)
     if is_async { emit_op(mut s, OP_await) }
     emit_op(mut s, OP_iterator_check_object)
-    put_op_u32(mut s, OP_get_field2, A_done)
+    emit_op_u32(mut s, OP_get_field2, A_done)
     let _ = emit_goto(mut s, OP_if_false, label_yield)
     let _ = emit_goto(mut s, OP_goto, label_next)
     // No throw method: close the iterator and throw a TypeError.
     let _ = emit_label(mut s, label_throw1)
-    put_op_u8(mut s, OP_iterator_call, 2)
+    emit_op_u8(mut s, OP_iterator_call, 2)
     let label_throw2 = emit_goto(mut s, OP_if_true, -1)
     if is_async { emit_op(mut s, OP_await) }
     let _ = emit_label(mut s, label_throw2)
-    put_op_u32(mut s, OP_throw_error, 0)
+    emit_op_u32(mut s, OP_throw_error, 0)
     emit_u8(mut s, JS_THROW_ERROR_ITERATOR_THROW)
 
     let _ = emit_label(mut s, label_next)
-    put_op_u32(mut s, OP_get_field, A_value)
+    emit_op_u32(mut s, OP_get_field, A_value)
     // Keep only the value.
     emit_op(mut s, OP_nip)
     emit_op(mut s, OP_nip)
