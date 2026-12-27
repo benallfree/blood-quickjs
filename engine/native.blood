@@ -25,6 +25,8 @@ pub const CF_CTOR_OR_FUNC: u8 = 2
 /// An iterator's `next`: sets `cx.iter_done` to an `ITER_*` value and returns the bare value. The
 /// call dispatcher builds the result object when JavaScript calls it.
 pub const CF_ITERATOR_NEXT: u8 = 3
+/// Callable both ways; `this` of a plain call is kept (JS_CFUNC_constructor_or_func_flags).
+pub const CF_CTOR_OR_FUNC_THIS: u8 = 4
 pub const ITER_VALUE: u8 = 0
 pub const ITER_DONE: u8 = 1
 /// The returned value is itself an iterator result object.
@@ -186,7 +188,7 @@ fn js_function_from_nat(mut cx: Rt, nat: u32, name: Val, proto: Val) -> Val {
     let o = f.payload()
     cx.objs[o].a = nat
     let k = cx.nats[nat].kind
-    if k == CF_CTOR || k == CF_CTOR_OR_FUNC { cx.objs[o].flags |= OF_CONSTRUCTOR }
+    if k == CF_CTOR || k == CF_CTOR_OR_FUNC || k == CF_CTOR_OR_FUNC_THIS { cx.objs[o].flags |= OF_CONSTRUCTOR }
     js_function_set_properties(mut cx, f, name, cx.nats[nat].len.to_u32())
     f
 }
