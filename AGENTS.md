@@ -33,7 +33,7 @@ Read `docs/DESIGN.md` first, then the kernel files it names. Load the `blood` sk
 - Every command has a time limit (`timeout 60 ...`), at most 2 minutes in the foreground. Longer runs go to the background with output in a log file.
 - Never leave a command waiting for input: add `</dev/null`.
 - Never `pkill` or `killall`. Stop only what you started, by PID.
-- At most one Blood build or test run at a time per agent. The Mac is shared.
+- At most one Blood build or test run at a time per agent. The Mac is shared and overloaded: run the test262 directories of your part only (`-t` is for the lead), and use `-k` for single tests while you work.
 - Commit every working piece on your branch, at least after each finished group of functions.
 - After each commit, append one line to `/Volumes/Code/repos/quickjs-blood/logs/progress/<topic>.md`: time, what is done, what is next.
 - Stuck on one problem for more than 3 attempts: write it in the progress file, work around it or skip to the next piece.
