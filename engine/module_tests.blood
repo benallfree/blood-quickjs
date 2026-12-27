@@ -8,6 +8,7 @@ priv layer Files: Host needs { Host } {
     fn tz_offset(_ms: f64) -> i32 { 0 }
     fn random_seed() -> u64 { 1 }
     fn call(mut cx: Rt, _id: u32, _this: Val, _args: Args) -> Val fails { Throw } { fail cx.type_error("no host functions") }
+    fn extension(mut cx: Rt, _id: u32, _this: Val, _args: Args) -> Val fails { Throw } { fail cx.type_error("no extensions") }
     fn module_name(_base: str, name: str) -> str fails { NoModule } { name.clone() }
     fn module_source(name: str) -> str fails { NoModule } {
         match name {
