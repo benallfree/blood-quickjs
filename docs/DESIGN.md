@@ -1,0 +1,72 @@
+# Design
+
+The engine is a port of QuickJS (`ref/quickjs/quickjs.c`, 66,000 lines, and its libraries). It keeps QuickJS's algorithms, bytecode and three-pass compiler. It changes what depends on C: pointers, reference counts, `goto` and NULL.
+
+## Values
+
+`Val` is a NaN-boxed `u64` (`engine/val.blood`). Doubles are stored as they are; NaN is always `NAN_BITS`. Other values have a tag in the top 16 bits and a 32-bit payload: int32, constants (undefined, null, booleans, `UNINIT`), object, string, symbol, BigInt, and cells. A cell is an engine-internal reference (variable, getter/setter pair, function bytecode, module, catch offset); JavaScript never sees one.
+
+A handle is a `u32` index into a pool in `Rt`. Handle 0 is never valid and stands for C's NULL.
+
+## The runtime
+
+`Rt` (`engine/runtime.blood`) owns everything. Every function takes `mut cx: Rt` first. There is one `Rt` where C has `JSRuntime` and `JSContext`; C's context is a realm, `cx.realms[cx.realm]`.
+
+- `objs`: objects, 48 bytes each. `shape` is the hidden class. Property values are in a shared slab, `cx.slots`, at `obj.slots`. `vals` holds a fast array's elements, a function's variable references, or the internal values of other classes. The collector always traces `vals`.
+- `shapes`: as in QuickJS, hashed and shared, with a reference count so that an unshared shape is changed in place. A property is found with `find_own_property(cx, o, atom)`, which gives an index or `NO_PROP`.
+- `strs`: Latin-1 bytes, UTF-16 little-endian units, or a rope. `cx.flat(v)` flattens in place and must run before `cx.sv(v)`.
+- `atoms`: property keys. Bit 31 set means an array index. Predefined atoms are `A_*` constants. `Symbol.iterator` is `A_Symbol_iterator`.
+- `funcs`: compiled functions. All bytecode is in one array, `cx.code`.
+- `vrefs`: variables shared between a frame and closures.
+
+What the object fields hold, by class (add a line when you add one):
+
+| Class | `a` | `b` | `vals` |
+|---|---|---|---|
+| ARRAY, ARGUMENTS | | | elements, when `OF_FAST_ARRAY` |
+| MAPPED_ARGUMENTS | | | `CELL_VREF` cells, when `OF_FAST_ARRAY` |
+| BYTECODE_FUNCTION, GENERATOR_FUNCTION, ASYNC_FUNCTION, ASYNC_GENERATOR_FUNCTION | `funcs` index | home object handle | variable references |
+| C_FUNCTION | `nats` index | | |
+| C_FUNCTION_DATA | `nats` index | | the data values |
+| BOUND_FUNCTION | | | target, this, arguments |
+| NUMBER, STRING, BOOLEAN, SYMBOL, BIG_INT, DATE | | | the primitive value |
+| PROXY | 1: callable | | target, handler |
+| GLOBAL_OBJECT | | | the object that holds uninitialized variables |
+
+Array `length` is always property 0 of an array.
+
+## Memory
+
+The collector is mark and sweep (`engine/gc.blood`), not reference counting. It runs only at safepoints: bytecode function entry and loop back-edges. Allocation never collects. So native code that does not call JavaScript needs no care at all.
+
+Native code that calls JavaScript, directly or through a getter, a proxy or a conversion, must keep its values alive. The rule: every function that makes or fetches a value pushes it on `cx.tmp`, the temporary root stack. `new_obj`, `new_str`, `js_call` and `js_get_property` do. The native call dispatcher truncates `cx.tmp` when the native function returns. A value read straight out of a pool (`cx.slots[..]`, `cx.objs[o].vals[i]`) is not on `tmp`: use `cx.keep(v)` when it must survive a call into JavaScript.
+
+A native loop that can run many times wraps its body in `let m = cx.mark()` and `cx.release(m)`.
+
+A native function must read arguments again after JavaScript has run only if it needs the new value: arguments stay on the VM stack and are roots.
+
+`cx.gc_stress = true` collects at every safepoint. Tests of anything that calls back into JavaScript run with it.
+
+## Exceptions
+
+Functions that can throw are `fails { Throw }`. The value is in `cx.exc`. Throw with `fail cx.type_error("...")`, `cx.range_error`, `cx.syntax_error`, `cx.reference_error`, `cx.internal_error`, or `fail cx.throw(v)`. Catch with `try { .. } catch { Throw {} => .. }` and `cx.take_exc()`. An interrupt sets `exc_uncatchable`: code that catches must check it and fail again.
+
+C's `goto exception` cleanup is mostly gone, since nothing is freed by hand.
+
+## Calls
+
+One value stack, `cx.stack`, and one frame list, `cx.frames`. A call from bytecode to bytecode pushes a frame and stays in the same `js_run` loop. `js_call(mut cx, f, this, [args])` is the call from native code. A native function is
+
+    fn js_array_push(mut cx: Rt, this: Val, args: Args) -> Val needs { Host } fails { Throw }
+
+with arguments from `cx.arg(args, i)`, which is `undefined` past the end. `args.nt` is new.target, `args.magic` the magic number, and `args.func` the function object. For constructors `this` is new.target, as in C.
+
+Native functions are called by number, because Blood function pointers cannot fail or need services. A number is `module << 16 | index`. Each built-in file has a definition table (`[Def; N]`) and one `match` from index to function. `native_dispatch` in `native.blood` picks the module.
+
+Variables captured by a closure live in a `VarRef` from function entry on. The compiler emits `*_ref` variants of the local and argument opcodes for them (`get_loc_ref`, ...), whose slot holds a `CELL_VREF`. `set_loc_uninitialized_ref` makes a fresh `VarRef`. `close_loc` replaces the `VarRef` by a fresh one with the same value. So a generator's frame can be copied out of the stack and back.
+
+## Host
+
+The engine cannot reach the outside world. It asks the `Host` service (`engine/host.blood`), which the embedder provides. Embedder functions are made with `js_new_host_function(id, ..)` and arrive in `Host.call`.
+
+Limits are fields of `Rt`: `mem_limit`, `deadline`, `max_stack`, `max_frames`, `max_depth`, and `interrupted`.

@@ -94,9 +94,32 @@ fn gc_mark_roots(mut cx: Rt) {
         gc_mark(mut cx, f.nt)
         if f.fb != 0 { gc_mark(mut cx, mk_cell(CELL_FUNCB, f.fb)) }
     }
+    for m in 1..cx.modules.len() { gc_mark_module(mut cx, m.to_u32()) }
     for r in 1..cx.realms.len() {
         if cx.realms[r].live { gc_mark_realm(mut cx, r.to_u32()) }
     }
+}
+fn gc_mark_module(mut cx: Rt, m: u32) {
+    gc_mark_atom(mut cx, cx.modules[m].name)
+    for i in 0..cx.modules[m].reqs.len() {
+        gc_mark_atom(mut cx, cx.modules[m].reqs[i].name)
+        gc_mark(mut cx, cx.modules[m].reqs[i].attributes)
+    }
+    for i in 0..cx.modules[m].exports.len() {
+        gc_mark(mut cx, cx.modules[m].exports[i].var_ref)
+        gc_mark_atom(mut cx, cx.modules[m].exports[i].local_name)
+        gc_mark_atom(mut cx, cx.modules[m].exports[i].export_name)
+    }
+    for i in 0..cx.modules[m].imports.len() { gc_mark_atom(mut cx, cx.modules[m].imports[i].import_name) }
+    gc_mark(mut cx, cx.modules[m].attributes)
+    gc_mark(mut cx, cx.modules[m].module_ns)
+    gc_mark(mut cx, cx.modules[m].func_obj)
+    gc_mark(mut cx, cx.modules[m].promise)
+    gc_mark(mut cx, cx.modules[m].resolve)
+    gc_mark(mut cx, cx.modules[m].reject)
+    gc_mark(mut cx, cx.modules[m].eval_exception)
+    gc_mark(mut cx, cx.modules[m].meta_obj)
+    gc_mark(mut cx, cx.modules[m].private_value)
 }
 fn gc_mark_realm(mut cx: Rt, r: u32) {
     for i in 0..cx.realms[r].class_proto.len() { gc_mark(mut cx, cx.realms[r].class_proto[i]) }

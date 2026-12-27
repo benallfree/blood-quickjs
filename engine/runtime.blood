@@ -267,6 +267,12 @@ pub struct Realm {
     pub random_state: u64 = 1
 }
 
+/// Pools and other state that one source file owns. Each file defines its own state struct with
+/// default field values and adds one line here.
+pub struct Ext {
+    pub reserved: u8 = 0
+}
+
 /// Everything one engine owns. Handles are indexes into its pools; 0 is never a valid handle.
 pub struct Rt {
     pub objs: Vec<Obj> = []
@@ -298,6 +304,9 @@ pub struct Rt {
     pub atoms_free: Vec<u32> = []
     pub atom_hash: Vec<u32> = []
     pub realms: Vec<Realm> = []
+    pub modules: Vec<ModuleDef> = []
+    /// State of the built-in classes, by file.
+    pub ext: Ext = Ext {}
 
     pub stack: Vec<Val> = []
     pub frames: Vec<Frame> = []
@@ -518,6 +527,7 @@ pub fn Rt.bare() -> Rt {
     cx.funcs.push(FuncB {})
     cx.sources.push([])
     cx.realms.push(Realm {})
+    cx.modules.push(ModuleDef {})
     cx.shape_hash = Vec.filled<u32>(16, 0)
     cx.stack = Vec.filled<Val>(4096, UNDEFINED)
     atoms_init(mut cx)

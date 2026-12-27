@@ -1,0 +1,36 @@
+# Working on quickjs-blood
+
+Read `docs/DESIGN.md` first, then the kernel files it names. Load the `blood` skill before writing Blood.
+
+## Porting rules
+
+- Port the C code, function by function, in the same order. Do not redesign, and do not write from memory of the spec: error messages, evaluation order and edge cases come from the C code.
+- Names: the C name in snake case. `JS_ToInt32` is `js_to_int32`; `js_array_push` keeps its name. Drop `Free` variants and all reference counting (`JS_DupValue`, `JS_FreeValue`, `JS_FreeAtom`).
+- Signatures: `JSContext *ctx` is `mut cx: Rt`; `JSValue` is `Val`; `JSAtom` is `u32`; `JSObject *` is a `u32` handle; `BOOL` is `bool`; `int`/`uint32_t`/`int64_t` are `i32`/`u32`/`i64`. A C function that returns -1 or `JS_EXCEPTION` on error is `fails { Throw }`, and its result is what is left: nothing, a `bool`, a `Val`. Out parameters become the result, or a tuple in the order of the parameters. `(int argc, JSValueConst *argv)` in a helper is `args: [Val]`.
+- Anything that can run JavaScript needs `needs { Host }`.
+- `cx.objs[h]` where C has `p->`. Read a field again after a call that can change it.
+- In the parser, `JSParseState *s` is `mut s: Parser`, after `mut cx: Rt` where that is needed. `JSFunctionDef *fd` is an index, `fd: u64`, into `s.fds`. Emit helpers that cannot fail take only `mut s: Parser`. A source pointer is a `u32` offset. `*pp` cursors become `s.at` or a returned offset.
+- Doc comments say what a function does when the name does not. No history, no "ported from".
+- No `Unsafe`, no FFI, no new packages in `engine/`.
+- Arithmetic that wraps in C needs `@overflow(wrap)` in Blood; everything else traps. A trap is a crash of the embedder: JavaScript input must never cause one.
+
+## Shared files
+
+`runtime.blood`, `gc.blood`, `native.blood`, `call.blood` and `docs/DESIGN.md` are shared. Add lines; do not reorganize. Everything else has one owner at a time. If you need a function another file will own and it does not exist yet, call it by the name and signature these rules give, and put a stub in your own `stubs_<topic>.blood`; delete the stub when the real one lands.
+
+## Tests
+
+- Never weaken, skip or special-case a test to raise a pass count. Record what fails.
+- `tools/t.sh NAME SECONDS ARGS...` runs `blood` with a time limit and logs to `logs/NAME.log`.
+- Compare with the C build: `/Volumes/Code/repos/quickjs-blood/ref/quickjs/qjs`.
+- A Blood bug or limit: a minimal reproduction in `repros/<name>/` with a README line, then a workaround.
+
+## Never get stuck
+
+- Every command has a time limit (`timeout 60 ...`), at most 2 minutes in the foreground. Longer runs go to the background with output in a log file.
+- Never leave a command waiting for input: add `</dev/null`.
+- Never `pkill` or `killall`. Stop only what you started, by PID.
+- At most one Blood build or test run at a time per agent. The Mac is shared.
+- Commit every working piece on your branch, at least after each finished group of functions.
+- After each commit, append one line to `/Volumes/Code/repos/quickjs-blood/logs/progress/<topic>.md`: time, what is done, what is next.
+- Stuck on one problem for more than 3 attempts: write it in the progress file, work around it or skip to the next piece.
