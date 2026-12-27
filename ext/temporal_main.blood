@@ -1,11 +1,44 @@
 namespace temporal
 
-/// Defines `Temporal` in the current realm.
-pub fn add_intrinsic(mut _cx: js.Rt) needs { js.Host } fails { js.Throw } {}
+const JS_TEMPORAL_FUNCS: [js.Def; 1] = [
+    js.Def { name: "[Symbol.toStringTag]", kind: js.DEF_STR, flags: js.PF_CONFIGURABLE, s: "Temporal" }
+]
+const F_DATE_TO_TEMPORAL_INSTANT: u32 = FN_TEMPORAL
+
+/// Defines `Temporal` and `Date.prototype.toTemporalInstant` in the current realm.
+pub fn add_intrinsic(mut cx: js.Rt) needs { js.Host } fails { js.Throw } {
+    let global_obj = cx.realms[cx.realm].global_obj
+    let temporal_obj = js.js_new_object(mut cx)
+    js.js_set_property_function_list(mut cx, temporal_obj, JS_TEMPORAL_FUNCS)
+    js_add_instant(mut cx, temporal_obj)?
+    js_add_duration(mut cx, temporal_obj)?
+    js_add_plaintime(mut cx, temporal_obj)?
+    js_add_now(mut cx, temporal_obj)?
+    js_add_plaindate(mut cx, temporal_obj)?
+    js_add_plaindatetime(mut cx, temporal_obj)?
+    js_add_plainyearmonth(mut cx, temporal_obj)?
+    js_add_plainmonthday(mut cx, temporal_obj)?
+    js_add_zoneddatetime(mut cx, temporal_obj)?
+    let _ = js.js_define_property_value(mut cx, global_obj, cx.atom("Temporal"), temporal_obj, js.PF_WRITABLE | js.PF_CONFIGURABLE)?
+    let date_ctor = get_prop(mut cx, global_obj, "Date")?
+    if date_ctor.is_undef() { return }
+    let date_proto = get_prop(mut cx, date_ctor, "prototype")?
+    if date_proto.is_undef() { return }
+    let func = js.js_new_cfunction(mut cx, F_DATE_TO_TEMPORAL_INSTANT, "toTemporalInstant", 0, js.CF_FUNC, 0)
+    let _ = js.js_define_property_value(mut cx, date_proto, cx.atom("toTemporalInstant"), func, js.PF_WRITABLE | js.PF_CONFIGURABLE)?
+}
+
+fn js_date_to_temporal_instant(mut cx: js.Rt, this: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
+    let v = js.js_this_date_value(mut cx, this)?
+    if v != v { fail cx.range_error("invalid Date") }
+    js_create_instant(mut cx, ti_ns_to_timespec(i128(v.to_i64()).muli(1000000)))?
+}
+
 /// Calls function `i & 255` of file `i >> 8`; see `FN_*`.
 pub fn native_call(mut cx: js.Rt, i: u32, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
     let k = i & 255
     match i >> 8 {
+        0 => js_date_to_temporal_instant(mut cx, this)?,
         1 => instant_call(mut cx, k, this, args)?,
         2 => duration_call(mut cx, k, this, args)?,
         3 => plaintime_call(mut cx, k, this, args)?,
@@ -19,3 +52,48 @@ pub fn native_call(mut cx: js.Rt, i: u32, this: js.Val, args: js.Args) -> js.Val
     }
 }
 pub fn unknown_function(mut cx: js.Rt) -> js.Throw { cx.internal_error("unknown Temporal function") }
+
+/// Sets a numeric field of options for DateTimeFormat.
+fn define_numeric(mut cx: js.Rt, options: js.Val, names: str) needs { js.Host } fails { js.Throw } {
+    for name in names.split(" ") {
+        let v = cx.str("numeric")
+        let _ = js.js_define_property_value(mut cx, options, cx.atom(name), v, js.PF_C_W_E)?
+    }
+}
+/// `toLocaleString` of the Temporal classes with Intl.DateTimeFormat. `default_mode`: 0 date and
+/// time, 1 date, 2 time. None if there is no Intl: the caller then uses its own `toString`.
+pub fn ti_temporal_to_locale_string(mut cx: js.Rt, this: js.Val, args: [js.Val], default_mode: i32) -> Option<js.Val> needs { js.Host } fails { js.Throw } {
+    let ctor = intl.js_get_context_value(cx, intl.JS_INTL_CTOR_DATETIMEFORMAT)
+    if ctor.is_nullish() { return .None }
+    let _ = cx.keep(ctor)
+    let locales = if args.len() > 0 { args[0] } else { js.UNDEFINED }
+    let options = if args.len() > 1 { args[1] } else { js.UNDEFINED }
+    if options.is_nullish() { options = js.js_new_object(mut cx) }
+    if options.is_obj() {
+        let has_date = intl.js_intl_options_has_date_fields(mut cx, options)?
+        let has_time = intl.js_intl_options_has_time_fields(mut cx, options)?
+        let has_ds = !get_prop(mut cx, options, "dateStyle")?.is_undef()
+        let has_ts = !get_prop(mut cx, options, "timeStyle")?.is_undef()
+        if default_mode == 1 && has_ts { fail cx.type_error("timeStyle option is not allowed for this Temporal type") }
+        if default_mode == 2 && has_ds { fail cx.type_error("dateStyle option is not allowed for this Temporal type") }
+        if !has_ds && !has_ts {
+            if (default_mode == 0 && !has_date && !has_time) || (default_mode == 1 && !has_date) { define_numeric(mut cx, options, "year month day")? }
+            if (default_mode == 0 && !has_date && !has_time) || (default_mode == 2 && !has_time) { define_numeric(mut cx, options, "hour minute second")? }
+        }
+    }
+    let dtf = js.js_call_constructor(mut cx, ctor, [locales, options])?
+    let no_iso_exemption = get_plainyearmonth(cx, this).is_some() || get_plainmonthday(cx, this).is_some()
+    if no_iso_exemption || get_plaindate(cx, this).is_some() || get_plaindatetime(cx, this).is_some() {
+        let resolved = get_prop(mut cx, dtf, "resolvedOptions")?
+        let opts = js.js_call(mut cx, resolved, dtf, [])?
+        let dtf_cal_val = get_prop(mut cx, opts, "calendar")?
+        let obj_cal_val = get_prop(mut cx, this, "calendarId")?
+        let dtf_str = js.js_to_string(mut cx, dtf_cal_val)?
+        let obj_str = js.js_to_string(mut cx, obj_cal_val)?
+        let dtf_cal = c_text(mut cx, dtf_str)
+        let obj_cal = c_text(mut cx, obj_str)
+        if obj_cal != dtf_cal && (no_iso_exemption || (obj_cal != "iso8601" && dtf_cal != "iso8601")) { fail cx.range_error("calendar mismatch") }
+    }
+    let method = get_prop(mut cx, dtf, "format")?
+    .Some(js.js_call(mut cx, method, dtf, [this])?)
+}

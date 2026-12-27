@@ -1,0 +1,401 @@
+namespace temporal
+
+fn sign_of(a: i64) -> i32 { if a < 0 { -1 } else if a > 0 { 1 } else { 0 } }
+
+/// CalendarDateUntil for ISO dates: years, months, weeks and days.
+@overflow(wrap)
+pub fn ti_iso_calendar_date_until(one_year: i32, one_month: i32, one_day: i32, two_year: i32, two_month: i32, two_day: i32, largest_unit: i32) -> (i64, i64, i64, i64) {
+    let sign = -compare_calendar_dates(one_year, one_month, one_day, two_year, two_month, two_day)
+    if sign == 0 { return (0, 0, 0, 0) }
+    let years: i64 = 0
+    let months: i64 = 0
+    if largest_unit == TI_UNIT_YEAR {
+        years = two_year.to_i64() - one_year.to_i64()
+        if sign == 1 && (two_month < one_month || (two_month == one_month && two_day < one_day)) {
+            years -= 1
+        } else if sign == -1 && (two_month > one_month || (two_month == one_month && two_day > one_day)) { years += 1 }
+    }
+    if largest_unit == TI_UNIT_YEAR || largest_unit == TI_UNIT_MONTH {
+        let y = one_year.to_i64() + years
+        let m = (one_month.to_i64() - 1) % 12 + 1
+        let carry = floor_div64(m - 1, 12)
+        y += carry
+        m = (m - 1) - carry * 12 + 1
+        months = (two_year.to_i64() - y) * 12 + (two_month.to_i64() - m)
+        if sign == 1 && two_day < one_day { months -= 1 } else if sign == -1 && two_day > one_day { months += 1 }
+    }
+    let m0 = one_month + months.to_i32() - 1
+    let carry = floor_div32(m0, 12)
+    let iy = one_year + years.to_i32() + carry
+    let im = m0 - carry * 12 + 1
+    let id = std.num.min(std.num.max(one_day, 1), pd_days_in_month(iy, im))
+    let days = pdt_to_ordinal_days(two_year, two_month, two_day) - pdt_to_ordinal_days(iy, im, id)
+    split_weeks(largest_unit, years, months, days)
+}
+/// None if the date cannot be represented.
+@overflow(wrap)
+pub fn ti_iso_calendar_date_add(year: i32, month: i32, day: i32, years: i64, months: i64, weeks: i64, days: i64) -> Option<(i32, i32, i32)> {
+    let m0 = month.to_i64() + months - 1
+    let carry = floor_div64(m0, 12)
+    let y = year.to_i64() + years + carry
+    let m = m0 - carry * 12 + 1
+    let d = std.num.max(std.num.min(day, pd_days_in_month(y.to_i32(), m.to_i32())), 1)
+    if y != y.to_i32().to_i64() { return .None }
+    let ordinal = i128(pdt_to_ordinal_days(y.to_i32(), m.to_i32(), 1)).addi(d.to_i64() - 1).add(i128(weeks).muli(7)).addi(days)
+    if !ordinal.fits_i64() { return .None }
+    .Some(pdt_from_ordinal_days(ordinal.i64()))
+}
+/// The time as nanoseconds since midnight. Fields may be out of range.
+@overflow(wrap)
+fn time_to_ns(t: PlainDateTimeData) -> i64 {
+    (t.hour.to_i64() * 3600 + t.minute.to_i64() * 60 + t.second.to_i64()) * 1000000000 + t.millisecond.to_i64() * 1000000 + t.microsecond.to_i64() * 1000 + t.nanosecond.to_i64()
+}
+/// The result has the calendar of `dt`. None when it cannot be represented.
+@overflow(wrap)
+pub fn ti_iso_datetime_add_duration(dt: PlainDateTimeData, d: DurationData) -> Option<PlainDateTimeData> {
+    let dur_sec = d.hours * 3600 + d.minutes * 60 + d.seconds
+    let total = i128(dur_sec).muli(1000000000).add(i128(d.milliseconds).muli(1000000)).add(d.microseconds.muli(1000)).add(d.nanoseconds).addi(time_to_ns(dt))
+    let (delta, r) = total.div_rem(i128(NS_PER_DAY))
+    let delta_days = delta.i64()
+    let ns = r.i64()
+    if ns < 0 {
+        delta_days -= 1
+        ns += NS_PER_DAY
+    }
+    let .Some((y, m, day)) = ti_iso_calendar_date_add(dt.year, dt.month, dt.day, d.years, d.months, d.weeks, d.days + delta_days) else { return .None }
+    .Some(PlainDateTimeData {
+        year: y, month: m, day: day
+        hour: (ns / 3600000000000).to_i32(), minute: (ns / 60000000000 % 60).to_i32(), second: (ns / 1000000000 % 60).to_i32()
+        millisecond: (ns / 1000000 % 1000).to_i32(), microsecond: (ns / 1000 % 1000).to_i32(), nanosecond: (ns % 1000).to_i32()
+        calendar: dt.calendar
+    })
+}
+/// Splits nanoseconds into the time units from `largest_unit` down; every field has the sign of `ns`.
+fn split_time(ns: I128, largest_unit: i32) -> DurationData {
+    let d = DurationData {}
+    let rest = ns
+    if largest_unit <= TI_UNIT_HOUR {
+        let (q, r) = rest.div_rem(i128(3600000000000))
+        d.hours = q.i64()
+        rest = r
+    }
+    if largest_unit <= TI_UNIT_MINUTE {
+        let (q, r) = rest.div_rem(i128(60000000000))
+        d.minutes = q.i64()
+        rest = r
+    }
+    if largest_unit <= TI_UNIT_SECOND {
+        let (q, r) = rest.div_rem(i128(1000000000))
+        d.seconds = q.i64()
+        rest = r
+    }
+    if largest_unit <= TI_UNIT_MILLISECOND {
+        let (q, r) = rest.div_rem(i128(1000000))
+        d.milliseconds = q.i64()
+        rest = r
+    }
+    if largest_unit <= TI_UNIT_MICROSECOND {
+        let (q, r) = rest.div_rem(i128(1000))
+        d.microseconds = q
+        rest = r
+    }
+    d.nanoseconds = rest
+    d
+}
+/// A duration of these date fields and `ns` in hours and below.
+fn date_and_time(date: (i64, i64, i64, i64), ns: I128) -> DurationData {
+    let d = split_time(ns, TI_UNIT_HOUR)
+    d.years = date.0
+    d.months = date.1
+    d.weeks = date.2
+    d.days = date.3
+    d
+}
+
+/// DifferenceISODateTime. A `largest_unit` below a day counts whole days in the hours.
+@overflow(wrap)
+pub fn ti_iso_datetime_difference(a: PlainDateTimeData, b: PlainDateTimeData, largest_unit: i32) -> DurationData {
+    let time_diff = time_to_ns(b) - time_to_ns(a)
+    let time_sign = sign_of(time_diff)
+    let ord1 = pdt_to_ordinal_days(a.year, a.month, a.day)
+    let ord2 = pdt_to_ordinal_days(b.year, b.month, b.day)
+    let (ay, am, ad) = (b.year, b.month, b.day)
+    if time_sign != 0 && sign_of(ord1 - ord2) == time_sign {
+        let (y, m, d) = pdt_balance_date_calendar(b.year, b.month, b.day + time_sign, CAL_ISO8601)
+        ay = y
+        am = m
+        ad = d
+        time_diff -= time_sign.to_i64() * NS_PER_DAY
+    }
+    if largest_unit > TI_UNIT_DAY {
+        let total_days = pdt_to_ordinal_days(ay, am, ad) - ord1
+        return date_and_time((0, 0, 0, 0), i128(total_days).muli(NS_PER_DAY).addi(time_diff))
+    }
+    date_and_time(ti_iso_calendar_date_until(a.year, a.month, a.day, ay, am, ad, largest_unit), i128(time_diff))
+}
+
+/// Balances the time fields, with the days when `largest_unit` is below a day, up to `largest_unit`.
+@overflow(wrap)
+pub fn ti_balance_time_duration(mut d: DurationData, largest_unit: i32) {
+    let total = ti_duration_time_fields_to_ns(d)
+    if largest_unit > TI_UNIT_DAY { total = total.add(i128(d.days).muli(NS_PER_DAY)) }
+    let days: i64 = d.days
+    if largest_unit <= TI_UNIT_DAY {
+        let (q, r) = total.div_rem(i128(NS_PER_DAY))
+        days += q.i64()
+        total = r
+    }
+    let t = split_time(total, largest_unit)
+    d.days = days
+    d.hours = t.hours
+    d.minutes = t.minutes
+    d.seconds = t.seconds
+    d.milliseconds = t.milliseconds
+    d.microseconds = t.microseconds
+    d.nanoseconds = t.nanoseconds
+}
+
+fn has_leap_months(cal: i32) -> bool { cal == CAL_CHINESE || cal == CAL_DANGI || cal == CAL_HEBREW }
+fn calendar_until_by_code(cal: i32, y1: i32, m1: i32, d1: i32, y2: i32, m2: i32, d2: i32, largest_unit: i32) -> (i64, i64, i64, i64) {
+    let (mc1, l1) = ti_calendar_month_to_month_code(cal, y1, m1)
+    let (mc2, l2) = ti_calendar_month_to_month_code(cal, y2, m2)
+    ti_calendar_date_until_with_monthcode(cal, y1, m1, d1, mc1, true, l1, y2, m2, d2, mc2, true, l2, largest_unit)
+}
+/// The difference of two date-times whose dates are in calendar `cal`, whatever their `calendar` is.
+@overflow(wrap)
+pub fn ti_calendar_datetime_difference(cal: i32, a: PlainDateTimeData, b: PlainDateTimeData, largest_unit: i32) -> DurationData {
+    let time_diff = time_to_ns(b) - time_to_ns(a)
+    let time_sign = sign_of(time_diff)
+    let (ay, am, ad) = (b.year, b.month, b.day)
+    if time_sign != 0 && compare_calendar_dates(a.year, a.month, a.day, b.year, b.month, b.day) == time_sign {
+        ad += time_sign
+        if time_sign > 0 {
+            if ad > ti_calendar_days_in_month(cal, b.year, b.month) {
+                ad = 1
+                am += 1
+                if am > ti_calendar_months_in_year(cal, b.year) {
+                    am = 1
+                    ay += 1
+                }
+            }
+        } else if ad < 1 {
+            am -= 1
+            if am < 1 {
+                ay -= 1
+                am = ti_calendar_months_in_year(cal, ay)
+            }
+            ad = ti_calendar_days_in_month(cal, ay, am)
+        }
+        time_diff -= time_sign.to_i64() * NS_PER_DAY
+    }
+    let date_unit = if largest_unit <= TI_UNIT_DAY { largest_unit } else { TI_UNIT_DAY }
+    let date = if has_leap_months(cal) && (largest_unit == TI_UNIT_YEAR || largest_unit == TI_UNIT_MONTH || largest_unit > TI_UNIT_DAY) {
+        calendar_until_by_code(cal, a.year, a.month, a.day, ay, am, ad, date_unit)
+    } else { ti_calendar_date_until(cal, a.year, a.month, a.day, ay, am, ad, date_unit) }
+    if largest_unit > TI_UNIT_DAY { return date_and_time((0, 0, 0, 0), i128(date.3).muli(NS_PER_DAY).addi(time_diff)) }
+    date_and_time(date, i128(time_diff))
+}
+
+/// GetEpochNanosecondsFor with "compatible" disambiguation.
+@overflow(wrap)
+fn ti_get_epoch_nanoseconds_for(mut cx: js.Rt, time_zone: str, dt: PlainDateTimeData) -> TimeSpec fails { js.Throw } {
+    let tz_id = ti_tz_find_id(time_zone)
+    let local = (pdt_to_ordinal_days(dt.year, dt.month, dt.day) - EPOCH_ORDINAL) * 86400 + dt.hour.to_i64() * 3600 + dt.minute.to_i64() * 60 + dt.second.to_i64()
+    let secs = local
+    if tz_id >= 0 {
+        let .Some((utc, _)) = ti_tz_local_to_utc(tz_id, local, 2) else { fail cx.range_error("local time is ambiguous or invalid") }
+        secs = utc
+    } else { secs -= (ti_parse_temporal_timezone_string(time_zone) ?? 0) / 1000000000 }
+    let ts = TimeSpec { secs: secs, nsecs: (dt.millisecond * 1000000 + dt.microsecond * 1000 + dt.nanosecond).to_u32() }
+    if !is_valid_epoch_timespec(ts) { fail cx.range_error("date outside valid instant range") }
+    ts
+}
+fn with_date(dt: PlainDateTimeData, date: (i32, i32, i32)) -> PlainDateTimeData {
+    let r = dt
+    r.year = date.0
+    r.month = date.1
+    r.day = date.2
+    r
+}
+fn iso_range_error(mut cx: js.Rt) -> js.Throw { cx.range_error("rounded date outside valid ISO range") }
+
+/// Rounds a duration relative to an ISO date-time. `time_zone` is that of a ZonedDateTime `relativeTo`.
+@overflow(wrap)
+pub fn ti_round_relative_duration_iso(mut cx: js.Rt, rel: PlainDateTimeData, duration: DurationData, largest_unit: i32, smallest_unit: i32, increment: i64, rounding_mode: i32, time_zone: Option<str>) -> DurationData fails { js.Throw } {
+    let .Some(end) = ti_iso_datetime_add_duration(rel, duration) else { fail iso_range_error(mut cx) }
+    if !ti_is_date_within_iso_limits(end.year, end.month, end.day) { fail iso_range_error(mut cx) }
+    let rounded = DurationData {}
+    if smallest_unit <= TI_UNIT_WEEK || (time_zone.is_some() && smallest_unit == TI_UNIT_DAY) {
+        // the input may not be normalized, so the difference is what is rounded
+        let diff = ti_iso_datetime_difference(rel, end, largest_unit)
+        let (y, m, w, d) = ti_round_iso_date_duration(
+            mut cx, PlainDateData { year: rel.year, month: rel.month, day: rel.day }, PlainDateData { year: end.year, month: end.month, day: end.day }
+            time_to_ns(rel), time_to_ns(end), diff.years, diff.months, diff.weeks, diff.days
+            largest_unit, smallest_unit, increment, rounding_mode, false, time_zone.is_some()
+        )?
+        rounded = DurationData { years: y, months: m, weeks: w, days: d }
+    } else {
+        let step = i128(ti_unit_to_ns(smallest_unit)).muli(increment)
+        let time_ns = ti_duration_time_fields_to_ns(duration)
+        let new_days: i64 = 0
+        let new_time = I128 {}
+        if time_zone is .Some(tz) {
+            // the time is rounded relative to the start of the final day, whose length depends on the zone
+            let sign = sign_of(duration.years)
+            if sign == 0 { sign = sign_of(duration.months) }
+            if sign == 0 { sign = sign_of(duration.weeks) }
+            if sign == 0 { sign = sign_of(duration.days) }
+            if sign == 0 { sign = if time_ns.lt(I128_ZERO) { -1 } else { 1 } }
+            let .Some(s) = ti_iso_calendar_date_add(rel.year, rel.month, rel.day, duration.years, duration.months, duration.weeks, duration.days) else { fail iso_range_error(mut cx) }
+            let .Some(e) = ti_iso_calendar_date_add(s.0, s.1, s.2, 0, 0, 0, sign.to_i64()) else { fail iso_range_error(mut cx) }
+            let start_ts = ti_get_epoch_nanoseconds_for(mut cx, tz, with_date(rel, s))?
+            let end_ts = ti_get_epoch_nanoseconds_for(mut cx, tz, with_date(rel, e))?
+            let rounded_time = ti_round_to_increment128(time_ns, step, rounding_mode)
+            let beyond = rounded_time.sub(ti_timespec_to_ns(end_ts).sub(ti_timespec_to_ns(start_ts)))
+            let beyond_sign: i32 = if beyond.lt(I128_ZERO) { -1 } else if beyond.is_zero() { 0 } else { 1 }
+            if beyond_sign != -sign {
+                new_days = duration.days + sign.to_i64()
+                new_time = ti_round_to_increment128(beyond, step, rounding_mode)
+            } else {
+                new_days = duration.days
+                new_time = rounded_time
+            }
+        } else {
+            new_time = ti_round_to_increment128(i128(duration.days).muli(NS_PER_DAY).add(time_ns), step, rounding_mode)
+            if largest_unit <= TI_UNIT_DAY {
+                let (q, r) = new_time.div_rem(i128(NS_PER_DAY))
+                new_days = q.i64()
+                new_time = r
+            }
+        }
+        rounded = split_time(new_time, largest_unit)
+        // C keeps only the nanoseconds below a microsecond here
+        if largest_unit == TI_UNIT_NANOSECOND && smallest_unit != TI_UNIT_NANOSECOND { rounded.nanoseconds = rounded.nanoseconds.remi(1000) }
+        rounded.years = duration.years
+        rounded.months = duration.months
+        rounded.weeks = duration.weeks
+        rounded.days = new_days
+    }
+    if largest_unit > TI_UNIT_DAY { return rounded }
+    if smallest_unit <= TI_UNIT_WEEK {
+        if largest_unit == TI_UNIT_YEAR {
+            rounded.years += rounded.months / 12
+            rounded.months = rounded.months % 12
+        }
+        return rounded
+    }
+    let .Some(n) = ti_iso_datetime_add_duration(rel, rounded) else { fail iso_range_error(mut cx) }
+    ti_iso_datetime_difference(rel, n, largest_unit)
+}
+
+pub fn ti_is_date_within_iso_limits(year: i32, month: i32, day: i32) -> bool {
+    if year < -271821 || year > 275760 { return false }
+    if year == -271821 && (month < 4 || (month == 4 && day < 19)) { return false }
+    !(year == 275760 && (month > 9 || (month == 9 && day > 13)))
+}
+
+/// Date fields of a duration.
+@derive(Copy)
+struct DateParts {
+    y: i64 = 0
+    m: i64 = 0
+    w: i64 = 0
+    d: i64 = 0
+}
+fn set_unit(mut p: DateParts, unit: i32, v: i64) {
+    match unit {
+        TI_UNIT_YEAR => { p.y = v },
+        TI_UNIT_MONTH => { p.m = v },
+        TI_UNIT_WEEK => { p.w = v },
+        _ => { p.d = v },
+    }
+}
+/// The ordinal of `origin` plus `p`, checked against the limits of a date or, with a time zone, an instant.
+@overflow(wrap)
+fn bound_ordinal(mut cx: js.Rt, origin: PlainDateData, p: DateParts, rel_time_ns: i64, has_time_zone: bool) -> (i64, bool) fails { js.Throw } {
+    let .Some((y, m, d)) = ti_iso_calendar_date_add(origin.year, origin.month, origin.day, p.y, p.m, p.w, p.d) else { fail iso_range_error(mut cx) }
+    let ord = pdt_to_ordinal_days(y, m, d)
+    if !has_time_zone { return (ord, ti_is_date_within_iso_limits(y, m, d)) }
+    let (sec, nsec) = floor_divrem64(rel_time_ns, 1000000000)
+    (ord, is_valid_epoch_timespec(TimeSpec { secs: (ord - EPOCH_ORDINAL) * 86400 + sec, nsecs: nsec.to_u32() }))
+}
+/// The ordinals of `origin` plus both bounds.
+fn bounds(mut cx: js.Rt, origin: PlainDateData, start: DateParts, end: DateParts, rel_time_ns: i64, has_time_zone: bool) -> (i64, i64) fails { js.Throw } {
+    let (s, s_ok) = bound_ordinal(mut cx, origin, start, rel_time_ns, has_time_zone)?
+    let (e, e_ok) = bound_ordinal(mut cx, origin, end, rel_time_ns, has_time_zone)?
+    if !s_ok || !e_ok { fail cx.range_error(if has_time_zone { "rounded date outside valid instant range" } else { "rounded date outside valid ISO range" }) }
+    (s, e)
+}
+
+/// Rounds the calendar units of the duration from `origin` to `dest`, both ISO dates, to a multiple
+/// of `increment` of `smallest_unit`, a day or larger. Returns years, months, weeks and days.
+@overflow(wrap)
+pub fn ti_round_iso_date_duration(mut cx: js.Rt, origin: PlainDateData, dest: PlainDateData, rel_time_ns: i64, dest_time_ns: i64, years: i64, months: i64, weeks: i64, days: i64, largest_unit: i32, smallest_unit: i32, increment: i64, rounding_mode: i32, do_bubble: bool, has_time_zone: bool) -> (i64, i64, i64, i64) fails { js.Throw } {
+    let rel_ord = pdt_to_ordinal_days(origin.year, origin.month, origin.day)
+    let dest_ord = pdt_to_ordinal_days(dest.year, dest.month, dest.day)
+    let sign: i64 = if rel_ord > dest_ord || (rel_ord == dest_ord && rel_time_ns > dest_time_ns) { -1 } else { 1 }
+    let start = DateParts { y: years, m: months, w: weeks, d: days }
+    let value = match smallest_unit {
+        TI_UNIT_YEAR => years,
+        TI_UNIT_MONTH => months,
+        TI_UNIT_WEEK => {
+            let .Some(s) = ti_iso_calendar_date_add(origin.year, origin.month, origin.day, years, months, 0, 0) else { fail iso_range_error(mut cx) }
+            if ti_iso_calendar_date_add(s.0, s.1, s.2, 0, 0, 0, days).is_none() { fail iso_range_error(mut cx) }
+            // C reads the years of the difference in weeks here, which are 0
+            weeks
+        },
+        TI_UNIT_DAY => days,
+        _ => { return (years, months, weeks, days) },
+    }
+    if smallest_unit < TI_UNIT_DAY { start.d = 0 }
+    if smallest_unit < TI_UNIT_WEEK { start.w = 0 }
+    if smallest_unit < TI_UNIT_MONTH { start.m = 0 }
+    let end = start
+    let r1 = value / increment * increment
+    let r2 = r1 + increment * sign
+    set_unit(mut start, smallest_unit, r1)
+    set_unit(mut end, smallest_unit, r2)
+    let (start_ord, end_ord) = bounds(mut cx, origin, start, end, rel_time_ns, has_time_zone)?
+    let iter: i32 = 0
+    loop {
+        // the lower and the upper bound must enclose the destination
+        let (lo, hi) = if sign == 1 { (start_ord, end_ord) } else { (end_ord, start_ord) }
+        if (lo < dest_ord || (lo == dest_ord && rel_time_ns <= dest_time_ns)) && (dest_ord < hi || (dest_ord == hi && dest_time_ns <= rel_time_ns)) { break }
+        iter += 1
+        if iter > 10000 { fail iso_range_error(mut cx) }
+        r1 = r2
+        r2 = r1 + increment * sign
+        set_unit(mut start, smallest_unit, r1)
+        set_unit(mut end, smallest_unit, r2)
+        let (s, e) = bounds(mut cx, origin, start, end, rel_time_ns, has_time_zone)?
+        start_ord = s
+        end_ord = e
+    }
+    if start_ord == end_ord { return (start.y, start.m, start.w, start.d) }
+    let numerator = i128((dest_ord - start_ord) * sign).muli(NS_PER_DAY).addi((dest_time_ns - rel_time_ns) * sign)
+    let denominator = i128((end_ord - start_ord) * sign).muli(NS_PER_DAY)
+    let twice = numerator.abs().muli(2)
+    let past_half = twice.gt(denominator)
+    let is_half = twice == denominator
+    let even = (if r1 >= 0 { r1 } else { -r1 }) / increment % 2 == 0
+    let up = if numerator.is_zero() { false } else if numerator == denominator { true } else {
+        match rounding_mode {
+            ROUND_CEIL => sign > 0,
+            ROUND_FLOOR => sign < 0,
+            ROUND_EXPAND => true,
+            ROUND_TRUNC => false,
+            ROUND_HALF_CEIL => past_half || (is_half && sign > 0),
+            ROUND_HALF_FLOOR => past_half || (is_half && sign < 0),
+            ROUND_HALF_TRUNC => past_half,
+            ROUND_HALF_EVEN => past_half || (is_half && !even),
+            _ => past_half || is_half,
+        }
+    }
+    let r = if up { end } else { start }
+    if do_bubble && up && smallest_unit <= TI_UNIT_MONTH {
+        let .Some((y, m, d)) = ti_iso_calendar_date_add(origin.year, origin.month, origin.day, r.y, r.m, r.w, r.d) else { fail iso_range_error(mut cx) }
+        if !ti_is_date_within_iso_limits(y, m, d) { fail iso_range_error(mut cx) }
+        return ti_iso_calendar_date_until(origin.year, origin.month, origin.day, y, m, d, largest_unit)
+    }
+    (r.y, r.m, r.w, r.d)
+}

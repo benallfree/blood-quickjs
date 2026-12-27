@@ -2,64 +2,7 @@ namespace temporal
 
 // Signatures of functions whose bodies are not ported yet.
 
-// temporal.c
-/// Parses a time zone given as a string and returns the offset of UTC or of an offset zone in nanoseconds, or `std.i64.MIN` for a named zone. None if it is not valid.
-pub fn ti_parse_temporal_timezone_string(_s: str) -> Option<i64> { .None }
-pub fn ti_get_default_timezone() -> str needs { js.Host } { "UTC" }
-/// The index in `valid_values`.
-pub fn ti_get_string_option(mut cx: js.Rt, _options: js.Val, _prop: str, _valid_values: [str], _default_index: i32) -> i32 needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-/// Whether the `overflow` option is "constrain".
-pub fn ti_get_overflow_option(mut cx: js.Rt, _options: js.Val) -> bool needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-pub fn ti_resolve_calendar_value(mut cx: js.Rt, _cal_v: js.Val) -> i32 needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-pub fn ti_resolve_calendar_from_object(mut cx: js.Rt, _obj: js.Val) -> i32 needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-/// None if the string is not valid.
-pub fn ti_parse_iso_datetime_string(_s: str, _flags: u32) -> Option<TISODateTimeParseResult> { .None }
-pub fn ti_string_to_unit(_s: str) -> i32 { TI_UNIT_INVALID }
-pub fn ti_unit_to_ns(_unit: i32) -> i64 { 1 }
-pub fn ti_parse_unit_option(mut cx: js.Rt, _options: js.Val, _prop: str, _flags: u32, _default_unit: i32) -> i32 needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-pub fn ti_get_rounding_increment_option(mut cx: js.Rt, _options: js.Val) -> i64 needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-pub fn ti_get_rounding_mode_option_default(mut cx: js.Rt, _options: js.Val, _default_mode: i32) -> i32 needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-pub fn ti_get_rounding_mode_option(mut cx: js.Rt, _options: js.Val) -> i32 needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-/// 0 auto (also if undefined), 1 always, 2 critical, 3 never.
-pub fn ti_get_calendar_name_option(mut cx: js.Rt, _options: js.Val) -> i32 needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-/// -1 for auto, else 0 to 9.
-pub fn ti_get_fractional_second_digits_option(mut cx: js.Rt, _options: js.Val) -> i32 needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-pub fn ti_negate_rounding_mode(mode: i32) -> i32 { mode }
-pub fn ti_is_partial_temporal_object(mut cx: js.Rt, _obj: js.Val) -> bool needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-pub fn ti_get_month_code(mut cx: js.Rt, _cal: i32, _year: i32, _month: i32) -> js.Val { cx.str("") }
-pub fn ti_prepare_calendar_fields(mut cx: js.Rt, _obj: js.Val, _field_mask: u32, _required_mask: u32, _partial: bool, _calendar: i32) -> TIPreparedFields needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-/// Year, month and day in the calendar; day is 0 without `require_day`.
-pub fn ti_resolve_date_from_fields(mut cx: js.Rt, mut _fields: TIPreparedFields, _overflow_constrain: bool, _require_day: bool) -> (i32, i32, i32) needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-pub fn ti_is_date_within_iso_limits(_year: i32, _month: i32, _day: i32) -> bool { true }
-/// Years, months, weeks and days.
-pub fn ti_iso_calendar_date_until(_y1: i32, _m1: i32, _d1: i32, _y2: i32, _m2: i32, _d2: i32, _largest_unit: i32) -> (i64, i64, i64, i64) { (0, 0, 0, 0) }
-pub fn ti_iso_calendar_date_add(_year: i32, _month: i32, _day: i32, _years: i64, _months: i64, _weeks: i64, _days: i64) -> Option<(i32, i32, i32)> { .None }
-/// The result has the calendar of `dt`. None when it is out of range.
-pub fn ti_iso_datetime_add_duration(_dt: PlainDateTimeData, _d: DurationData) -> Option<PlainDateTimeData> { .None }
-/// `cal` counts; the calendars in `a` and `b` do not.
-pub fn ti_calendar_datetime_difference(_cal: i32, _a: PlainDateTimeData, _b: PlainDateTimeData, _largest_unit: i32) -> DurationData { DurationData {} }
-pub fn ti_iso_datetime_difference(_a: PlainDateTimeData, _b: PlainDateTimeData, _largest_unit: i32) -> DurationData { DurationData {} }
-pub fn ti_round_relative_duration_iso(mut cx: js.Rt, _rel: PlainDateTimeData, _duration: DurationData, _largest_unit: i32, _smallest_unit: i32, _increment: i64, _rounding_mode: i32, _time_zone: Option<str>) -> DurationData fails { js.Throw } { fail todo(mut cx) }
-pub fn ti_balance_time_duration(mut _d: DurationData, _largest_unit: i32) {}
-/// `origin` and `dest` are ISO dates. Returns years, months, weeks and days.
-pub fn ti_round_iso_date_duration(mut cx: js.Rt, _origin: PlainDateData, _dest: PlainDateData, _rel_time_ns: i64, _dest_time_ns: i64, _years: i64, _months: i64, _weeks: i64, _days: i64, _largest_unit: i32, _smallest_unit: i32, _increment: i64, _rounding_mode: i32, _do_bubble: bool, _has_time_zone: bool) -> (i64, i64, i64, i64) fails { js.Throw } { fail todo(mut cx) }
-/// ti_temporal_toLocaleString. None if there is no Intl: the caller then uses its own `toString`.
-pub fn ti_temporal_to_locale_string(mut cx: js.Rt, _this: js.Val, _args: [js.Val], _default_mode: i32) -> Option<js.Val> needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-/// Whether the string starts with the year -000000.
-pub fn ti_is_minus_zero_year(_s: str) -> bool { false }
-pub fn ti_is_minus_zero(_v: js.Val) -> bool { false }
-/// `UTC` or `+HH:MM`.
-pub fn ti_format_canonical_timezone(_offset_ns: i64, _is_utc: bool) -> str { "UTC" }
-/// `calendar_name` is the result of `ti_get_calendar_name_option`.
-pub fn ti_append_calendar_annotation(mut _buf: str, _cal: i32, _calendar_name: i32) {}
-pub fn ti_canonicalize_timezone_identifier(s: str, _offset_ns: i64) -> Option<str> { .Some(s.clone()) }
-pub fn ti_validate_constructor_calendar(mut cx: js.Rt, _v: js.Val) -> i32 fails { js.Throw } { fail todo(mut cx) }
-pub fn ti_validate_timezone_identifier(mut cx: js.Rt, _v: js.Val) -> str fails { js.Throw } { fail todo(mut cx) }
-pub fn is_valid_epoch_timespec(_ts: TimeSpec) -> bool { true }
-pub fn ti_timespec_to_bigint(mut cx: js.Rt, _ts: TimeSpec) -> js.Val fails { js.Throw } { fail todo(mut cx) }
-pub fn ti_bigint_to_timespec(mut cx: js.Rt, _val: js.Val) -> TimeSpec needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-
-// duration.c and now.c
+// duration.c
 pub fn js_to_temporal_duration(mut cx: js.Rt, _item: js.Val) -> DurationData needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
 pub fn duration_has_mixed_signs(_d: DurationData) -> bool { false }
 pub fn duration_is_out_of_range(_d: DurationData) -> bool { false }
@@ -67,5 +10,3 @@ pub fn js_parse_duration_string(mut cx: js.Rt, _s: str) -> DurationData fails { 
 pub fn js_create_duration(mut cx: js.Rt, _d: DurationData) -> js.Val needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
 pub fn js_add_duration(mut _cx: js.Rt, _temporal_obj: js.Val) needs { js.Host } fails { js.Throw } {}
 pub fn duration_call(mut cx: js.Rt, _i: u32, _this: js.Val, _args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-pub fn js_add_now(mut _cx: js.Rt, _temporal_obj: js.Val) needs { js.Host } fails { js.Throw } {}
-pub fn now_call(mut cx: js.Rt, _i: u32, _this: js.Val, _args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } { fail todo(mut cx) }

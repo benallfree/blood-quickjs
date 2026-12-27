@@ -1,0 +1,140 @@
+namespace temporal
+
+/// The string of an option's value, or none if it is undefined.
+fn option_text(mut cx: js.Rt, options: js.Val, prop: str) -> Option<str> needs { js.Host } fails { js.Throw } {
+    let v = get_prop(mut cx, options, prop)?
+    if v.is_undef() { return .None }
+    let s = js.js_to_string(mut cx, v)?
+    .Some(cx.text(s))
+}
+/// The index in `valid_values` of a string option.
+pub fn ti_get_string_option(mut cx: js.Rt, options: js.Val, prop: str, valid_values: [str], default_index: i32) -> i32 needs { js.Host } fails { js.Throw } {
+    if options.is_undef() { return default_index }
+    let .Some(s) = option_text(mut cx, options, prop)? else { return default_index }
+    for i in 0..valid_values.len() {
+        if s == valid_values[i] { return i.to_i32() }
+    }
+    fail cx.range_error("invalid $prop")
+}
+/// Whether the `overflow` option is "constrain".
+pub fn ti_get_overflow_option(mut cx: js.Rt, options: js.Val) -> bool needs { js.Host } fails { js.Throw } {
+    ti_get_string_option(mut cx, options, "overflow", ["reject", "constrain"], 1)? != 0
+}
+
+const UNIT_STRINGS: [str; 10] = ["year", "month", "week", "day", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond"]
+/// The unit of a singular or plural name, or `TI_UNIT_INVALID`.
+pub fn ti_string_to_unit(s: str) -> i32 {
+    for i in 0..10 {
+        let u = UNIT_STRINGS[i]
+        if s.starts_with(u) && (s.len() == u.len() || (s.len() == u.len() + 1 && s.ends_with("s"))) { return TI_UNIT_YEAR + i.to_i32() }
+    }
+    TI_UNIT_INVALID
+}
+/// A unit option. `flags` are `TI_UNIT_OPT_*`; an undefined option gives `default_unit` where that is allowed.
+pub fn ti_parse_unit_option(mut cx: js.Rt, options: js.Val, prop: str, flags: u32, default_unit: i32) -> i32 needs { js.Host } fails { js.Throw } {
+    let .Some(s) = option_text(mut cx, options, prop)? else {
+        if flags & TI_UNIT_OPT_ALLOW_UNDEFINED != 0 { return default_unit }
+        fail cx.range_error("$prop is required")
+    }
+    if flags & TI_UNIT_OPT_ALLOW_AUTO != 0 && s == "auto" { return TI_UNIT_AUTO }
+    let unit = ti_string_to_unit(s)
+    if unit == TI_UNIT_INVALID { fail cx.range_error("invalid $prop") }
+    unit
+}
+/// 0 for a calendar unit.
+pub fn ti_unit_to_ns(unit: i32) -> i64 {
+    match unit {
+        TI_UNIT_DAY => 86400000000000,
+        TI_UNIT_HOUR => 3600000000000,
+        TI_UNIT_MINUTE => 60000000000,
+        TI_UNIT_SECOND => 1000000000,
+        TI_UNIT_MILLISECOND => 1000000,
+        TI_UNIT_MICROSECOND => 1000,
+        TI_UNIT_NANOSECOND => 1,
+        _ => 0,
+    }
+}
+fn is_finite(d: f64) -> bool { d - d == 0.0 }
+/// 1 if it is undefined.
+pub fn ti_get_rounding_increment_option(mut cx: js.Rt, options: js.Val) -> i64 needs { js.Host } fails { js.Throw } {
+    let v = get_prop(mut cx, options, "roundingIncrement")?
+    if v.is_undef() { return 1 }
+    let d = js.js_to_float64(mut cx, v)?
+    let ri = d.to_i64()
+    if !is_finite(d) || ri < 1 || ri > 1000000000 { fail cx.range_error("invalid roundingIncrement") }
+    ri
+}
+/// `default_mode` below 0 means `ROUND_HALF_EXPAND`.
+pub fn ti_get_rounding_mode_option_default(mut cx: js.Rt, options: js.Val, default_mode: i32) -> i32 needs { js.Host } fails { js.Throw } {
+    let v = get_prop(mut cx, options, "roundingMode")?
+    if v.is_undef() { return if default_mode < 0 { ROUND_HALF_EXPAND } else { default_mode } }
+    ti_parse_rounding_mode(mut cx, v)?
+}
+pub fn ti_get_rounding_mode_option(mut cx: js.Rt, options: js.Val) -> i32 needs { js.Host } fails { js.Throw } {
+    ti_get_rounding_mode_option_default(mut cx, options, -1)?
+}
+/// 0 auto (also if undefined), 1 always, 2 critical, 3 never.
+pub fn ti_get_calendar_name_option(mut cx: js.Rt, options: js.Val) -> i32 needs { js.Host } fails { js.Throw } {
+    ti_get_string_option(mut cx, options, "calendarName", ["auto", "always", "critical", "never"], 0)?
+}
+/// -1 for auto, else 0 to 9.
+pub fn ti_get_fractional_second_digits_option(mut cx: js.Rt, options: js.Val) -> i32 needs { js.Host } fails { js.Throw } {
+    let v = get_prop(mut cx, options, "fractionalSecondDigits")?
+    if v.is_undef() { return -1 }
+    if v.is_number() {
+        let d = v.num()
+        if !is_finite(d) || d < 0.0 || d >= 10.0 { fail cx.range_error("invalid fractionalSecondDigits") }
+        return d.to_i32()
+    }
+    let s = js.js_to_string(mut cx, v)?
+    if cx.text(s) != "auto" { fail cx.range_error("invalid fractionalSecondDigits") }
+    -1
+}
+/// The mode that `since` uses for a mode of `until`.
+pub fn ti_negate_rounding_mode(mode: i32) -> i32 {
+    match mode {
+        ROUND_CEIL => ROUND_FLOOR,
+        ROUND_FLOOR => ROUND_CEIL,
+        ROUND_HALF_CEIL => ROUND_HALF_FLOOR,
+        ROUND_HALF_FLOOR => ROUND_HALF_CEIL,
+        _ => mode,
+    }
+}
+pub fn ti_is_minus_zero(v: js.Val) -> bool { v.is_f64() && std.f64.to_bits(v.as_f64()) == 0x8000000000000000 }
+
+/// A constructor's calendar argument.
+pub fn ti_validate_constructor_calendar(mut cx: js.Rt, v: js.Val) -> i32 fails { js.Throw } {
+    if v.is_undef() { return CAL_ISO8601 }
+    if !v.is_str() { fail cx.type_error("calendar must be a string") }
+    let cal = ti_canonicalize_calendar(c_text(mut cx, v))
+    if cal == CAL_UNKNOWN { fail cx.range_error("invalid calendar ID") }
+    cal
+}
+const LEGACY_NON_IANA: str = "ACT AET AGT ART AST BET BST CAT CNT CST CTT EAT ECT IET IST JST MIT NET NST PLT PNT PRT PST SST VST"
+/// A constructor's time zone argument.
+pub fn ti_validate_timezone_identifier(mut cx: js.Rt, v: js.Val) -> str fails { js.Throw } {
+    if !v.is_str() { fail cx.type_error("timeZone must be a string") }
+    let s = c_text(mut cx, v)
+    if str_case_eq(s, "UTC") { return "UTC" }
+    let bad = s.is_empty()
+    // a date-time string
+    if is_digit(s, 0) && (s.contains("T") || s.contains("t")) { bad = true }
+    if s.len() == 3 && !s.contains(" ") && LEGACY_NON_IANA.contains(s) { bad = true }
+    if (at(s, 0) == '+' || at(s, 0) == '-') && ti_parse_temporal_timezone_string(s).is_none() { bad = true }
+    if bad { fail cx.range_error("invalid time zone") }
+    s
+}
+
+pub fn is_valid_epoch_timespec(ts: TimeSpec) -> bool {
+    ts.secs >= -INSTANT_MAX_SECS && (ts.secs < INSTANT_MAX_SECS || (ts.secs == INSTANT_MAX_SECS && ts.nsecs == 0))
+}
+pub fn ti_timespec_to_bigint(mut cx: js.Rt, ts: TimeSpec) -> js.Val {
+    let ns = ti_timespec_to_ns(ts)
+    js.js_new_big_int128(mut cx, ns.lo, ns.hi.to_u64())
+}
+pub fn ti_bigint_to_timespec(mut cx: js.Rt, val: js.Val) -> TimeSpec needs { js.Host } fails { js.Throw } {
+    let (low, high, saturated) = js.js_to_big_int128_sat(mut cx, val)?
+    let ns = i128_from_parts(high.to_i64(), low)
+    if saturated || !ns.divi(1000000000).fits_i64() { fail cx.range_error("epochNanoseconds out of range") }
+    ti_ns_to_timespec(ns)
+}

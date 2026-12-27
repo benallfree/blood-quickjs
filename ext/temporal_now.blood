@@ -1,0 +1,60 @@
+namespace temporal
+
+fn now_get_system_time() -> TimeSpec needs { js.Host } {
+    let (secs, nsecs) = floor_divrem64(js.Host.wall_ns(), 1000000000)
+    TimeSpec { secs: secs, nsecs: nsecs.to_u32() }
+}
+/// The time zone of an argument; the default one if it is undefined.
+fn now_get_canonical_timezone(mut cx: js.Rt, v: js.Val) -> str needs { js.Host } fails { js.Throw } {
+    if v.is_undef() { return ti_get_default_timezone() }
+    if !v.is_str() { fail cx.type_error("invalid time zone") }
+    let s = c_text(mut cx, v)
+    let .Some(offset_ns) = ti_parse_temporal_timezone_string(s) else { fail cx.range_error("invalid time zone") }
+    let .Some(id) = ti_canonicalize_timezone_identifier(s, offset_ns) else { fail cx.range_error("invalid time zone") }
+    id
+}
+fn now_local(mut cx: js.Rt, v: js.Val) -> PlainDateTimeData needs { js.Host } fails { js.Throw } {
+    let tz = now_get_canonical_timezone(mut cx, v)?
+    let ts = now_get_system_time()
+    ti_zoneddatetime_to_local(tz, ts.secs, ts.nsecs.to_i32())
+}
+
+pub fn now_call(mut cx: js.Rt, i: u32, _this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let a0 = cx.arg(args, 0)
+    match i {
+        0 => js_create_instant(mut cx, now_get_system_time())?,
+        1 => {
+            let d = now_local(mut cx, a0)?
+            js_create_plaindate(mut cx, d.year, d.month, d.day)?
+        },
+        2 => {
+            let d = now_local(mut cx, a0)?
+            js_create_plaindatetime(mut cx, d)?
+        },
+        3 => {
+            let d = now_local(mut cx, a0)?
+            js_create_plaintime(mut cx, PlainTimeData {
+                hour: d.hour, minute: d.minute, second: d.second, millisecond: d.millisecond, microsecond: d.microsecond, nanosecond: d.nanosecond
+            })?
+        },
+        4 => {
+            let tz = now_get_canonical_timezone(mut cx, a0)?
+            js_create_zoneddatetime(mut cx, now_get_system_time(), tz, CAL_ISO8601)?
+        },
+        _ => cx.str(ti_get_default_timezone()),
+    }
+}
+const JS_NOW_FUNCS: [js.Def; 7] = [
+    js.Def { name: "instant", id: FN_NOW }
+    js.Def { name: "plainDateISO", id: FN_NOW + 1 }
+    js.Def { name: "plainDateTimeISO", id: FN_NOW + 2 }
+    js.Def { name: "plainTimeISO", id: FN_NOW + 3 }
+    js.Def { name: "zonedDateTimeISO", id: FN_NOW + 4 }
+    js.Def { name: "timeZoneId", id: FN_NOW + 5 }
+    js.Def { name: "[Symbol.toStringTag]", kind: js.DEF_STR, flags: js.PF_CONFIGURABLE, s: "Temporal.Now" }
+]
+pub fn js_add_now(mut cx: js.Rt, temporal_obj: js.Val) needs { js.Host } fails { js.Throw } {
+    let now_obj = js.js_new_object(mut cx)
+    js.js_set_property_function_list(mut cx, now_obj, JS_NOW_FUNCS)
+    let _ = js.js_define_property_value(mut cx, temporal_obj, cx.atom("Now"), now_obj, js.PF_WRITABLE | js.PF_CONFIGURABLE)?
+}

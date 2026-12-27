@@ -12,6 +12,10 @@ pub service Host {
     /// Local time minus UTC, in minutes, at `ms` (UTC milliseconds since 1970).
     fn tz_offset(ms: f64) -> i32
     fn random_seed() -> u64
+    /// Wall-clock time in nanoseconds since 1970, for `Temporal.Now`.
+    fn wall_ns() -> i64 { 0 }
+    /// The default time zone: an identifier such as `Europe/Paris`, or an offset such as `+05:30`.
+    fn time_zone() -> str { "UTC" }
     /// A function made with `js_new_host_function`. `id` is the number it was made with.
     fn call(mut cx: Rt, id: u32, this: Val, args: Args) -> Val fails { Throw }
     /// True: stop the running JavaScript. Asked now and then, together with the deadline.
