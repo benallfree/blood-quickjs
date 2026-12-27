@@ -61,7 +61,7 @@ priv fn js_compile(mut cx: Rt, src: [u8], filename: str, flags: u32, scope_idx: 
     fail Throw {}
 }
 
-priv fn js_compile_in(mut cx: Rt, mut s: Parser, eval_type: u32, m: u32, b: u32, strict: bool, is_async: bool, scope_idx: i32) -> Val fails { Throw } {
+priv fn js_compile_in(mut cx: Rt, mut s: Parser, eval_type: u32, m: u32, b: u32, strict: bool, is_async: bool, scope_idx: i32) -> Val needs { Host } fails { Throw } {
     let fd = js_new_function_def(mut s, -1, true, false, 0)
     s.fd = fd
     s.fds[fd].eval_type = eval_type

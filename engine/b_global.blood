@@ -142,6 +142,7 @@ fn js_global_encode_uri(mut cx: Rt, _this: Val, args: Args) -> Val needs { Host 
     let n = cx.str_len(str).to_u64()
     let k: u64 = 0
     while k < n {
+        js_poll_units(mut cx, mut b)?
         let c = cx.sv(str).at(k)
         k += 1
         if is_uri_unescaped(c, args.magic != 0) {
@@ -177,9 +178,9 @@ fn js_global_encode_uri(mut cx: Rt, _this: Val, args: Args) -> Val needs { Host 
 fn js_global_escape(mut cx: Rt, _this: Val, args: Args) -> Val needs { Host } fails { Throw } {
     let str = js_to_string(mut cx, cx.arg(args, 0))?
     let b = StrBuf {}
-    let s = cx.sv(str)
-    for i in 0..s.len() {
-        let c = s.at(i)
+    for i in 0..cx.sv(str).len() {
+        js_poll_units(mut cx, mut b)?
+        let c = cx.sv(str).at(i)
         if is_unescaped(c) { b.put16(c) } else { encode_uri_hex(mut b, c) }
     }
     b.end(mut cx)

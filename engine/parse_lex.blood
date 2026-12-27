@@ -225,12 +225,12 @@ pub fn src_text(s: Parser, from: u32, to: u32) -> str {
     out.to_str() ?? ""
 }
 
-pub fn js_parse_expect(mut cx: Rt, mut s: Parser, tok: i32) fails { Throw } {
+pub fn js_parse_expect(mut cx: Rt, mut s: Parser, tok: i32) needs { Host } fails { Throw } {
     if s.token.val != tok { fail js_parse_error(mut cx, mut s, quoted_char("expecting '", tok)) }
     next_token(mut cx, mut s)?
 }
 /// Accepts `;` or a place where one is inserted.
-pub fn js_parse_expect_semi(mut cx: Rt, mut s: Parser) fails { Throw } {
+pub fn js_parse_expect_semi(mut cx: Rt, mut s: Parser) needs { Host } fails { Throw } {
     if s.token.val != ';' {
         if s.token.val == TOK_EOF || s.token.val == '}' || s.got_lf { return }
         fail js_parse_error(mut cx, mut s, "expecting ';'")
@@ -243,7 +243,7 @@ pub fn js_parse_error_reserved_identifier(mut cx: Rt, mut s: Parser) -> Throw {
 }
 
 /// Reads template text from `p` up to a backquote or `${`, without decoding escapes.
-pub fn js_parse_template_part(mut cx: Rt, mut s: Parser, p: u32) fails { Throw } {
+pub fn js_parse_template_part(mut cx: Rt, mut s: Parser, p: u32) needs { Host } fails { Throw } {
     let b = StrBuf {}
     let at = p
     let sep: u32 = 0
@@ -286,7 +286,7 @@ pub fn js_parse_template_part(mut cx: Rt, mut s: Parser, p: u32) fails { Throw }
 
 /// Reads string or template text from `p` up to `sep`, decoding escapes. Returns the text and the
 /// offset after it. When `do_throw` is false a failure sets no exception.
-pub fn js_parse_string(mut cx: Rt, mut s: Parser, sep: u32, do_throw: bool, p: u32) -> (Val, u32) fails { Throw } {
+pub fn js_parse_string(mut cx: Rt, mut s: Parser, sep: u32, do_throw: bool, p: u32) -> (Val, u32) needs { Host } fails { Throw } {
     let b = StrBuf {}
     let at = p
     let strict = s.fds[s.fd].strict
@@ -366,7 +366,7 @@ pub fn token_is_pseudo_keyword(s: Parser, atom: u32) -> bool {
 }
 
 /// Reads a regular expression; `s.at` is at its opening slash.
-pub fn js_parse_regexp(mut cx: Rt, mut s: Parser) fails { Throw } {
+pub fn js_parse_regexp(mut cx: Rt, mut s: Parser) needs { Host } fails { Throw } {
     let b = StrBuf {}
     let b2 = StrBuf {}
     let p = s.at + 1
@@ -524,7 +524,7 @@ priv fn skip_line_comment(s: Parser, p: u32) -> u32 {
     at
 }
 /// The end of a block comment whose text starts at `p`; notes line breaks in `s.got_lf`.
-priv fn skip_block_comment(mut cx: Rt, mut s: Parser, p: u32) -> u32 fails { Throw } {
+priv fn skip_block_comment(mut cx: Rt, mut s: Parser, p: u32) -> u32 needs { Host } fails { Throw } {
     let at = p
     while true {
         if at >= s.end { fail js_parse_error(mut cx, mut s, "unexpected end of comment") }
@@ -545,7 +545,7 @@ priv fn skip_block_comment(mut cx: Rt, mut s: Parser, p: u32) -> u32 fails { Thr
 }
 
 /// Reads the next token into `s.token`.
-pub fn next_token(mut cx: Rt, mut s: Parser) fails { Throw } {
+pub fn next_token(mut cx: Rt, mut s: Parser) needs { Host } fails { Throw } {
     try { next_token_in(mut cx, mut s)? } catch {
         Throw {} => {
             s.token.val = TOK_ERROR
@@ -553,8 +553,10 @@ pub fn next_token(mut cx: Rt, mut s: Parser) fails { Throw } {
         }
     }
 }
-priv fn next_token_in(mut cx: Rt, mut s: Parser) fails { Throw } {
+priv fn next_token_in(mut cx: Rt, mut s: Parser) needs { Host } fails { Throw } {
     if cx.depth > cx.max_depth { fail js_parse_error(mut cx, mut s, "stack overflow") }
+    // A declaration compares its name with all the others of its function.
+    js_poll_work(mut cx, 64)?
     let p = s.at
     s.last = p
     s.got_lf = false
@@ -846,7 +848,7 @@ priv fn set_ident_token(mut s: Parser, atom: u32, at: u32, has_escape: bool) {
     s.at = at
     update_token_ident(mut s, -1)
 }
-priv fn number_token(mut cx: Rt, mut s: Parser, p: u32) fails { Throw } {
+priv fn number_token(mut cx: Rt, mut s: Parser, p: u32) needs { Host } fails { Throw } {
     let flags = ATOD_ACCEPT_BIN_OCT | ATOD_ACCEPT_LEGACY_OCTAL | ATOD_ACCEPT_UNDERSCORES | ATOD_ACCEPT_SUFFIX
     let (v, q) = js_atof(mut cx, s.src, p, 0, flags)?
     // `10instanceof Number` is an error.
@@ -858,7 +860,7 @@ priv fn number_token(mut cx: Rt, mut s: Parser, p: u32) fails { Throw } {
 
 // JSON tokens.
 
-priv fn json_parse_string(mut cx: Rt, mut s: Parser, p: u32, sep: u32) -> u32 fails { Throw } {
+priv fn json_parse_string(mut cx: Rt, mut s: Parser, p: u32, sep: u32) -> u32 needs { Host } fails { Throw } {
     let b = StrBuf {}
     let at = p
     while true {
@@ -918,7 +920,7 @@ priv fn src_starts(src: [u8], p: u32, word: str) -> bool {
 priv fn json_unexpected(mut cx: Rt, mut s: Parser, p: u32) -> Throw {
     js_parse_error_pos(mut cx, mut s, p, quoted_char("Unexpected token '", b_at(s.src, p).to_i32()))
 }
-priv fn json_parse_number(mut cx: Rt, mut s: Parser, start: u32) -> u32 fails { Throw } {
+priv fn json_parse_number(mut cx: Rt, mut s: Parser, start: u32) -> u32 needs { Host } fails { Throw } {
     let p = start
     s.token.val = TOK_NUMBER
     let c = b_at(s.src, p)
@@ -972,7 +974,7 @@ priv fn json_parse_number(mut cx: Rt, mut s: Parser, start: u32) -> u32 fails { 
 }
 
 /// Reads the next JSON token into `s.token`.
-pub fn json_next_token(mut cx: Rt, mut s: Parser) fails { Throw } {
+pub fn json_next_token(mut cx: Rt, mut s: Parser) needs { Host } fails { Throw } {
     try { json_next_token_in(mut cx, mut s)? } catch {
         Throw {} => {
             s.token.val = TOK_ERROR
@@ -980,7 +982,7 @@ pub fn json_next_token(mut cx: Rt, mut s: Parser) fails { Throw } {
         }
     }
 }
-priv fn json_next_token_in(mut cx: Rt, mut s: Parser) fails { Throw } {
+priv fn json_next_token_in(mut cx: Rt, mut s: Parser) needs { Host } fails { Throw } {
     if cx.depth > cx.max_depth { fail js_parse_error(mut cx, mut s, "stack overflow") }
     let p = s.at
     s.last = p

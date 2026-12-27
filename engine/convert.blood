@@ -422,11 +422,12 @@ pub fn js_to_string_check_object(mut cx: Rt, v: Val) -> Val needs { Host } fails
 /// Appends `v` as a JSON string.
 pub fn js_to_quoted_string(mut cx: Rt, mut b: StrBuf, v: Val) needs { Host } fails { Throw } {
     let x = js_to_string_check_object(mut cx, v)?
-    let s = cx.sv(x)
+    let n = cx.sv(x).len()
     b.put16('"')
     let i: u64 = 0
-    while i < s.len() {
-        let c = s.getc(mut i)
+    while i < n {
+        js_poll_units(mut cx, mut b)?
+        let c = cx.sv(x).getc(mut i)
         let q: u32 = match c { 9 => 't', 13 => 'r', 10 => 'n', 8 => 'b', 12 => 'f', 34 | 92 => c, _ => 0 }
         if q != 0 {
             b.put16('\\')

@@ -72,15 +72,21 @@ pub fn js_compile_regexp(mut cx: Rt, pattern: Val, flags: Val) -> Val fails { Th
 /// when it holds more memory than it may, `extra` bytes included.
 pub fn js_poll_native(mut cx: Rt, extra: u64) needs { Host } fails { Throw } {
     js_poll_interrupts(mut cx)?
-    if cx.mem_limit != 0 && cx.live_bytes + cx.alloc + extra > cx.mem_limit {
-        js_run_gc(mut cx)
-        if cx.live_bytes + extra > cx.mem_limit { fail cx.out_of_memory() }
-    }
+    js_check_memory(mut cx, extra)?
 }
 /// The same for a loop that appends to `b`.
 pub fn js_poll_strbuf(mut cx: Rt, b: StrBuf) needs { Host } fails { Throw } {
     if b.len() > STR_MAX_LEN { fail cx.internal_error("string too long") }
+    // Called after more work than one step.
+    cx.ticks = if cx.ticks > 100 { cx.ticks - 99 } else { 1 }
     js_poll_native(mut cx, b.b.len())?
+}
+/// For loops that append a few units at a time: polls when `b` has grown by some thousands.
+@inline(always)
+pub fn js_poll_units(mut cx: Rt, mut b: StrBuf) needs { Host } fails { Throw } {
+    if b.b.len() < b.polled { return }
+    b.polled = b.b.len() + 16384
+    js_poll_strbuf(mut cx, b)?
 }
 
 // A RegExp object has the pattern in `vals[0]`, the bytecode in `vals[1]`, its realm in `a`, and

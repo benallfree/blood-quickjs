@@ -68,7 +68,7 @@ test "increments of a plain and of a captured variable" {
     let child = test_func(mut s, fd.to_i64())
     scope_op(mut s, child, OP_scope_get_var, y)
     s.fds[child].code.push(OP_return)
-    let f = js_create_function(mut cx, mut s, top)?
+    let f = provide { Host.Null } { js_create_function(mut cx, mut s, top)? }
     let g = cx.funcs[f.payload()].cpool[0]
     assert opcodes(mut cx, g) == "inc_loc 0: x; get_loc_check_ref 1: y; post_inc; put_loc_check_ref 1: y; drop; get_loc0 0: x; return"
     assert cx.funcs[g.payload()].captured == [1]
@@ -101,7 +101,7 @@ test "jumps get their shortest form" {
     code32(mut s, fd, OP_line_num, 2)
     s.fds[fd].code.push(OP_undefined)
     s.fds[fd].code.push(OP_return)
-    let f = js_create_function(mut cx, mut s, fd)?
+    let f = provide { Host.Null } { js_create_function(mut cx, mut s, fd)? }
     let t = opcodes(mut cx, f)
     assert t.starts_with("0:  push_this; if_false8 105; push_7 7; push_6 6; add; neg; drop; ")
     assert t.ends_with("drop; goto8 0; 105:  return_undef")
@@ -122,7 +122,7 @@ test "a mapped arguments object captures the arguments" {
     scope_op(mut s, fd, OP_scope_get_var, A_arguments)
     scope_op(mut s, fd, OP_scope_put_var, a)
     s.fds[fd].code.push(OP_return_undef)
-    let f = js_create_function(mut cx, mut s, top)?
+    let f = provide { Host.Null } { js_create_function(mut cx, mut s, top)? }
     let g = cx.funcs[f.payload()].cpool[0]
     assert opcodes(mut cx, g) == "special_object 1; put_loc0 0: arguments; get_loc0 0: arguments; put_arg_ref 0: a; return_undef"
     assert cx.funcs[g.payload()].captured == [0]
@@ -137,7 +137,7 @@ test "global names become closure variables of the script" {
     s.fds[top].code.push(OP_return_undef)
     scope_op(mut s, fd, OP_scope_get_var_undef, x)
     s.fds[fd].code.push(OP_return)
-    let f = js_create_function(mut cx, mut s, top)?
+    let f = provide { Host.Null } { js_create_function(mut cx, mut s, top)? }
     let g = cx.funcs[f.payload()].cpool[0]
     assert opcodes(mut cx, g) == "get_var_undef 0: x; return"
     assert cx.funcs[f.payload()].closure[0].ctype == CV_GLOBAL

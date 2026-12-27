@@ -410,6 +410,8 @@ pub struct MemoryUsage {
     /// Handles and other roots the host holds.
     pub handles: u64
     pub suspensions: u64
+    /// Pending jobs.
+    pub jobs: u64
     pub collections: u64
 }
 /// Memory in use now. `js_run_gc` first gives what is really reachable.
@@ -428,6 +430,31 @@ pub fn js_memory_usage(cx: Rt) -> MemoryUsage {
         code_bytes: cx.code.len() - cx.code_dead.to_u64()
         handles: cx.roots.len() - cx.roots_free.len()
         suspensions: waiting
+        jobs: js_pending_job_count(cx)
         collections: cx.gc_count
     }
+}
+
+// Bytes.
+
+/// A new Uint8Array with a copy of `bytes`.
+pub fn js_new_bytes(mut cx: Rt, bytes: [u8]) -> Val fails { Throw } { js_new_uint8_array_copy2(mut cx, bytes, false)? }
+/// A copy of the bytes that a typed array or an ArrayBuffer covers. Throws for other
+/// values and for detached buffers.
+pub fn js_to_bytes(mut cx: Rt, v: Val) -> Vec<u8> fails { Throw } {
+    let m = cx.mark()
+    let buffer = v
+    let start: u64 = 0
+    let n: u64 = 0
+    if is_typed_array_class(cx.class_of(v)) {
+        let r = js_get_typed_array_buffer(mut cx, v)?
+        buffer = r.0
+        start = r.1
+        n = r.2
+    } else {
+        n = js_array_buffer_size(mut cx, v)?
+    }
+    let out = js_array_buffer_get(mut cx, buffer, start, n)?
+    cx.release(m)
+    out
 }

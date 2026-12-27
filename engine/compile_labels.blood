@@ -279,7 +279,7 @@ const JUMP: u8 = 4
 fn set_line(mut line_num: i32, line: i32) { if line >= 0 { line_num = line } }
 
 /// Peephole optimizations; resolves jumps and labels; picks the final opcodes.
-fn resolve_labels(mut cx: Rt, mut s: Parser, fd: u64) fails { Throw } {
+fn resolve_labels(mut cx: Rt, mut s: Parser, fd: u64) needs { Host } fails { Throw } {
     let bc_buf = std.mem.take(mut s.fds[fd].code)
     let bc_len = bc_buf.len()
     let bc = Vec.with_capacity_u8(bc_len + 32)
@@ -788,7 +788,7 @@ struct StackSizeState {
     todo: Vec<u32> = []
 }
 
-fn ss_check(mut cx: Rt, mut s: StackSizeState, pos: i64, op: u8, stack_len: i32, catch_pos: i32) fails { Throw } {
+fn ss_check(mut cx: Rt, mut s: StackSizeState, pos: i64, op: u8, stack_len: i32, catch_pos: i32) needs { Host } fails { Throw } {
     if pos < 0 || pos >= s.levels.len().to_i64() { fail cx.internal_error("bytecode buffer overflow (op=$op, pc=$pos)") }
     if stack_len > s.max {
         s.max = stack_len
@@ -815,7 +815,7 @@ fn ss_catch_level(s: StackSizeState, code: Vec<u8>, catch_pos: i32) -> i32 {
 }
 
 /// The maximum stack size needed by the final code.
-fn compute_stack_size(mut cx: Rt, code: Vec<u8>) -> i32 fails { Throw } {
+fn compute_stack_size(mut cx: Rt, code: Vec<u8>) -> i32 needs { Host } fails { Throw } {
     let bc_len = code.len()
     let s = StackSizeState { levels: Vec.filled<u16>(bc_len, 0xffff), catch_pos: Vec.filled<i32>(bc_len, -1) }
     ss_check(mut cx, mut s, 0, OP_invalid, 0, -1)?

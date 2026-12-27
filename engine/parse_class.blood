@@ -13,7 +13,7 @@ pub fn emit_op_u16(mut s: Parser, op: u8, val: i32) {
 }
 
 /// The constructor of a class that defines none. Returns its function.
-pub fn js_parse_class_default_ctor(mut cx: Rt, mut s: Parser, has_super: bool) -> u64 fails { Throw } {
+pub fn js_parse_class_default_ctor(mut cx: Rt, mut s: Parser, has_super: bool) -> u64 needs { Host } fails { Throw } {
     let parent = s.fd
     let fd = js_new_function_def(mut s, parent.to_i64(), false, false, s.token.ptr)
     s.fd = fd
@@ -136,7 +136,7 @@ priv fn private_field_error(mut cx: Rt, mut s: Parser) -> Throw {
 }
 
 /// Parses a class from the `class` token on.
-pub fn js_parse_class(mut cx: Rt, mut s: Parser, is_class_expr: bool, export_flag: u8) fails { Throw } {
+pub fn js_parse_class(mut cx: Rt, mut s: Parser, is_class_expr: bool, export_flag: u8) needs { Host } fails { Throw } {
     let fd = s.fd
     let class_name: u32 = 0
     let class_var_name: u32 = 0
@@ -270,7 +270,7 @@ pub fn js_parse_class(mut cx: Rt, mut s: Parser, is_class_expr: bool, export_fla
     s.fds[fd].strict = saved_strict
 }
 
-priv fn js_parse_class_element(mut cx: Rt, mut s: Parser, mut c: ClassParse) fails { Throw } {
+priv fn js_parse_class_element(mut cx: Rt, mut s: Parser, mut c: ClassParse) needs { Host } fails { Throw } {
     let fd = c.fd
     let is_static = false
     let name: u32 = 0
@@ -356,7 +356,7 @@ priv fn emit_define_method(mut s: Parser, name: u32, flags: u8) {
     emit_u8(mut s, flags)
 }
 
-priv fn js_parse_class_static_block(mut cx: Rt, mut s: Parser, mut c: ClassParse) fails { Throw } {
+priv fn js_parse_class_static_block(mut cx: Rt, mut s: Parser, mut c: ClassParse) needs { Host } fails { Throw } {
     if c.statics.fields_init_fd < 0 { emit_class_init_start(mut s, mut c.statics) }
     let parent = s.fd
     s.fd = c.statics.fields_init_fd.to_u64()
@@ -375,7 +375,7 @@ priv fn js_parse_class_static_block(mut cx: Rt, mut s: Parser, mut c: ClassParse
     s.fd = parent
 }
 
-priv fn js_parse_class_accessor(mut cx: Rt, mut s: Parser, mut c: ClassParse, name: u32, is_set: bool, is_static: bool, is_private: bool, start_ptr: u32) fails { Throw } {
+priv fn js_parse_class_accessor(mut cx: Rt, mut s: Parser, mut c: ClassParse, name: u32, is_set: bool, is_static: bool, is_private: bool, start_ptr: u32) needs { Host } fails { Throw } {
     let fd = c.fd
     if is_private {
         let own = if is_set { VK_PRIVATE_SETTER } else { VK_PRIVATE_GETTER }
@@ -411,7 +411,7 @@ priv fn js_parse_class_accessor(mut cx: Rt, mut s: Parser, mut c: ClassParse, na
     }
 }
 
-priv fn js_parse_class_field(mut cx: Rt, mut s: Parser, mut c: ClassParse, name: u32, is_static: bool, is_private: bool) fails { Throw } {
+priv fn js_parse_class_field(mut cx: Rt, mut s: Parser, mut c: ClassParse, name: u32, is_static: bool, is_private: bool) needs { Host } fails { Throw } {
     let fd = c.fd
     if name == A_constructor || name == A_prototype { fail js_parse_error(mut cx, mut s, "invalid field name") }
     if is_private {

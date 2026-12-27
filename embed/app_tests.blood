@@ -405,6 +405,16 @@ test "values both ways" {
         let items = js.js_array_values(mut cx, js.js_get_property_str(mut cx, parsed, "a")?)?
         assert items.len() == 2 && items[0].as_int() == 1
         assert js.js_get_property_str(mut cx, parsed, "x")?.num() == 1000.0
+        let bytes = js.js_new_bytes(mut cx, [1, 0, 255])?
+        let _ = js.js_set_property_str(mut cx, global, "bytes", bytes)?
+        assert eval_text(mut cx, "bytes[2] = 7; bytes.constructor.name + bytes.length + bytes[0]") == "Uint8Array31"
+        assert js.js_to_bytes(mut cx, bytes)? == [1, 0, 7]
+        let part = js.js_eval(mut cx, "new Uint16Array([1, 2, 3]).subarray(1)", "v.js", 0)?
+        assert js.js_to_bytes(mut cx, part)? == [2, 0, 3, 0]
+        let buffer = js.js_eval(mut cx, "new Uint8Array([5, 6]).buffer", "v.js", 0)?
+        assert js.js_to_bytes(mut cx, buffer)? == [5, 6]
+        assert (try js.js_to_bytes(mut cx, half)).is_err()
+        let _ = js.js_take_error(mut cx)
         let r = try js.js_parse_json(mut cx, "{bad", "data.json")
         assert r.is_err()
         assert failure(mut cx).starts_with("SyntaxError")

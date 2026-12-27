@@ -84,7 +84,7 @@ pub fn find_lexical_decl(s: Parser, fd: u64, name: u32, scope_idx: i32, check_ca
 }
 
 /// Opens a scope and returns its number.
-pub fn push_scope(mut cx: Rt, mut s: Parser) -> i32 fails { Throw } {
+pub fn push_scope(mut cx: Rt, mut s: Parser) -> i32 needs { Host } fails { Throw } {
     let fd = s.fd
     let scope = s.fds[fd].scopes.len()
     if scope >= JS_MAX_SCOPES { fail cx.syntax_error("too many scopes") }
@@ -123,14 +123,14 @@ pub fn close_scopes(mut s: Parser, scope: i32, scope_stop: i32) {
     }
 }
 
-pub fn add_var(mut cx: Rt, mut s: Parser, fd: u64, name: u32) -> i32 fails { Throw } {
+pub fn add_var(mut cx: Rt, mut s: Parser, fd: u64, name: u32) -> i32 needs { Host } fails { Throw } {
     if s.fds[fd].vars.len() >= JS_MAX_LOCAL_VARS { fail cx.syntax_error("too many local variables") }
     // In a function-level variable, scope_next is the scope of its declaration.
     s.fds[fd].vars.push(VarInfo { name, scope_next: 0 })
     s.fds[fd].vars.len().to_i32() - 1
 }
 /// Adds a variable to the current scope. `var_kind` is a `VK_*`.
-pub fn add_scope_var(mut cx: Rt, mut s: Parser, fd: u64, name: u32, var_kind: u8) -> i32 fails { Throw } {
+pub fn add_scope_var(mut cx: Rt, mut s: Parser, fd: u64, name: u32, var_kind: u8) -> i32 needs { Host } fails { Throw } {
     let idx = add_var(mut cx, mut s, fd, name)?
     let i = idx.to_u64()
     let level = s.fds[fd].scope_level
@@ -142,7 +142,7 @@ pub fn add_scope_var(mut cx: Rt, mut s: Parser, fd: u64, name: u32, var_kind: u8
     idx
 }
 /// The variable that holds the function itself, for its own name in a function expression.
-pub fn add_func_var(mut cx: Rt, mut s: Parser, fd: u64, name: u32) -> i32 fails { Throw } {
+pub fn add_func_var(mut cx: Rt, mut s: Parser, fd: u64, name: u32) -> i32 needs { Host } fails { Throw } {
     if s.fds[fd].func_var_idx >= 0 { return s.fds[fd].func_var_idx }
     let idx = add_var(mut cx, mut s, fd, name)?
     s.fds[fd].func_var_idx = idx
@@ -150,14 +150,14 @@ pub fn add_func_var(mut cx: Rt, mut s: Parser, fd: u64, name: u32) -> i32 fails 
     if s.fds[fd].strict { s.fds[fd].vars[idx.to_u64()].is_const = true }
     idx
 }
-pub fn add_arguments_var(mut cx: Rt, mut s: Parser, fd: u64) -> i32 fails { Throw } {
+pub fn add_arguments_var(mut cx: Rt, mut s: Parser, fd: u64) -> i32 needs { Host } fails { Throw } {
     if s.fds[fd].arguments_var_idx >= 0 { return s.fds[fd].arguments_var_idx }
     let idx = add_var(mut cx, mut s, fd, A_arguments)?
     s.fds[fd].arguments_var_idx = idx
     idx
 }
 /// Defines `arguments` in the argument scope, for an `eval()` there.
-pub fn add_arguments_arg(mut cx: Rt, mut s: Parser, fd: u64) fails { Throw } {
+pub fn add_arguments_arg(mut cx: Rt, mut s: Parser, fd: u64) needs { Host } fails { Throw } {
     if s.fds[fd].arguments_arg_idx >= 0 { return }
     if find_var_in_scope(s, fd, A_arguments, ARG_SCOPE_INDEX) >= 0 { return }
     let idx = add_var(mut cx, mut s, fd, A_arguments)?
@@ -169,7 +169,7 @@ pub fn add_arguments_arg(mut cx: Rt, mut s: Parser, fd: u64) fails { Throw } {
     s.fds[fd].vars[i].is_lexical = true
     s.fds[fd].arguments_arg_idx = idx
 }
-pub fn add_arg(mut cx: Rt, mut s: Parser, fd: u64, name: u32) -> i32 fails { Throw } {
+pub fn add_arg(mut cx: Rt, mut s: Parser, fd: u64, name: u32) -> i32 needs { Host } fails { Throw } {
     if s.fds[fd].args.len() >= JS_MAX_LOCAL_VARS { fail cx.syntax_error("too many arguments") }
     s.fds[fd].args.push(VarInfo { name, scope_next: 0 })
     s.fds[fd].args.len().to_i32() - 1
@@ -183,7 +183,7 @@ pub fn add_global_var(mut s: Parser, fd: u64, name: u32) -> i32 {
 
 /// Declares a variable in the current scope of `fd`; `var_def_type` is a `VD_*`. Returns its index,
 /// that of an existing argument plus `ARGUMENT_VAR_OFFSET`, or `GLOBAL_VAR_OFFSET`.
-pub fn define_var(mut cx: Rt, mut s: Parser, fd: u64, name: u32, var_def_type: u8) -> i32 fails { Throw } {
+pub fn define_var(mut cx: Rt, mut s: Parser, fd: u64, name: u32, var_def_type: u8) -> i32 needs { Host } fails { Throw } {
     if var_def_type == VD_WITH { return add_scope_var(mut cx, mut s, fd, name, VK_NORMAL)? }
     if var_def_type == VD_CATCH { return add_scope_var(mut cx, mut s, fd, name, VK_CATCH)? }
     if var_def_type == VD_VAR {
@@ -255,7 +255,7 @@ pub fn define_var(mut cx: Rt, mut s: Parser, fd: u64, name: u32, var_def_type: u
 }
 
 /// Adds a private field variable in the current scope.
-pub fn add_private_class_field(mut cx: Rt, mut s: Parser, fd: u64, name: u32, var_kind: u8, is_static: bool) -> i32 fails { Throw } {
+pub fn add_private_class_field(mut cx: Rt, mut s: Parser, fd: u64, name: u32, var_kind: u8, is_static: bool) -> i32 needs { Host } fails { Throw } {
     let idx = add_scope_var(mut cx, mut s, fd, name, var_kind)?
     let i = idx.to_u64()
     s.fds[fd].vars[i].is_lexical = true

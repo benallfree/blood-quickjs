@@ -1320,20 +1320,27 @@ fn re_parse_disjunction(mut s: ReParser, is_backward_dir: bool) fails { LreError
     s.depth += 1
     let start = s.size()
     re_parse_alternative(mut s, is_backward_dir)?
+    // Each `|` has a split at the start, before the splits of those to its left: the lengths of
+    // what they skip, without the splits.
+    let lens: Vec<u32> = []
     while s.at(s.p) == '|' {
         s.p += 1
-        let len = s.size() - start
-        // A split before the first alternative.
-        re_insert(mut s, start, 5)
-        s.byte_code[start] = REOP_split_next_first
-        put_u32(mut s, start + 1, len + 5)
+        lens.push(s.size() - start)
         let pos = re_emit_op_u32(mut s, REOP_goto, 0)
         s.group_name_scope = (s.group_name_scope + 1) & 0xff
         re_parse_alternative(mut s, is_backward_dir)?
         // Patch the goto.
         let n = s.size()
         put_u32(mut s, pos, n - (pos + 4))
-        if s.byte_code.len() > s.max_size { fail re_error("out of memory") }
+        if s.byte_code.len() + 9 * lens.len() > s.max_size { fail re_error("out of memory") }
+    }
+    let n = lens.len().to_u32()
+    // The first alternative ends with the goto of the first `|`, 5 bytes.
+    if n > 0 { re_insert(mut s, start, 5 * n) }
+    for i in 0..n {
+        let at = start + 5 * (n - 1 - i)
+        s.byte_code[at] = REOP_split_next_first
+        put_u32(mut s, at + 1, lens[i] + 5 * i + 5)
     }
     s.depth -= 1
 }

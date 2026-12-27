@@ -17,7 +17,7 @@ fn json_leave(mut cx: Rt, level: u32) {
     if level % JSON_LEVELS == 0 { cx.depth -= 1 }
 }
 
-fn json_parse_expect(mut cx: Rt, mut s: Parser, tok: i32, msg: str) fails { Throw } {
+fn json_parse_expect(mut cx: Rt, mut s: Parser, tok: i32, msg: str) needs { Host } fails { Throw } {
     if s.token.val != tok { fail js_parse_error(mut cx, mut s, msg) }
     json_next_token(mut cx, mut s)?
 }
@@ -83,7 +83,7 @@ fn json_check_memory(mut cx: Rt) fails { Throw } {
 }
 
 /// The value at the current token. Fills in record `pr` unless it is 0.
-fn json_parse_value(mut cx: Rt, mut s: Parser, mut rs: JSONRecords, pr: u32, level: u32) -> Val fails { Throw } {
+fn json_parse_value(mut cx: Rt, mut s: Parser, mut rs: JSONRecords, pr: u32, level: u32) -> Val needs { Host } fails { Throw } {
     match s.token.val {
         '{' => {
             json_enter(mut cx, level)?
@@ -177,7 +177,7 @@ fn json_parse_value(mut cx: Rt, mut s: Parser, mut rs: JSONRecords, pr: u32, lev
 }
 
 /// Parses JSON text; `ext`: JSON5. Record 1 of `rs`, if there is one, describes the result.
-fn js_parse_json3(mut cx: Rt, src: [u8], filename: str, ext: bool, mut rs: JSONRecords) -> Val fails { Throw } {
+fn js_parse_json3(mut cx: Rt, src: [u8], filename: str, ext: bool, mut rs: JSONRecords) -> Val needs { Host } fails { Throw } {
     let depth = cx.depth
     let s = js_parse_init(mut cx, src, filename)
     s.ext_json = ext
@@ -185,17 +185,17 @@ fn js_parse_json3(mut cx: Rt, src: [u8], filename: str, ext: bool, mut rs: JSONR
     cx.depth = depth
     r?
 }
-fn js_parse_json4(mut cx: Rt, mut s: Parser, mut rs: JSONRecords) -> Val fails { Throw } {
+fn js_parse_json4(mut cx: Rt, mut s: Parser, mut rs: JSONRecords) -> Val needs { Host } fails { Throw } {
     json_next_token(mut cx, mut s)?
     let val = json_parse_value(mut cx, mut s, mut rs, if rs.list.len() > 1 { 1 } else { 0 }, 0)?
     if s.token.val != TOK_EOF { fail js_parse_error(mut cx, mut s, "unexpected data at the end") }
     cx.keep(val)
 }
-pub fn js_parse_json2(mut cx: Rt, src: str, filename: str, ext: bool) -> Val fails { Throw } {
+pub fn js_parse_json2(mut cx: Rt, src: str, filename: str, ext: bool) -> Val needs { Host } fails { Throw } {
     let rs = JSONRecords {}
     js_parse_json3(mut cx, std.bytes.of_str(src), filename, ext, mut rs)?
 }
-pub fn js_parse_json(mut cx: Rt, src: str, filename: str) -> Val fails { Throw } {
+pub fn js_parse_json(mut cx: Rt, src: str, filename: str) -> Val needs { Host } fails { Throw } {
     js_parse_json2(mut cx, src, filename, false)?
 }
 

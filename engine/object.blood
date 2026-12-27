@@ -484,6 +484,7 @@ pub fn js_get_own_property_names_internal(mut cx: Rt, p: u32, flags: u32) -> Vec
             }
         }
     }
+    js_poll_native(mut cx, len.to_u64() * 8)?
     let out = Vec.with_capacity<PropEnum>(nums.len() + len.to_u64() + strs.len() + syms.len() + exotic.len())
     if nums.len() == 0 {
         for i in 0..len { out.push(PropEnum { atom: atom_from_u32(i), is_enumerable: true }) }

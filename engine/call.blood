@@ -373,6 +373,11 @@ fn js_exec_from(mut cx: Rt, entry: u64, throwing: bool) -> Val needs { Host } fa
     }
     cx.depth += 1
     let pending = throwing
+    if !pending {
+        // Function entry, as in `js_begin_bytecode`: callbacks of native code count too.
+        cx.ticks -= 1
+        if cx.ticks == 0 || cx.alloc > cx.gc_threshold { pending = (try js_safepoint(mut cx)).is_err() }
+    }
     while true {
         if pending && !js_unwind(mut cx, entry) {
             cx.depth -= 1

@@ -1,0 +1,207 @@
+namespace embed
+
+const JOBS: str = "let n = 0; function f() { n++; Promise.resolve().then(f); Promise.resolve().then(f) } f()"
+
+test "jobs without end stay under the memory limit" {
+    let st = std.sync.Mutex.new(App {})
+    defer close_app(move st)
+    provide { AppHost(st) } {
+        let cx = new_engine(st, js.Limits { memory: 8 << 20 })?
+        let _ = js.js_eval(mut cx, JOBS, "p.js", 0)?
+        let most: u64 = 0
+        let i: u64 = 0
+        while i < 50000 && js.js_run_job(mut cx)? {
+            i += 1
+            most = std.num.max(most, js.js_memory_usage(cx).bytes)
+        }
+        assert most < 10 << 20
+        assert js.js_memory_usage(cx).jobs < 30000
+    }
+}
+
+const DEEP: [str; 41] = [
+    "(function f() { f() })()", "(function f() { new f() })()", "(function f() { f.call() })()", "(function f() { f(...[1]) })()",
+    "(function () { let o = {get x() { return this.x }}; o.x })()", "(function () { let o = {set x(v) { this.x = v }}; o.x = 1 })()",
+    "(function () { let o = {toString() { return '' + this }}; '' + o })()", "(function () { let o = {valueOf() { return +this }}; +o })()",
+    "(function () { let o = {[Symbol.toPrimitive]() { return o + 1 }}; o + 1 })()",
+    "(function () { let a = []; for (let i = 0; i < 1e4; i++) a = [a]; String(a) })()",
+    "(function () { let a = []; for (let i = 0; i < 1e4; i++) a = [a]; a.flat(Infinity) })()",
+    "(function () { let a = []; for (let i = 0; i < 1e4; i++) a = [a]; JSON.stringify(a) })()",
+    "JSON.parse('['.repeat(1e5))", "JSON.parse('{\"a\":'.repeat(1e4))", "JSON.parse('[1]', function c() { return JSON.parse('[1]', c) })",
+    "(function () { let o = {toJSON() { return JSON.stringify(o) }}; JSON.stringify(o) })()",
+    "eval('['.repeat(1e4))", "eval('('.repeat(1e4))", "eval('{'.repeat(1e4))", "eval('!'.repeat(1e4) + '1')", "eval('a=>'.repeat(1e4) + '1')",
+    "eval('if(1)'.repeat(1e4) + ';')", "eval('class A{x='.repeat(1e4))", "eval('function f(){'.repeat(5e3) + '}'.repeat(5e3))",
+    "new RegExp('(?:'.repeat(1e4) + ')'.repeat(1e4))", "new RegExp('[' .repeat(1e4) + 'a' + ']'.repeat(1e4), 'v')",
+    "(function () { let p = {}; for (let i = 0; i < 1e4; i++) p = new Proxy(p, {}); p.x })()",
+    "(function () { let p = {}; for (let i = 0; i < 1e4; i++) p = new Proxy(p, {}); Object.keys(p) })()",
+    "(function () { let p = {}; for (let i = 0; i < 1e4; i++) p = new Proxy(p, {}); Object.getPrototypeOf(p) })()",
+    "(function () { let h = {get: (t, k, r) => r[k]}; new Proxy({}, h).x })()",
+    "(function c() { [2, 1].sort(c) })()", "(function c() { [1].map(c) })()", "(function c() { 'a'.replace(/a/, c) })()", "(function c() { 'a'.replace('a', c) })()",
+    "(function c() { Reflect.apply(c, null, []) })()", "(function c() { Array.from([1], c) })()",
+    "(function* g() { yield* g() })().next()", "(function g() { return [...(function* () { yield* g() })()] })()",
+    "(function () { class A { static [Symbol.hasInstance](x) { return x instanceof A } } 1 instanceof A })()",
+    "(function f(n) { return callBack(f, n) })(1)", "(function f() { eval('f()') })()",
+]
+test "deep recursion throws, and the engine goes on" {
+    let st = std.sync.Mutex.new(App {})
+    defer close_app(move st)
+    provide { AppHost(st) } {
+        // A dev build needs about 40 KB of native stack for a level, a release build 4 KB.
+        let cx = new_engine(st, js.Limits { depth: 100, memory: 64 << 20 })?
+        for s in DEEP {
+            let r = eval_text(mut cx, s)
+            let ok = r == "InternalError: stack overflow" || r == "SyntaxError: stack overflow"
+            assert "$s => $r $ok" == "$s => $r true"
+            assert cx.depth == 0 && cx.frames.len() == 0 && cx.sp == 0
+            cx.release(0)
+        }
+        assert eval_text(mut cx, "try { (function f() { f() })() } catch (e) { e.message }") == "stack overflow"
+        assert eval_text(mut cx, "[3, 1, 2].sort().join()") == "1,2,3"
+    }
+}
+
+const LARGE: [str; 37] = [
+    "var a = []; for (;;) a.push(a.length)", "var a = []; for (;;) a.push({})", "var a = [1]; for (;;) a = a.concat(a)", "var a = [1]; for (;;) a.push(...a.slice(0, 1000))",
+    "var o = {}; for (let i = 0; ; i++) o['k' + i] = i", "var m = new Map; for (let i = 0; ; i++) m.set(i, i)", "var m = new Set; for (;;) m.add({})",
+    "var a = []; for (;;) a.push(() => a)", "var a = []; for (;;) a.push(new Uint8Array(1e5))", "for (let i = 0; ; i++) globalThis['g' + i] = i",
+    "for (;;) Promise.resolve().then(() => 1)", "var s = 'x'; for (;;) s += s + s.length",
+    "'x'.repeat(1e8)", "'\\u1234'.repeat(5e7)", "'x'.padStart(1e8)", "'x'.padEnd(1e8, 'ab')", "Array(1e8).join('x')", "Array(1e8).fill(1)", "Array.from({length: 1e8})",
+    "'ab'.repeat(1e6).split('')", "[...'ab'.repeat(1e6)]", "Object.assign({}, 'ab'.repeat(1e6))", "'a'.repeat(1e6).replaceAll('a', 'b'.repeat(1e5))",
+    "'a'.repeat(1e6).replaceAll('a', () => 'b'.repeat(1e5))", "'a'.repeat(1e6).replace(/a/g, 'b'.repeat(1e5))", "'a'.repeat(1e5).replace(/a/g, '$`')",
+    "encodeURIComponent('\\u1234'.repeat(3e6))", "escape('\\u1234'.repeat(3e6))", "JSON.stringify('\\ud800'.repeat(3e6))", "'\\ufdfa'.repeat(1e6).normalize('NFKD')",
+    "'\\u0390'.repeat(5e6).toUpperCase()", "String.raw({raw: {length: 1e9, 0: 'x'.repeat(1e6), 1: 'y'.repeat(9e6), 2: 'z'.repeat(9e6)}})",
+    "new Uint8Array(1e8)", "new ArrayBuffer(1e9)", "new Float64Array(2 ** 27)", "2n ** 1000000000n", "1n << 1000000000n",
+]
+test "the memory limit throws an error that JavaScript can catch" {
+    let st = std.sync.Mutex.new(App {})
+    defer close_app(move st)
+    provide { AppHost(st) } {
+        for s in LARGE {
+            let cx = new_engine(st, js.Limits { memory: 6 << 20 })?
+            let r = eval_text(mut cx, "try { $s } catch (e) { e.name + ' ' + e.message }")
+            let ok = r == "InternalError out of memory" || r == "InternalError: out of memory" || (s.contains("n ") && r.starts_with("RangeError"))
+            assert "$s => $r $ok" == "$s => $r true"
+            assert js.js_memory_usage(cx).bytes < 20 << 20
+            // The globals hold what filled the memory.
+            let _ = eval_text(mut cx, "a = o = m = s = null")
+            for k in 0..30 { let _ = js.js_take_error(mut cx) }
+        }
+        let cx = new_engine(st, js.Limits { memory: 8 << 20 })?
+        for i in 0..5 {
+            assert eval_text(mut cx, "(() => { try { const a = []; for (;;) a.push([1, 2]) } catch (e) { return e.message } })()") == "out of memory"
+            assert eval_text(mut cx, "(() => { const a = []; for (let i = 0; i < 10000; i++) a.push([i]); return a.length })()") == "10000"
+            cx.release(0)
+        }
+    }
+}
+
+test "time limit and interrupt cannot be caught" {
+    let st = std.sync.Mutex.new(App {})
+    defer close_app(move st)
+    provide { AppHost(st) } {
+        let cx = new_engine(st, js.Limits { memory: 64 << 20 })?
+        let loops: [str; 14] = ["for (;;);", "while (true) { try { for (;;); } catch { } finally { for (;;); } }", "/(a+)+b/.test('a'.repeat(40))",
+            "Array.prototype.indexOf.call({length: 2 ** 53}, 1)", "Array.from({length: 1e9}, x => 1); ", "[1, 2, 3].sort(() => { for (;;); })",
+            "for (const x of (function* () { for (;;) yield 1 })());", "new Promise(() => { for (;;); })", "(async () => { for (;;); })()",
+            "eval('(function () {' + 'let a' + Array(30000).fill().map((_, i) => 'b' + i).join(';let ') + '})'); for (;;);", "callBack(() => { for (;;); })",
+            "var a = [1]; for (const x of a) a[1] = 1, a.length = 2, a.push(1), a.length = 2; for (;;);", "String.raw({raw: {length: 2 ** 53}})", "Array(4294967295).sort()"]
+        for s in loops {
+            // Every question of the engine costs 1; it gets some of them.
+            st.with { mut a =>
+                a.clock_step = 1
+                a.clock = 0
+            }
+            js.js_set_deadline(mut cx, 20)
+            let r = try js.js_eval(mut cx, "try { $s } catch (e) { log('caught ' + e) } finally { log('finally') }", "t.js", 0)
+            assert r.is_err()
+            assert js.js_error_is_interrupt(cx)
+            assert "$s ${failure(mut cx)}" == "$s InternalError: interrupted"
+            assert take_log(st) == ""
+            js.js_set_deadline(mut cx, 0)
+            cx.release(0)
+            assert eval_text(mut cx, "[1, 2].map(x => x + 1).join()") == "2,3"
+        }
+        st.with { mut a => a.interrupt = true }
+        assert eval_text(mut cx, "for (;;) { try { for (;;); } catch { } }") == "InternalError: interrupted"
+        st.with { mut a => a.interrupt = false }
+        assert eval_text(mut cx, "1 + 1") == "2"
+        // A waiting call: the time limit counts again when it goes on.
+        assert start_text(mut cx, "try { wait(1); for (;;); } catch (e) { log('caught') }") == "waiting"
+        st.with { mut a => a.interrupt = true }
+        assert resume_text(mut cx, st, js.NULL) == "InternalError: interrupted"
+        st.with { mut a => a.interrupt = false }
+        assert take_log(st) == ""
+        assert cx.depth == 0 && cx.frames.len() == 0 && cx.sp == 0
+    }
+}
+
+test "odd arguments" {
+    let st = std.sync.Mutex.new(App {})
+    defer close_app(move st)
+    let cases: [(str, str); 33] = [
+        ("var a = []; a.length = 4294967295; a.push(1)", "RangeError: invalid array length"),
+        ("Array.prototype.push.call({length: 2 ** 53 - 1}, 1)", "TypeError: Array loo long"),
+        ("Array(4294967296)", "RangeError: invalid array length"),
+        ("'x'.repeat(2 ** 31)", "RangeError: string too long"),
+        ("'x'.repeat(-1)", "RangeError: invalid repeat count"),
+        ("'x'.padStart(2 ** 53)", "RangeError: invalid string length"),
+        ("Math.max(...Array(1e5))", "RangeError: too many arguments in function call (only 65534 allowed)"),
+        ("(1).toFixed(101)", "RangeError: invalid number of digits"),
+        ("new Date(8.64e15 + 1).getTime()", "NaN"),
+        ("new Date(1e9, 1e300).getTime()", "NaN"),
+        ("var b = [1, 2, 3]; Object.defineProperty(b, 0, {get() { b.length = 0; return 1 }}); b.map(x => x).length", "3"),
+        ("var b = [3, 2, 1]; b.sort((x, y) => { b.length = 0; return x - y }).join()", "1,2,3"),
+        ("var b = [1, 2, 3]; b.fill(1, {valueOf() { b.length = 0; return 0 }}).length", "3"),
+        ("var b = [1, 2, 3]; b.lastIndexOf(1, {valueOf() { b.length = 0; return 2 }})", "-1"),
+        ("var b = [1, 2, 3]; b.splice(0, {valueOf() { b.length = 0; return 2 }}).length", "2"),
+        ("var u = new Uint8Array(8); u.fill({valueOf() { u.buffer.transfer(); return 1 }})", "TypeError: ArrayBuffer is detached or resized"),
+        ("var u = new Uint8Array(new ArrayBuffer(8, {maxByteLength: 16})); u.sort(() => { u.buffer.resize(1); return 1 }).length", "1"),
+        ("var u = new Uint8Array(8); u.sort(() => { u.buffer.transfer(); return 1 }).length", "TypeError: ArrayBuffer is detached"),
+        ("new DataView(new ArrayBuffer(8)).setInt32(7, 1)", "RangeError: out of bound"),
+        ("encodeURIComponent('\\ud800')", "URIError: expecting surrogate pair"),
+        ("decodeURIComponent('%ed%a0%80')", "URIError: malformed UTF-8"),
+        ("'\\ud800'.localeCompare('\\udc00')", "-1024"),
+        ("escape('\\ud800'.toWellFormed() + '\\udfff'.normalize())", "%uFFFD%uDFFF"),
+        ("/^[^x]$/u.test('\\ud83d\\ude00')", "true"),
+        ("/(?<=\\ud83d)\\ude00/u.test('\\ud83d\\ude00')", "false"),
+        ("escape('\\ud83d\\ude00'.split('').reverse().join(''))", "%uDE00%uD83D"),
+        ("escape('\\ud83dx'.toUpperCase() + JSON.stringify('\\udead'))", "%uD83DX%22%5Cudead%22"),
+        ("JSON.parse('\"\\\\ud800\"').charCodeAt(0)", "55296"),
+        ("'\\ud800' in {'\\ud800': 1}", "true"),
+        ("Symbol('\\ud800').description.length", "1"),
+        ("escape(new Function('return \"\\ud800\"')())", "%uD800"),
+        ("BigInt.asIntN(2 ** 53 - 1, -1n)", "-1"),
+        ("parseInt('9'.repeat(1e5))", "Infinity"),
+    ]
+    provide { AppHost(st) } {
+        let cx = new_engine(st, js.Limits { memory: 64 << 20 })?
+        for c in cases {
+            assert "${c.0} => ${eval_text(mut cx, c.0)}" == "${c.0} => ${c.1}"
+            cx.release(0)
+        }
+    }
+}
+
+test "memory use" {
+    let st = std.sync.Mutex.new(App {})
+    defer close_app(move st)
+    provide { AppHost(st) } {
+        let cx = new_engine(st, js.Limits { memory: 32 << 20 })?
+        js.js_run_gc(mut cx)
+        let before = js.js_memory_usage(cx)
+        assert before.limit == 32 << 20
+        assert before.objects > 100 && before.strings > 100
+        assert eval_text(mut cx, "var a = []; for (let i = 0; i < 50000; i++) a.push({i}); 0") == "0"
+        js.js_run_gc(mut cx)
+        let full = js.js_memory_usage(cx)
+        assert full.objects > before.objects + 50000
+        assert full.live_bytes > before.live_bytes + 50000 * 64
+        assert eval_text(mut cx, "a = null; 0") == "0"
+        cx.release(0)
+        js.js_run_gc(mut cx)
+        let after = js.js_memory_usage(cx)
+        assert after.objects < before.objects + 10
+        assert after.live_bytes < before.live_bytes + 10000
+        assert after.collections > before.collections
+    }
+}

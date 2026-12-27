@@ -72,7 +72,7 @@ priv fn add_template_element(mut cx: Rt, o: u32, i: u32, v: Val) {
 
 /// Parses a template literal. For a tagged one (`call`) pushes the template object and the values,
 /// and returns the number of arguments.
-pub fn js_parse_template(mut cx: Rt, mut s: Parser, call: bool) -> i32 fails { Throw } {
+pub fn js_parse_template(mut cx: Rt, mut s: Parser, call: bool) -> i32 needs { Host } fails { Throw } {
     let raw_array: u32 = 0
     let template_object: u32 = 0
     if call {
@@ -140,7 +140,7 @@ priv fn token_value_atom(mut cx: Rt, v: Val) -> u32 {
 
 /// Parses a property name. Returns a `PROP_TYPE_*` and the name's atom, 0 for a computed name (left
 /// on the stack).
-pub fn js_parse_property_name(mut cx: Rt, mut s: Parser, allow_method: bool, allow_var: bool, allow_private: bool) -> (i32, u32) fails { Throw } {
+pub fn js_parse_property_name(mut cx: Rt, mut s: Parser, allow_method: bool, allow_var: bool, allow_private: bool) -> (i32, u32) needs { Host } fails { Throw } {
     let is_private: i32 = 0
     let prop_type = PROP_TYPE_IDENT
     let name: u32 = 0
@@ -211,7 +211,7 @@ pub fn js_parse_property_name(mut cx: Rt, mut s: Parser, allow_method: bool, all
 pub struct ParsePos { pub got_lf: bool, pub ptr: u32 }
 pub fn js_parse_get_pos(s: Parser) -> ParsePos { ParsePos { got_lf: s.got_lf, ptr: s.token.ptr } }
 /// Goes back to a position and reads its token again.
-pub fn js_parse_seek_token(mut cx: Rt, mut s: Parser, pos: ParsePos) fails { Throw } {
+pub fn js_parse_seek_token(mut cx: Rt, mut s: Parser, pos: ParsePos) needs { Host } fails { Throw } {
     s.at = pos.ptr
     s.got_lf = pos.got_lf
     next_token(mut cx, mut s)?
@@ -234,7 +234,7 @@ pub fn has_lf_in_range(s: Parser, p1: u32, p2: u32) -> bool {
 
 /// Looks past a bracketed group (or one token) without consuming it. Returns the token after it
 /// ('\n' for a line break when `no_line_terminator`) and `SKIP_*` flags.
-pub fn js_parse_skip_parens_token(mut cx: Rt, mut s: Parser, no_line_terminator: bool) -> (i32, i32) fails { Throw } {
+pub fn js_parse_skip_parens_token(mut cx: Rt, mut s: Parser, no_line_terminator: bool) -> (i32, i32) needs { Host } fails { Throw } {
     let pos = js_parse_get_pos(s)
     let r = skip_parens(mut cx, mut s, no_line_terminator)
     // Errors found while looking ahead are found again when the text is parsed.
@@ -242,7 +242,7 @@ pub fn js_parse_skip_parens_token(mut cx: Rt, mut s: Parser, no_line_terminator:
     js_parse_seek_token(mut cx, mut s, pos)?
     r
 }
-priv fn skip_parens(mut cx: Rt, mut s: Parser, no_line_terminator: bool) -> (i32, i32) {
+priv fn skip_parens(mut cx: Rt, mut s: Parser, no_line_terminator: bool) -> (i32, i32) needs { Host } {
     let state: Vec<i32> = [0]
     let bits: i32 = 0
     let last_tok: i32 = 0
@@ -347,7 +347,7 @@ pub fn set_object_name_computed(mut s: Parser) {
     }
 }
 
-pub fn js_parse_object_literal(mut cx: Rt, mut s: Parser) fails { Throw } {
+pub fn js_parse_object_literal(mut cx: Rt, mut s: Parser) needs { Host } fails { Throw } {
     next_token(mut cx, mut s)?
     emit_op(mut s, OP_object)
     let has_proto = false
@@ -411,7 +411,7 @@ pub fn js_parse_object_literal(mut cx: Rt, mut s: Parser) fails { Throw } {
     js_parse_expect(mut cx, mut s, '}')?
 }
 
-pub fn js_parse_left_hand_side_expr(mut cx: Rt, mut s: Parser) fails { Throw } {
+pub fn js_parse_left_hand_side_expr(mut cx: Rt, mut s: Parser) needs { Host } fails { Throw } {
     let depth = cx.depth
     try { js_parse_postfix_expr(mut cx, mut s, PE_POSTFIX_CALL)? } catch {
         Throw {} => {
@@ -421,7 +421,7 @@ pub fn js_parse_left_hand_side_expr(mut cx: Rt, mut s: Parser) fails { Throw } {
     }
 }
 
-pub fn js_parse_array_literal(mut cx: Rt, mut s: Parser) fails { Throw } {
+pub fn js_parse_array_literal(mut cx: Rt, mut s: Parser) needs { Host } fails { Throw } {
     next_token(mut cx, mut s)?
     // Small regular arrays are created on the stack.
     let idx: u32 = 0
@@ -523,7 +523,7 @@ priv fn invalid_lvalue(mut cx: Rt, mut s: Parser, tok: i32) -> Throw {
 }
 /// Turns the expression just emitted into an assignment target. With `keep`, its value is left on
 /// the stack above the target. `tok` is the assignment operator, or selects the error message.
-pub fn get_lvalue(mut cx: Rt, mut s: Parser, keep: bool, tok: i32) -> LValue fails { Throw } {
+pub fn get_lvalue(mut cx: Rt, mut s: Parser, keep: bool, tok: i32) -> LValue needs { Host } fails { Throw } {
     let fd = s.fd
     let last = s.fds[fd].last_opcode_pos
     let strict = s.fds[fd].strict
@@ -628,7 +628,7 @@ pub fn put_lvalue(mut s: Parser, lv: LValue, special: u8, is_let: bool) {
     }
 }
 
-pub fn js_parse_expr_paren(mut cx: Rt, mut s: Parser) fails { Throw } {
+pub fn js_parse_expr_paren(mut cx: Rt, mut s: Parser) needs { Host } fails { Throw } {
     js_parse_expect(mut cx, mut s, '(')?
     js_parse_expr(mut cx, mut s)?
     js_parse_expect(mut cx, mut s, ')')?
@@ -664,7 +664,7 @@ priv fn emit_number(mut cx: Rt, mut s: Parser, v: Val) {
 
 /// Parses a primary expression and what follows it: properties, calls, templates.
 /// `parse_flags`: PE_POSTFIX_CALL.
-pub fn js_parse_postfix_expr(mut cx: Rt, mut s: Parser, parse_flags: u32) fails { Throw } {
+pub fn js_parse_postfix_expr(mut cx: Rt, mut s: Parser, parse_flags: u32) needs { Host } fails { Throw } {
     let fd = s.fd
     let call_type = FUNC_CALL_NORMAL
     let accept_lparen = (parse_flags & PE_POSTFIX_CALL) != 0
@@ -839,7 +839,7 @@ pub fn js_parse_postfix_expr(mut cx: Rt, mut s: Parser, parse_flags: u32) fails 
 }
 
 /// `import.meta` or `import(..)`, from the `import` token on.
-priv fn js_parse_import_expr(mut cx: Rt, mut s: Parser, accept_lparen: bool) fails { Throw } {
+priv fn js_parse_import_expr(mut cx: Rt, mut s: Parser, accept_lparen: bool) needs { Host } fails { Throw } {
     next_token(mut cx, mut s)?
     if s.token.val == '.' {
         next_token(mut cx, mut s)?
@@ -928,7 +928,7 @@ priv fn js_call_chain_end(mut s: Parser, size: i32, chain_end: i32) {
 }
 
 /// Parses the arguments and emits the call of the function on the stack.
-priv fn js_parse_call(mut cx: Rt, mut s: Parser, call_type: u8, in_chain: bool, mut chain_label: i32) fails { Throw } {
+priv fn js_parse_call(mut cx: Rt, mut s: Parser, call_type: u8, in_chain: bool, mut chain_label: i32) needs { Host } fails { Throw } {
     let fd = s.fd
     let op_ptr = s.token.ptr
     if call_type != FUNC_CALL_TEMPLATE { next_token(mut cx, mut s)? }
@@ -1045,7 +1045,7 @@ priv fn emit_delete_chain_end(mut s: Parser, chain_end: i32) {
     emit_op(mut s, OP_push_true)
     let _ = emit_label(mut s, label_next)
 }
-priv fn js_parse_delete(mut cx: Rt, mut s: Parser) fails { Throw } {
+priv fn js_parse_delete(mut cx: Rt, mut s: Parser) needs { Host } fails { Throw } {
     let fd = s.fd
     next_token(mut cx, mut s)?
     js_parse_unary(mut cx, mut s, PE_POW_FORBIDDEN)?
@@ -1099,7 +1099,7 @@ priv fn js_parse_delete(mut cx: Rt, mut s: Parser) fails { Throw } {
 
 /// Parses a unary expression, and the `**` after it when `parse_flags` has PE_POW_ALLOWED; with
 /// PE_POW_FORBIDDEN `**` is an error.
-pub fn js_parse_unary(mut cx: Rt, mut s: Parser, parse_flags: u32) fails { Throw } {
+pub fn js_parse_unary(mut cx: Rt, mut s: Parser, parse_flags: u32) needs { Host } fails { Throw } {
     let flags = parse_flags
     let op = s.token.val
     let op_ptr = s.token.ptr
@@ -1187,7 +1187,7 @@ pub fn js_parse_unary(mut cx: Rt, mut s: Parser, parse_flags: u32) fails { Throw
 }
 /// `js_parse_unary`, counted as one level of nesting. `cx.depth` is not restored on failure: see
 /// `js_parse_assign_expr2`.
-priv fn js_parse_unary_nested(mut cx: Rt, mut s: Parser, parse_flags: u32) fails { Throw } {
+priv fn js_parse_unary_nested(mut cx: Rt, mut s: Parser, parse_flags: u32) needs { Host } fails { Throw } {
     cx.depth += 1
     js_parse_unary(mut cx, mut s, parse_flags)?
     cx.depth -= 1
@@ -1235,7 +1235,7 @@ priv fn binary_opcode(level: i32, op: i32, parse_flags: u32) -> u8 {
     }
 }
 /// Parses binary operators up to precedence `level` (1 to 8). `parse_flags`: PE_IN_ACCEPTED.
-priv fn js_parse_expr_binary(mut cx: Rt, mut s: Parser, level: i32, parse_flags: u32) fails { Throw } {
+priv fn js_parse_expr_binary(mut cx: Rt, mut s: Parser, level: i32, parse_flags: u32) needs { Host } fails { Throw } {
     if level == 0 {
         js_parse_unary(mut cx, mut s, PE_POW_ALLOWED)?
         return
@@ -1262,7 +1262,7 @@ priv fn js_parse_expr_binary(mut cx: Rt, mut s: Parser, level: i32, parse_flags:
 }
 
 /// `op`: TOK_LAND or TOK_LOR.
-priv fn js_parse_logical_and_or(mut cx: Rt, mut s: Parser, op: i32, parse_flags: u32) fails { Throw } {
+priv fn js_parse_logical_and_or(mut cx: Rt, mut s: Parser, op: i32, parse_flags: u32) needs { Host } fails { Throw } {
     if op == TOK_LAND {
         js_parse_expr_binary(mut cx, mut s, 8, parse_flags)?
     } else {
@@ -1288,7 +1288,7 @@ priv fn js_parse_logical_and_or(mut cx: Rt, mut s: Parser, op: i32, parse_flags:
     let _ = emit_label(mut s, label1)
 }
 
-priv fn js_parse_coalesce_expr(mut cx: Rt, mut s: Parser, parse_flags: u32) fails { Throw } {
+priv fn js_parse_coalesce_expr(mut cx: Rt, mut s: Parser, parse_flags: u32) needs { Host } fails { Throw } {
     js_parse_logical_and_or(mut cx, mut s, TOK_LOR, parse_flags)?
     if s.token.val != TOK_DOUBLE_QUESTION_MARK { return }
     let label1 = new_label(mut s)
@@ -1303,7 +1303,7 @@ priv fn js_parse_coalesce_expr(mut cx: Rt, mut s: Parser, parse_flags: u32) fail
     let _ = emit_label(mut s, label1)
 }
 
-priv fn js_parse_cond_expr(mut cx: Rt, mut s: Parser, parse_flags: u32) fails { Throw } {
+priv fn js_parse_cond_expr(mut cx: Rt, mut s: Parser, parse_flags: u32) needs { Host } fails { Throw } {
     js_parse_coalesce_expr(mut cx, mut s, parse_flags)?
     if s.token.val != '?' { return }
     next_token(mut cx, mut s)?
@@ -1316,7 +1316,7 @@ priv fn js_parse_cond_expr(mut cx: Rt, mut s: Parser, parse_flags: u32) fails { 
     let _ = emit_label(mut s, label2)
 }
 
-priv fn js_parse_yield(mut cx: Rt, mut s: Parser, parse_flags: u32) fails { Throw } {
+priv fn js_parse_yield(mut cx: Rt, mut s: Parser, parse_flags: u32) needs { Host } fails { Throw } {
     let fd = s.fd
     if (s.fds[fd].func_kind & FK_GENERATOR) == 0 { fail js_parse_error(mut cx, mut s, "unexpected 'yield' keyword") }
     if !s.fds[fd].in_function_body { fail js_parse_error(mut cx, mut s, "yield in default expression") }
@@ -1416,7 +1416,7 @@ priv fn js_parse_yield(mut cx: Rt, mut s: Parser, parse_flags: u32) fails { Thro
 
 /// Parses an assignment expression. `parse_flags`: PE_IN_ACCEPTED. Each level adds one to
 /// `cx.depth`, which next_token limits.
-pub fn js_parse_assign_expr2(mut cx: Rt, mut s: Parser, parse_flags: u32) fails { Throw } {
+pub fn js_parse_assign_expr2(mut cx: Rt, mut s: Parser, parse_flags: u32) needs { Host } fails { Throw } {
     let depth = cx.depth
     cx.depth = depth + 1
     try { js_parse_assign_expr_in(mut cx, mut s, parse_flags)? } catch {
@@ -1427,7 +1427,7 @@ pub fn js_parse_assign_expr2(mut cx: Rt, mut s: Parser, parse_flags: u32) fails 
     }
     cx.depth = depth
 }
-priv fn js_parse_assign_expr_in(mut cx: Rt, mut s: Parser, parse_flags: u32) fails { Throw } {
+priv fn js_parse_assign_expr_in(mut cx: Rt, mut s: Parser, parse_flags: u32) needs { Host } fails { Throw } {
     let t = s.token.val
     if t == TOK_YIELD {
         js_parse_yield(mut cx, mut s, parse_flags)?
@@ -1516,10 +1516,10 @@ priv fn js_parse_assign_expr_in(mut cx: Rt, mut s: Parser, parse_flags: u32) fai
         let _ = emit_label(mut s, label2)
     }
 }
-pub fn js_parse_assign_expr(mut cx: Rt, mut s: Parser) fails { Throw } { js_parse_assign_expr2(mut cx, mut s, PE_IN_ACCEPTED)? }
+pub fn js_parse_assign_expr(mut cx: Rt, mut s: Parser) needs { Host } fails { Throw } { js_parse_assign_expr2(mut cx, mut s, PE_IN_ACCEPTED)? }
 
 /// Parses expressions separated by commas. `parse_flags`: PE_IN_ACCEPTED.
-pub fn js_parse_expr2(mut cx: Rt, mut s: Parser, parse_flags: u32) fails { Throw } {
+pub fn js_parse_expr2(mut cx: Rt, mut s: Parser, parse_flags: u32) needs { Host } fails { Throw } {
     let comma = false
     while true {
         js_parse_assign_expr2(mut cx, mut s, parse_flags)?
@@ -1534,4 +1534,4 @@ pub fn js_parse_expr2(mut cx: Rt, mut s: Parser, parse_flags: u32) fails { Throw
         emit_op(mut s, OP_drop)
     }
 }
-pub fn js_parse_expr(mut cx: Rt, mut s: Parser) fails { Throw } { js_parse_expr2(mut cx, mut s, PE_IN_ACCEPTED)? }
+pub fn js_parse_expr(mut cx: Rt, mut s: Parser) needs { Host } fails { Throw } { js_parse_expr2(mut cx, mut s, PE_IN_ACCEPTED)? }

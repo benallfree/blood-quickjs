@@ -21,7 +21,7 @@ fn put_throw_error(mut bc: Vec<u8>, atom: u32, kind: u8) {
 }
 
 /// Adds a closure variable to function `fd` and returns its index.
-pub fn add_closure_var(mut cx: Rt, mut s: Parser, fd: u64, closure_type: u8, var_idx: i32, var_name: u32, is_const: bool, is_lexical: bool, var_kind: u8) -> i32 fails { Throw } {
+pub fn add_closure_var(mut cx: Rt, mut s: Parser, fd: u64, closure_type: u8, var_idx: i32, var_name: u32, is_const: bool, is_lexical: bool, var_kind: u8) -> i32 needs { Host } fails { Throw } {
     // the closure variable indexes are stored on 16 bits
     if s.fds[fd].closure.len() >= JS_MAX_LOCAL_VARS { fail cx.syntax_error("too many closure variables") }
     s.fds[fd].closure.push(ClosureVar { ctype: closure_type, is_const, is_lexical, kind: var_kind, idx: var_idx.to_u16(), name: var_name })
@@ -38,7 +38,7 @@ pub fn find_closure_var(s: Parser, fd: u64, var_name: u32) -> i32 {
 
 /// The index of a closure variable of `fd` that refers to a variable of its ancestor `pfd`.
 /// Every function between them gets one too.
-fn get_closure_var(mut cx: Rt, mut s: Parser, fd: u64, pfd: u64, closure_type: u8, var_idx: i32, var_name: u32, is_const: bool, is_lexical: bool, var_kind: u8) -> i32 fails { Throw } {
+fn get_closure_var(mut cx: Rt, mut s: Parser, fd: u64, pfd: u64, closure_type: u8, var_idx: i32, var_name: u32, is_const: bool, is_lexical: bool, var_kind: u8) -> i32 needs { Host } fails { Throw } {
     let ctype = closure_type
     let idx = var_idx
     let parent = s.fds[fd].parent.to_u64()
@@ -90,7 +90,7 @@ fn optimize_scope_make_ref(mut bc: Vec<u8>, mut bc_buf: Vec<u8>, label_pos: i32,
     next
 }
 
-fn add_var_this(mut cx: Rt, mut s: Parser, fd: u64) -> i32 fails { Throw } {
+fn add_var_this(mut cx: Rt, mut s: Parser, fd: u64) -> i32 needs { Host } fails { Throw } {
     let idx = add_var(mut cx, mut s, fd, A_this)?
     // triggers the 'uninitialized' checks in a derived class constructor
     if s.fds[fd].is_derived_class_constructor { s.fds[fd].vars[idx.to_u64()].is_lexical = true }
@@ -98,7 +98,7 @@ fn add_var_this(mut cx: Rt, mut s: Parser, fd: u64) -> i32 fails { Throw } {
 }
 
 /// The variable of a pseudo variable, added when needed, or -1.
-fn resolve_pseudo_var(mut cx: Rt, mut s: Parser, fd: u64, var_name: u32) -> i32 fails { Throw } {
+fn resolve_pseudo_var(mut cx: Rt, mut s: Parser, fd: u64, var_name: u32) -> i32 needs { Host } fails { Throw } {
     if !s.fds[fd].has_this_binding { return -1 }
     match var_name {
         A_home_object => {
@@ -151,7 +151,7 @@ fn capture_arg(mut s: Parser, fd: u64, idx: i32) { s.fds[fd].args[idx.to_u64()].
 
 /// Emits the access `op` to a variable. `label`: of a `scope_make_ref`, else -1. The position of
 /// the next opcode.
-fn resolve_scope_var(mut cx: Rt, mut s: Parser, fd: u64, var_name: u32, scope: i32, op: u8, mut bc: Vec<u8>, mut bc_buf: Vec<u8>, label: i32, pos_next: u64) -> u64 fails { Throw } {
+fn resolve_scope_var(mut cx: Rt, mut s: Parser, fd: u64, var_name: u32, scope: i32, op: u8, mut bc: Vec<u8>, mut bc_buf: Vec<u8>, label: i32, pos_next: u64) -> u64 needs { Host } fails { Throw } {
     let label_done: i32 = -1
     let next = resolve_scope_var1(mut cx, mut s, fd, var_name, scope, op, mut bc, mut bc_buf, label, pos_next, mut label_done)?
     if label_done >= 0 {
@@ -161,7 +161,7 @@ fn resolve_scope_var(mut cx: Rt, mut s: Parser, fd: u64, var_name: u32, scope: i
     next
 }
 
-fn resolve_scope_var1(mut cx: Rt, mut s: Parser, fd: u64, var_name: u32, scope: i32, op: u8, mut bc: Vec<u8>, mut bc_buf: Vec<u8>, label: i32, pos_next: u64, mut label_done: i32) -> u64 fails { Throw } {
+fn resolve_scope_var1(mut cx: Rt, mut s: Parser, fd: u64, var_name: u32, scope: i32, op: u8, mut bc: Vec<u8>, mut bc_buf: Vec<u8>, label: i32, pos_next: u64, mut label_done: i32) -> u64 needs { Host } fails { Throw } {
     let is_pseudo_var = var_name == A_home_object || var_name == A_this_active_func || var_name == A_new_target || var_name == A_this
 
     // resolve local scoped variables
@@ -306,7 +306,7 @@ fn resolve_scope_var1(mut cx: Rt, mut s: Parser, fd: u64, var_name: u32, scope: 
 }
 
 /// Access to local variable or argument `idx` of `fd`.
-fn resolve_local(mut cx: Rt, mut s: Parser, fd: u64, var_name: u32, op: u8, mut bc: Vec<u8>, mut bc_buf: Vec<u8>, label: i32, pos_next: u64, label_done: i32, idx: i32) -> u64 fails { Throw } {
+fn resolve_local(mut cx: Rt, mut s: Parser, fd: u64, var_name: u32, op: u8, mut bc: Vec<u8>, mut bc_buf: Vec<u8>, label: i32, pos_next: u64, label_done: i32, idx: i32) -> u64 needs { Host } fails { Throw } {
     let is_arg = (idx & ARGUMENT_VAR_OFFSET) != 0
     let var_idx = if is_arg { idx - ARGUMENT_VAR_OFFSET } else { idx }
     let vd = if is_arg { s.fds[fd].args[var_idx.to_u64()] } else { s.fds[fd].vars[var_idx.to_u64()] }
@@ -465,7 +465,7 @@ fn get_loc_or_ref(mut bc: Vec<u8>, is_ref: bool, idx: i32) {
 }
 
 /// (index, is a closure variable, `VK_*`)
-fn resolve_scope_private_field1(mut cx: Rt, mut s: Parser, fd: u64, var_name: u32, scope: i32) -> (i32, bool, u8) fails { Throw } {
+fn resolve_scope_private_field1(mut cx: Rt, mut s: Parser, fd: u64, var_name: u32, scope: i32) -> (i32, bool, u8) needs { Host } fails { Throw } {
     let f = fd
     let scope_level = scope
     let is_ref = false
@@ -499,7 +499,7 @@ fn resolve_scope_private_field1(mut cx: Rt, mut s: Parser, fd: u64, var_name: u3
     fail cx.syntax_error("undefined private field '$name'")
 }
 
-fn resolve_scope_private_field(mut cx: Rt, mut s: Parser, fd: u64, var_name: u32, scope_level: i32, op: u8, mut bc: Vec<u8>) fails { Throw } {
+fn resolve_scope_private_field(mut cx: Rt, mut s: Parser, fd: u64, var_name: u32, scope_level: i32, op: u8, mut bc: Vec<u8>) needs { Host } fails { Throw } {
     let (idx, is_ref, var_kind) = resolve_scope_private_field1(mut cx, mut s, fd, var_name, scope_level)?
     if op == OP_scope_in_private_field {
         get_loc_or_ref(mut bc, is_ref, idx)
@@ -566,7 +566,7 @@ fn is_var_in_arg_scope(var_name: u32, var_kind: u8) -> bool {
 }
 
 /// The pseudo variables that a direct eval in `fd` can use.
-fn add_eval_this_vars(mut cx: Rt, mut s: Parser, fd: u64) fails { Throw } {
+fn add_eval_this_vars(mut cx: Rt, mut s: Parser, fd: u64) needs { Host } fails { Throw } {
     let _ = resolve_pseudo_var(mut cx, mut s, fd, A_this)?
     let _ = resolve_pseudo_var(mut cx, mut s, fd, A_new_target)?
     if s.fds[fd].is_derived_class_constructor { let _ = resolve_pseudo_var(mut cx, mut s, fd, A_this_active_func)? }
@@ -575,7 +575,7 @@ fn add_eval_this_vars(mut cx: Rt, mut s: Parser, fd: u64) fails { Throw } {
 
 /// `fd` contains a direct eval: it can use all the variables of the enclosing functions, so they
 /// are all put in the closure, ordered by scope. No closure variable may exist before.
-fn add_eval_variables(mut cx: Rt, mut s: Parser, fd: u64) fails { Throw } {
+fn add_eval_variables(mut cx: Rt, mut s: Parser, fd: u64) needs { Host } fails { Throw } {
     // in non strict mode, variables are created in the caller's environment object
     if !s.fds[fd].is_eval && !s.fds[fd].strict {
         let i = add_var(mut cx, mut s, fd, A__var_)?
@@ -679,7 +679,7 @@ fn closure_from_var(vd: VarDef, var_idx: u64) -> ClosureVar {
 
 /// For direct eval: makes the variables of the calling function `b` (index in `Rt.funcs`) that are
 /// visible at `scope_idx` closure variables of `fd`.
-pub fn add_closure_variables(mut cx: Rt, mut s: Parser, fd: u64, b: u32, scope_idx: i32) fails { Throw } {
+pub fn add_closure_variables(mut cx: Rt, mut s: Parser, fd: u64, b: u32, scope_idx: i32) needs { Host } fails { Throw } {
     let argc = cx.funcs[b].arg_count.to_u64()
     let varc = cx.funcs[b].var_count.to_u64()
     s.fds[fd].closure.clear()
@@ -925,7 +925,7 @@ fn put_line_num(mut bc: Vec<u8>, mut line_num: i32, line: i32) {
 }
 
 /// Converts variable accesses by name and scope to local, argument, closure or global accesses.
-fn resolve_variables(mut cx: Rt, mut s: Parser, fd: u64) fails { Throw } {
+fn resolve_variables(mut cx: Rt, mut s: Parser, fd: u64) needs { Host } fails { Throw } {
     let bc_buf = std.mem.take(mut s.fds[fd].code)
     let bc_len = bc_buf.len()
     let bc_out = Vec.with_capacity_u8(bc_len)
@@ -950,6 +950,7 @@ fn resolve_variables(mut cx: Rt, mut s: Parser, fd: u64) fails { Throw } {
     let line_num: i32 = 0
     let pos: u64 = 0
     while pos < bc_len {
+        js_poll_work(mut cx, 64)?
         let op = bc_buf[pos]
         let len = TOPI_SIZE[op].to_u64()
         let pos_next = pos + len

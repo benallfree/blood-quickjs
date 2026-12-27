@@ -15,16 +15,13 @@ fn js_safepoint(mut cx: Rt) needs { Host } fails { Throw } {
     cx.frames[top].pc = cx.pc
     cx.frames[top].sp = cx.sp
     cx.tmp.truncate(cx.frames[top].tmp.to_u64())
-    if cx.gc_stress || cx.alloc > cx.gc_threshold {
+    if cx.gc_stress || (cx.alloc > cx.gc_threshold && cx.gc_threshold != 0) {
         js_run_gc(mut cx)
         if cx.depth == 1 && cx.code_dead.to_u64() > cx.code.len() / 2 { js_compact_code(mut cx) }
     }
     js_poll_interrupts(mut cx)?
     if cx.gc_stress { cx.ticks = 1 }
-    if cx.mem_limit != 0 && cx.live_bytes + cx.alloc > cx.mem_limit {
-        js_run_gc(mut cx)
-        if cx.live_bytes > cx.mem_limit { fail cx.out_of_memory() }
-    }
+    js_check_memory(mut cx, 0)?
 }
 /// A property found as plain data in `v` or its prototypes, undefined when there is none, or
 /// UNINIT when the lookup needs the general path.

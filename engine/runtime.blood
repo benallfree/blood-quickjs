@@ -360,6 +360,10 @@ pub struct Rt {
     /// Approximate bytes allocated since the last collection, and live after it.
     pub alloc: u64 = 0
     pub live_bytes: u64 = 0
+    /// While the program is over `mem_limit`: how many checks fail before the next collection, and
+    /// how many did after the last one.
+    pub oom_skip: u32 = 0
+    pub oom_wait: u32 = 0
     pub gc_threshold: u64 = 8388608
     /// 0: no limit.
     pub mem_limit: u64 = 0

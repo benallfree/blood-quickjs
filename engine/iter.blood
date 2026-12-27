@@ -104,6 +104,7 @@ pub fn js_copy_data_properties(mut cx: Rt, target: Val, source0: Val, excluded: 
     let m = cx.mark()
     for i in 0..tab.len() {
         cx.release(m)
+        js_poll_native(mut cx, tab.len() * 8)?
         let atom = tab[i].atom
         if excluded.is_obj() && js_has_own_property(mut cx, excluded.payload(), atom)? { continue }
         if (gpn & GPN_ENUM_ONLY) == 0 {
@@ -333,6 +334,7 @@ fn js_append_enumerate(mut cx: Rt) needs { Host } fails { Throw } {
             set_prop_value(mut cx, a, 0, mk_u32(pos))
         } else {
             for i in 0..n {
+                js_poll_native(mut cx, 0)?
                 let _ = js_define_property_value_uint32(mut cx, arr, pos, cx.objs[s].vals[i], PF_C_W_E)?
                 pos += 1
             }
@@ -343,6 +345,7 @@ fn js_append_enumerate(mut cx: Rt) needs { Host } fails { Throw } {
             cx.release(m)
             let r = js_iterator_next(mut cx, enumobj, method)?
             if r.1 { break }
+            js_poll_native(mut cx, 0)?
             let d = try js_define_property_value_uint32(mut cx, arr, pos, r.0, PF_C_W_E)
             if d is .Err(_) { js_iterator_close(mut cx, enumobj, true)? }
             pos += 1

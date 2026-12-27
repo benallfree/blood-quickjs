@@ -51,6 +51,7 @@ fn js_string_raw(mut cx: Rt, _this: Val, args: Args) -> Val needs { Host } fails
         b.put_val(mut cx, v)?
         if i < n - 1 && i + 1 < args.n.to_i64() { b.put_val(mut cx, cx.arg(args, (i + 1).to_u32()))? }
         cx.release(m)
+        js_poll_strbuf(mut cx, b)?
         i += 1
     }
     b.end(mut cx)
@@ -92,7 +93,10 @@ fn js_string_concat(mut cx: Rt, this: Val, args: Args) -> Val needs { Host } fai
     if args.n == 1 { return js_concat_string(mut cx, r, cx.arg(args, 0))? }
     let b = StrBuf {}
     b.put_str(mut cx, r)
-    for i in 0..args.n { b.put_val(mut cx, cx.arg(args, i))? }
+    for i in 0..args.n {
+        b.put_val(mut cx, cx.arg(args, i))?
+        js_poll_strbuf(mut cx, b)?
+    }
     b.end(mut cx)
 }
 
@@ -301,7 +305,7 @@ pub fn js_string_get_substitution(mut cx: Rt, mut b: StrBuf, matched: Val, sp: V
         }
         if !done { b.put_sv(cx.sv(rep), j0, j) }
         i = j
-        b.check(mut cx)?
+        js_poll_strbuf(mut cx, b)?
     }
     b.put_sv(cx.sv(rep), i, len)
 }
@@ -349,11 +353,11 @@ fn js_string_replace(mut cx: Rt, this: Val, args: Args) -> Val needs { Host } fa
         cx.release(m)
         last = pos + t_len
         is_first = false
-        b.check(mut cx)?
+        js_poll_strbuf(mut cx, b)?
         if !is_all { break }
     }
     b.put_sv(cx.sv(str), last, n)
-    b.check(mut cx)?
+    js_poll_strbuf(mut cx, b)?
     b.end(mut cx)
 }
 fn js_string_split(mut cx: Rt, this: Val, args: Args) -> Val needs { Host } fails { Throw } {
@@ -365,7 +369,6 @@ fn js_string_split(mut cx: Rt, this: Val, args: Args) -> Val needs { Host } fail
         if !splitter.is_nullish() { return js_call(mut cx, splitter, separator, [this, limit])? }
     }
     let str = js_to_string(mut cx, this)?
-    // Nothing below runs JavaScript while the parts are only here.
     let out: Vec<Val> = []
     let lim: u32 = 0xffff_ffff
     if !limit.is_undef() { lim = js_to_uint32(mut cx, limit)? }
@@ -383,8 +386,11 @@ fn js_string_split(mut cx: Rt, this: Val, args: Args) -> Val needs { Host } fail
             if q + r > s || (r == 0 && q >= s) { break }
             let .Some(e) = string_indexof(cx.sv(str), cx.sv(sep), q) else { break }
             let part = js_sub_string(mut cx, str, p.to_u32(), e.to_u32())
-            out.push(part)
+            // Kept until the end: polling can collect.
             cx.release(m)
+            m += 1
+            out.push(cx.keep(part))
+            js_poll_native(mut cx, out.len() * 16)?
             if out.len() == lim.to_u64() { return js_create_array(mut cx, move out) }
             p = e + r
         }
@@ -431,17 +437,19 @@ fn js_string_pad(mut cx: Rt, this: Val, args: Args) -> Val needs { Host } fails 
     if n.to_u64() > STR_MAX_LEN { fail cx.range_error("invalid string length") }
     let b = StrBuf {}
     let left = (n.to_u32() - len).to_u64()
+    js_poll_native(mut cx, n.to_u64())?
     if args.magic != 0 { b.put_str(mut cx, v) }
     if fill.is_undef() {
         b.fill(' ', left)
     } else if cx.str_len(fill) == 1 {
         b.fill(cx.sv(fill).at(0), left)
     } else {
-        let f = cx.sv(fill)
+        let f_len = cx.sv(fill).len()
         while left > 0 {
-            let chunk = if left < f.len() { left } else { f.len() }
-            b.put_sv(f, 0, chunk)
+            let chunk = if left < f_len { left } else { f_len }
+            b.put_sv(cx.sv(fill), 0, chunk)
             left -= chunk
+            js_poll_units(mut cx, mut b)?
         }
     }
     if args.magic == 0 { b.put_str(mut cx, v) }
@@ -454,12 +462,15 @@ fn js_string_repeat(mut cx: Rt, this: Val, args: Args) -> Val needs { Host } fai
     let len = cx.str_len(v)
     if len == 0 || n == 1 { return v }
     if n > 2147483647 || n * len.to_i64() > STR_MAX_LEN.to_i64() { fail cx.range_error("string too long") }
+    js_poll_native(mut cx, n.to_u64() * cx.sv(v).b.len())?
     let b = StrBuf {}
-    let s = cx.sv(v)
     if len == 1 {
-        b.fill(s.at(0), n.to_u64())
+        b.fill(cx.sv(v).at(0), n.to_u64())
     } else {
-        for _ in 0..n { b.put_sv(s, 0, s.len()) }
+        for _ in 0..n {
+            b.put_sv(cx.sv(v), 0, len.to_u64())
+            js_poll_units(mut cx, mut b)?
+        }
     }
     b.end(mut cx)
 }
@@ -503,17 +514,18 @@ pub fn test_final_sigma(s: SV, sigma_pos: u64) -> bool {
 pub fn js_string_to_lower_case(mut cx: Rt, this: Val, args: Args) -> Val needs { Host } fails { Throw } {
     let v = js_to_string_check_object(mut cx, this)?
     let lower = (args.magic & 1) != 0
-    let s = cx.sv(v)
-    if s.len() == 0 { return v }
+    let n = cx.sv(v).len()
+    if n == 0 { return v }
     let b = StrBuf {}
     let res: [u32; 3] = [0; 3]
     let i: u64 = 0
-    while i < s.len() {
-        let c = s.getc(mut i)
+    while i < n {
+        js_poll_units(mut cx, mut b)?
+        let c = cx.sv(v).getc(mut i)
         if c < 128 {
             let flip = if lower { c >= 'A' && c <= 'Z' } else { c >= 'a' && c <= 'z' }
             b.put16(if flip { c ^ 32 } else { c })
-        } else if c == 0x3a3 && lower && test_final_sigma(s, i - 1) {
+        } else if c == 0x3a3 && lower && test_final_sigma(cx.sv(v), i - 1) {
             b.put16(0x3c2)
         } else {
             let l = js.unicode.lre_case_conv(mut res, c, if lower { 1 } else { 0 })
@@ -525,6 +537,7 @@ pub fn js_string_to_lower_case(mut cx: Rt, this: Val, args: Args) -> Val needs {
 /// The code points of a value converted to a string.
 pub fn js_to_utf32_string(mut cx: Rt, v: Val) -> Vec<u32> needs { Host } fails { Throw } {
     let x = js_to_string(mut cx, v)?
+    js_poll_native(mut cx, cx.str_len(x).to_u64() * 4)?
     let s = cx.sv(x)
     let out = Vec.with_capacity<u32>(s.len())
     let i: u64 = 0
@@ -538,6 +551,10 @@ pub fn js_new_utf32_string(mut cx: Rt, buf: [u32]) -> Val {
 }
 fn js_string_normalize1(mut cx: Rt, v: Val, n_type: u32) -> Vec<u32> needs { Host } fails { Throw } {
     let buf = js_to_utf32_string(mut cx, v)?
+    // At most as many bytes as the decomposed text needs, next to `buf`.
+    let size = buf.len() * 4
+    for c in buf { size += if c < 0x80 { 4 } else if c < 0xf900 || (n_type >> 1) == 0 { 16 } else { 72 } }
+    js_poll_native(mut cx, size)?
     js.unicode.unicode_normalize(buf, n_type)
 }
 fn js_string_normalize(mut cx: Rt, this: Val, args: Args) -> Val needs { Host } fails { Throw } {

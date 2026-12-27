@@ -2,7 +2,7 @@ namespace js
 
 /// Declares the variables of a script or module as closure variables of its top level function, and
 /// resolves the local names of a module's exports.
-fn add_global_variables(mut cx: Rt, mut s: Parser, fd: u64) fails { Throw } {
+fn add_global_variables(mut cx: Rt, mut s: Parser, fd: u64) needs { Host } fails { Throw } {
     // In the non strict direct eval not in global scope, the global variables are created in the
     // enclosing scope so they are not created as variable references.
     let need_global_closures = true
@@ -78,7 +78,7 @@ fn var_def(v: VarInfo) -> VarDef {
 }
 
 /// Compiles the parsed function `fd` and its children: a `CELL_FUNCB` value.
-pub fn js_create_function(mut cx: Rt, mut s: Parser, fd: u64) -> Val fails { Throw } {
+pub fn js_create_function(mut cx: Rt, mut s: Parser, fd: u64) -> Val needs { Host } fails { Throw } {
     // recompute scope linkage
     let n_scopes = s.fds[fd].scopes.len()
     for i in 0..n_scopes { s.fds[fd].scopes[i].first = -1 }

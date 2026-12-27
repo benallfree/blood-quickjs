@@ -25,7 +25,7 @@ priv fn lex_all(mut cx: Rt, src: str, json: bool) -> str {
     let out = ""
     while true {
         let ok = try {
-            if json { json_next_token(mut cx, mut s)? } else { next_token(mut cx, mut s)? }
+            provide { Host.Null } { if json { json_next_token(mut cx, mut s)? } else { next_token(mut cx, mut s)? } }
             true
         } catch { Throw {} => false }
         if ok && s.token.val == TOK_EOF { return out }

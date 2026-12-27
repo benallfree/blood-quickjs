@@ -266,6 +266,7 @@ fn js_object_get_own_property_descriptors(mut cx: Rt, _this: Val, args: Args) ->
         let desc = js_object_get_own_property_descriptor(mut cx, obj, key, 0)?
         if !desc.is_undef() { let _ = js_define_property_value(mut cx, r, p.atom, desc, PF_C_W_E | PF_THROW)? }
         cx.release(m)
+        js_poll_native(mut cx, props.len() * 8)?
     }
     r
 }
@@ -280,6 +281,7 @@ pub fn js_get_own_property_names2(mut cx: Rt, obj1: Val, flags: u32, kind: i32) 
     let m = cx.mark()
     for e in atoms {
         cx.release(m)
+        js_poll_native(mut cx, atoms.len() * 8)?
         if (flags & GPN_ENUM_ONLY) != 0 {
             // A getter or a proxy can have changed it.
             let .Some(d) = js_get_own_property_internal(mut cx, p, e.atom)? else { continue }

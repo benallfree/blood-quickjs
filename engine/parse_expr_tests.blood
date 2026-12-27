@@ -77,9 +77,11 @@ priv fn check_expr(mut bad: u32, src: str, want: str) {
     emit_op(mut s, OP_enter_scope)
     emit_u16(mut s, 1)
     let got = try {
-        next_token(mut cx, mut s)?
-        js_parse_expr(mut cx, mut s)?
-        js_parse_expect_semi(mut cx, mut s)?
+        provide { Host.Null } {
+            next_token(mut cx, mut s)?
+            js_parse_expr(mut cx, mut s)?
+            js_parse_expect_semi(mut cx, mut s)?
+        }
         dump_phase1(mut cx, s)
     } catch { Throw {} => error_text(mut cx) }
     if got != want || cx.depth != 0 {

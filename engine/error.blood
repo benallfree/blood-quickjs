@@ -203,6 +203,29 @@ pub fn js_poll_interrupts(mut cx: Rt) needs { Host } fails { Throw } {
     if cx.interrupted || (cx.deadline != 0 && Host.now_ns() >= cx.deadline) || Host.interrupted() { fail cx.interrupted_error() }
 }
 
+/// Throws "out of memory" when the program holds more than it may, `extra` bytes included. Can
+/// collect.
+pub fn js_check_memory(mut cx: Rt, extra: u64) fails { Throw } {
+    if cx.mem_limit == 0 || cx.live_bytes + cx.alloc + extra <= cx.mem_limit { return }
+    if cx.live_bytes + extra <= cx.mem_limit && cx.alloc < gc_step(cx) { return }
+    // A program that goes on without letting anything go fails more and more often without a
+    // collection.
+    if cx.oom_skip == 0 && extra <= cx.mem_limit {
+        js_run_gc(mut cx)
+        if cx.live_bytes + extra <= cx.mem_limit { return }
+        if cx.oom_wait < 1000 { cx.oom_wait = cx.oom_wait * 2 + 1 }
+        cx.oom_skip = cx.oom_wait
+    }
+    if cx.oom_skip > 0 { cx.oom_skip -= 1 }
+    fail cx.out_of_memory()
+}
+/// The same after a step that costs as much as `n` simple ones.
+@inline(always)
+pub fn js_poll_work(mut cx: Rt, n: u32) needs { Host } fails { Throw } {
+    cx.ticks = if cx.ticks > n + 1 { cx.ticks - n } else { 1 }
+    js_poll_interrupts(mut cx)?
+}
+
 pub fn js_is_error(cx: Rt, v: Val) -> bool { cx.class_of(v) == CL_ERROR }
 
 /// The atom of a class's name.

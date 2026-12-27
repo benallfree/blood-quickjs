@@ -102,7 +102,7 @@ pub fn emit_iterator_close(mut s: Parser, is_async: bool, preserve_completion: b
 }
 
 /// Emits a `break` or `continue` to label `name` (0: none).
-pub fn emit_break(mut cx: Rt, mut s: Parser, name: u32, is_cont: bool) fails { Throw } {
+pub fn emit_break(mut cx: Rt, mut s: Parser, name: u32, is_cont: bool) needs { Host } fails { Throw } {
     let fd = s.fd
     let scope_level = s.fds[fd].scope_level
     let k = s.fds[fd].breaks.len()
@@ -206,11 +206,11 @@ pub fn emit_return(mut s: Parser, hasval0: bool) {
     }
 }
 
-pub fn js_parse_statement(mut cx: Rt, mut s: Parser) fails { Throw } {
+pub fn js_parse_statement(mut cx: Rt, mut s: Parser) needs { Host } fails { Throw } {
     js_parse_statement_or_decl(mut cx, mut s, 0)?
 }
 
-pub fn js_parse_block(mut cx: Rt, mut s: Parser) fails { Throw } {
+pub fn js_parse_block(mut cx: Rt, mut s: Parser) needs { Host } fails { Throw } {
     js_parse_expect(mut cx, mut s, '{')?
     if s.token.val != '}' {
         let _ = push_scope(mut cx, mut s)?
@@ -240,7 +240,7 @@ priv fn js_get_using_method_name(mut cx: Rt, name: u32) -> u32 {
 
 /// Adds the hidden variable for the dispose method. It must come right after the variable of the
 /// value: OP_using_dispose finds it there.
-priv fn js_add_using_method_var(mut cx: Rt, mut s: Parser, name: u32) -> i32 fails { Throw } {
+priv fn js_add_using_method_var(mut cx: Rt, mut s: Parser, name: u32) -> i32 needs { Host } fails { Throw } {
     let fd = s.fd
     let method_name = js_get_using_method_name(mut cx, name)
     let idx = add_scope_var(mut cx, mut s, fd, method_name, VK_USING_METHOD)?
@@ -274,7 +274,7 @@ priv fn emit_using_check(mut s: Parser, is_await_using: bool, method_idx: i32) {
 priv fn is_lexical_tok(tok: i32) -> bool { tok == TOK_CONST || tok == TOK_LET || tok == TOK_USING }
 
 /// Parses the variables after `var`, `let`, `const` or `using`. `parse_flags`: PE_IN_ACCEPTED or 0.
-pub fn js_parse_var(mut cx: Rt, mut s: Parser, parse_flags: u32, tok: i32, export_flag: bool, is_await_using: bool) fails { Throw } {
+pub fn js_parse_var(mut cx: Rt, mut s: Parser, parse_flags: u32, tok: i32, export_flag: bool, is_await_using: bool) needs { Host } fails { Throw } {
     let fd = s.fd
     while true {
         if s.token.val == TOK_IDENT {
@@ -345,7 +345,7 @@ priv fn is_label(s: Parser) -> bool {
 }
 
 /// Is the current token a `let` that starts a declaration?
-pub fn is_let(mut cx: Rt, mut s: Parser, decl_mask: u32) -> bool fails { Throw } {
+pub fn is_let(mut cx: Rt, mut s: Parser, decl_mask: u32) -> bool needs { Host } fails { Throw } {
     if !token_is_pseudo_keyword(s, A_let) { return false }
     let pos = js_parse_get_pos(s)
     let last_token_ptr = s.token.ptr
@@ -372,7 +372,7 @@ priv fn is_using(s: Parser) -> bool {
 
 /// The current token is `await`. When it starts an `await using` declaration, moves to `using`
 /// and returns true.
-priv fn check_await_using(mut cx: Rt, mut s: Parser) -> bool fails { Throw } {
+priv fn check_await_using(mut cx: Rt, mut s: Parser) -> bool needs { Host } fails { Throw } {
     if (s.fds[s.fd].func_kind & FK_ASYNC) == 0 { return false }
     let pos = js_parse_get_pos(s)
     next_token(mut cx, mut s)?
@@ -400,7 +400,7 @@ priv fn move_code_to_end(mut s: Parser, from: u64, to: u64, first_label: i32) {
 }
 
 /// Parses `for (.. in ..)`, `for (.. of ..)` and `for await (.. of ..)` after the `(`.
-pub fn js_parse_for_in_of(mut cx: Rt, mut s: Parser, label_name: u32, is_async: bool) fails { Throw } {
+pub fn js_parse_for_in_of(mut cx: Rt, mut s: Parser, label_name: u32, is_async: bool) needs { Host } fails { Throw } {
     let fd = s.fd
     let is_await_using = false
     let has_initializer = false
@@ -583,7 +583,7 @@ priv fn set_eval_ret_undefined(mut s: Parser) {
 }
 
 /// Parses a statement, or a declaration of the kinds in `decl_mask` (`DECL_MASK_*`).
-pub fn js_parse_statement_or_decl(mut cx: Rt, mut s: Parser, decl_mask: u32) fails { Throw } {
+pub fn js_parse_statement_or_decl(mut cx: Rt, mut s: Parser, decl_mask: u32) needs { Host } fails { Throw } {
     if cx.depth >= cx.max_depth { fail js_parse_error(mut cx, mut s, "stack overflow") }
     cx.depth += 1
     statement_or_decl(mut cx, mut s, decl_mask)?
@@ -591,7 +591,7 @@ pub fn js_parse_statement_or_decl(mut cx: Rt, mut s: Parser, decl_mask: u32) fai
     cx.depth -= 1
 }
 
-priv fn statement_or_decl(mut cx: Rt, mut s: Parser, decl_mask: u32) fails { Throw } {
+priv fn statement_or_decl(mut cx: Rt, mut s: Parser, decl_mask: u32) needs { Host } fails { Throw } {
     let label_name: u32 = 0
     if is_label(s) {
         label_name = s.token.atom
@@ -681,7 +681,7 @@ priv fn func_decl_error(mut cx: Rt, mut s: Parser) -> Throw {
     js_parse_error(mut cx, mut s, "function declarations can't appear in single-statement context")
 }
 
-priv fn js_parse_expr_statement(mut cx: Rt, mut s: Parser) fails { Throw } {
+priv fn js_parse_expr_statement(mut cx: Rt, mut s: Parser) needs { Host } fails { Throw } {
     emit_source_pos(mut s, s.token.ptr)
     js_parse_expr(mut cx, mut s)?
     let idx = s.fds[s.fd].eval_ret_idx
@@ -695,7 +695,7 @@ priv fn js_parse_expr_statement(mut cx: Rt, mut s: Parser) fails { Throw } {
 }
 
 /// A statement that starts with an identifier: `let`, `async function`, `using` or an expression.
-priv fn js_parse_ident_statement(mut cx: Rt, mut s: Parser, decl_mask: u32) fails { Throw } {
+priv fn js_parse_ident_statement(mut cx: Rt, mut s: Parser, decl_mask: u32) needs { Host } fails { Throw } {
     if s.token.is_reserved { fail js_parse_error_reserved_identifier(mut cx, mut s) }
     // determine if `let` introduces a Declaration or an ExpressionStatement
     if is_let(mut cx, mut s, decl_mask)? {
@@ -721,19 +721,19 @@ priv fn js_parse_ident_statement(mut cx: Rt, mut s: Parser, decl_mask: u32) fail
     }
 }
 
-priv fn js_parse_lexical_decl(mut cx: Rt, mut s: Parser, tok: i32, decl_mask: u32) fails { Throw } {
+priv fn js_parse_lexical_decl(mut cx: Rt, mut s: Parser, tok: i32, decl_mask: u32) needs { Host } fails { Throw } {
     if (decl_mask & DECL_MASK_OTHER) == 0 {
         fail js_parse_error(mut cx, mut s, "lexical declarations can't appear in single-statement context")
     }
     js_parse_var_statement(mut cx, mut s, tok)?
 }
-priv fn js_parse_var_statement(mut cx: Rt, mut s: Parser, tok: i32) fails { Throw } {
+priv fn js_parse_var_statement(mut cx: Rt, mut s: Parser, tok: i32) needs { Host } fails { Throw } {
     next_token(mut cx, mut s)?
     js_parse_var(mut cx, mut s, PE_IN_ACCEPTED, tok, false, false)?
     js_parse_expect_semi(mut cx, mut s)?
 }
 
-priv fn js_parse_return(mut cx: Rt, mut s: Parser) fails { Throw } {
+priv fn js_parse_return(mut cx: Rt, mut s: Parser) needs { Host } fails { Throw } {
     if s.fds[s.fd].is_eval { fail js_parse_error(mut cx, mut s, "return not in a function") }
     if s.fds[s.fd].func_type == PFT_CLASS_STATIC_INIT {
         fail js_parse_error(mut cx, mut s, "return in a static initializer block")
@@ -751,7 +751,7 @@ priv fn js_parse_return(mut cx: Rt, mut s: Parser) fails { Throw } {
     js_parse_expect_semi(mut cx, mut s)?
 }
 
-priv fn js_parse_throw(mut cx: Rt, mut s: Parser) fails { Throw } {
+priv fn js_parse_throw(mut cx: Rt, mut s: Parser) needs { Host } fails { Throw } {
     let op_token_ptr = s.token.ptr
     next_token(mut cx, mut s)?
     if s.got_lf { fail js_parse_error(mut cx, mut s, "line terminator not allowed after throw") }
@@ -761,7 +761,7 @@ priv fn js_parse_throw(mut cx: Rt, mut s: Parser) fails { Throw } {
     js_parse_expect_semi(mut cx, mut s)?
 }
 
-priv fn js_parse_if(mut cx: Rt, mut s: Parser) fails { Throw } {
+priv fn js_parse_if(mut cx: Rt, mut s: Parser) needs { Host } fails { Throw } {
     let mask = if s.fds[s.fd].strict { 0 } else { DECL_MASK_FUNC } // Annex B.3.4
     // `else if` does not nest here, so that a long chain does not reach the nesting limit
     let ends: Vec<i32> = []
@@ -790,7 +790,7 @@ priv fn js_parse_if(mut cx: Rt, mut s: Parser) fails { Throw } {
     }
 }
 
-priv fn js_parse_while(mut cx: Rt, mut s: Parser, label_name: u32) fails { Throw } {
+priv fn js_parse_while(mut cx: Rt, mut s: Parser, label_name: u32) needs { Host } fails { Throw } {
     let label_cont = new_label(mut s)
     let label_break = new_label(mut s)
     let _ = push_break_entry(mut s, s.fd, label_name, label_break, label_cont, 0)
@@ -805,7 +805,7 @@ priv fn js_parse_while(mut cx: Rt, mut s: Parser, label_name: u32) fails { Throw
     pop_break_entry(mut s)
 }
 
-priv fn js_parse_do(mut cx: Rt, mut s: Parser, label_name: u32) fails { Throw } {
+priv fn js_parse_do(mut cx: Rt, mut s: Parser, label_name: u32) needs { Host } fails { Throw } {
     let label_cont = new_label(mut s)
     let label_break = new_label(mut s)
     let label1 = new_label(mut s)
@@ -824,7 +824,7 @@ priv fn js_parse_do(mut cx: Rt, mut s: Parser, label_name: u32) fails { Throw } 
     pop_break_entry(mut s)
 }
 
-priv fn js_parse_for(mut cx: Rt, mut s: Parser, label_name: u32) fails { Throw } {
+priv fn js_parse_for(mut cx: Rt, mut s: Parser, label_name: u32) needs { Host } fails { Throw } {
     let fd = s.fd
     next_token(mut cx, mut s)?
     set_eval_ret_undefined(mut s)
@@ -929,7 +929,7 @@ priv fn js_parse_for(mut cx: Rt, mut s: Parser, label_name: u32) fails { Throw }
     pop_scope(mut s)
 }
 
-priv fn js_parse_switch(mut cx: Rt, mut s: Parser, label_name: u32) fails { Throw } {
+priv fn js_parse_switch(mut cx: Rt, mut s: Parser, label_name: u32) needs { Host } fails { Throw } {
     let fd = s.fd
     next_token(mut cx, mut s)?
     set_eval_ret_undefined(mut s)
@@ -993,7 +993,7 @@ priv fn js_parse_switch(mut cx: Rt, mut s: Parser, label_name: u32) fails { Thro
     pop_scope(mut s)
 }
 
-priv fn js_parse_try(mut cx: Rt, mut s: Parser) fails { Throw } {
+priv fn js_parse_try(mut cx: Rt, mut s: Parser) needs { Host } fails { Throw } {
     let fd = s.fd
     next_token(mut cx, mut s)?
     let label_catch = new_label(mut s)
@@ -1098,7 +1098,7 @@ priv fn emit_finally_exit(mut s: Parser, label_finally: i32, label_end: i32) {
     let _ = emit_goto(mut s, OP_goto, label_end)
 }
 
-priv fn js_parse_with(mut cx: Rt, mut s: Parser) fails { Throw } {
+priv fn js_parse_with(mut cx: Rt, mut s: Parser) needs { Host } fails { Throw } {
     if s.fds[s.fd].strict { fail js_parse_error(mut cx, mut s, "invalid keyword: with") }
     next_token(mut cx, mut s)?
     js_parse_expr_paren(mut cx, mut s)?
