@@ -2,6 +2,9 @@ namespace run262
 
 // `$$262.agent`: other threads, each with a runtime of its own, that share memory with the test.
 
+/// `cx.max_depth` needs the 8 MB that a main thread has.
+const AGENT_STACK: u64 = 8 << 20
+
 /// What the test and its agents share.
 linear struct AgentBoard {
     reports: Vec<str>
@@ -195,7 +198,7 @@ fn starter_main(move requests: std.sync.Channel<AgentArg>) needs { std.sys.Fs, s
 }
 fn start_agent_thread(move arg: AgentArg) needs { std.sys.Fs, std.sys.Clock, std.sys.Threads } {
     let board = arg.agents.board.share()
-    match std.sys.Thread.spawn(move arg, std.sys.Thread.Options { name: .Some("agent") }, { move x => agent_start(move x) }) {
+    match std.sys.Thread.spawn(move arg, std.sys.Thread.Options { name: .Some("agent"), stack_bytes: .Some(AGENT_STACK) }, { move x => agent_start(move x) }) {
         .Ok(t) => board.with_mutex { mut b => b.threads.push_linear(move t) }
         .Err(e) => {
             let std.sys.Thread.SpawnError { arg, .. } = move e
