@@ -73,6 +73,13 @@ A native function with data (`js_new_cfunction_data`) reads it with `cx.func_dat
 
 Variables captured by a closure live in a `VarRef` from function entry on. The compiler emits `*_ref` variants of the local and argument opcodes for them (`get_loc_ref`, ...), whose slot holds a `CELL_VREF`. `set_loc_uninitialized_ref` makes a fresh `VarRef`. `close_loc` replaces the `VarRef` by a fresh one with the same value. So a generator's frame can be copied out of the stack and back.
 
+Which form an access gets is decided in one place, `put_short_code` in `compile_labels.blood`, once every capture is known: children are compiled before their parent, `eval` marks captures in `resolve_variables`, and a mapped `arguments` object captures all arguments before the first opcode is emitted.
+
+- Captured: always the `_ref` opcode with a 16-bit index, also for the checked variants and for the stores at the start of the function. Never `inc_loc`, `dec_loc` or `add_loc`.
+- `close_loc`, `make_loc_ref` and `make_arg_ref` only name captured variables.
+- `using_dispose` and `using_dispose_async` have no `_ref` form: they name a variable and the one after it, and either may be captured, so they look at whether the slot holds a `CELL_VREF`.
+- `FuncB.captured` lists the captured variables as `vardefs` indexes, in order.
+
 ## Host
 
 The engine cannot reach the outside world. It asks the `Host` service (`engine/host.blood`), which the embedder provides. Embedder functions are made with `js_new_host_function(id, ..)` and arrive in `Host.call`.
