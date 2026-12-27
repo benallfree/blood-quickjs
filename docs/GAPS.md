@@ -26,3 +26,6 @@
 - Behaviour of the C code that looks wrong and is kept, so that results are equal: `ZonedDateTime.from({hour: 25, ..})` rolls into the next day; `ZonedDateTime.round` to hours or smaller ignores the offset of a named zone; `PlainDateTime.round` and `toPlainDate` drop the calendar; `Duration.round` with a PlainDate `relativeTo` and a largest unit of milliseconds or smaller drops the smaller fields; `Intl.Locale.prototype.getTimeZones` gives only the first zone; NumberFormat drops digits after 20 groups; PluralRules has real rules for a few languages only.
 - `-2147483648n / -1n` is `2147483648n` here. C gives `-2147483648n`, which is wrong.
 - Compiled bytecode is only checked as far as reading it needs, as in C, and the reader has not been fuzzed: load bytecode only from trusted sources.
+- Memory limit: the count is an estimate. With a 64 MB limit, four scripts of `tools/hostile.txt` reached 203 to 232 MB of process memory.
+- A `--dev` build of `qjs` can overflow the native stack in deep recursion through `Symbol.hasInstance`. Use the release build, which is the default of `blood build`.
+- Tested on macOS (Apple silicon) only.

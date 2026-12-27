@@ -9,6 +9,9 @@ test262 at the revision QuickJS pins, `test262.conf` of QuickJS, strict and non-
 | 2026-12-27 03:31 | efbe4d2 | 7,832 | 33 | 53,409 |
 | 2026-12-27 03:50 | 9384803 | 146 | 33 | 53,409 |
 | 2026-12-27 04:05 | 5f659a9 | 34 | 33 | 53,409 |
+| 2026-12-27 06:50 | 27beccd | 33 | 33 | 53,409 |
+
+At 27beccd the same 33 tests fail in both engines.
 
 At 5f659a9, the 33 tests that fail in C fail here too, and one more: `import-bytes/bytes-from-png.js`.
 
@@ -22,7 +25,7 @@ Since then (2026-12-27 03:55), with agents as threads: `built-ins/Atomics` 0 err
 
 The list of `make test`, `tools/own_tests.sh`. The C build passes all of them. `test_bjson` and `test_point` need shared libraries, which the C build does not make on macOS.
 
-2026-12-27 04:05: 9 of 10 pass. Failure:
+2026-12-27 06:52, at 27beccd: 9 of 10 pass. Failure:
 
 - `test_builtin`: `test_weak_ref` expects a `WeakRef` to be empty as soon as the last reference is gone. C frees by reference count; this engine frees when the collector runs. By design. With those two assertions removed in a scratch copy, the rest of the file passes.
 
@@ -77,3 +80,42 @@ A build with a profile (`blood build qjs.main --pgo generate=DIR`, a run, `xcrun
 `qjs` is 3.78 MB (before: 4.96 MB; C, stripped: 2.14 MB). `blood build --opt 2` makes it 0.2 MB smaller, with the same times in the six benchmarks that were compared. About 0.4 MB of it are strings, mostly the locale tables of Intl.
 
 `tools/bench/micro.sh -n 2` after this work, 2026-12-27: geometric mean of Blood/C 1.21, and 0.95 of the time of 0d191eb. The slowest test against 0d191eb is `sort_bench` at 1.07. `string_build3` is 1.33 times C, `string_build_large2` 1.17, `array_slice` 0.51.
+
+## Last measurement
+
+At 27beccd, `tools/bench/measure.py 5`: the best of five interleaved runs on an Apple M1 Max that other work shares. CPU time is user and system time. The second `array` and the lines after it are the memory tests in `tools/bench/mem`.
+
+| Program | Blood CPU s | C CPU s | Ratio | Blood peak MB | C peak MB | Ratio | Same output |
+|---|---|---|---|---|---|---|---|
+| alloc | 0.28 | 0.32 | 0.88 | 8 | 3 | 3.12 | yes |
+| append | 0.14 | 0.13 | 1.09 | 9 | 4 | 2.56 | yes |
+| array | 0.35 | 0.28 | 1.26 | 5 | 3 | 1.84 | yes |
+| asy | 0.17 | 0.20 | 0.85 | 8 | 3 | 3.01 | yes |
+| closure | 0.23 | 0.20 | 1.14 | 5 | 3 | 1.86 | yes |
+| empty | 0.44 | 0.44 | 0.99 | 5 | 2 | 1.83 | yes |
+| fib | 0.41 | 0.37 | 1.10 | 5 | 3 | 1.83 | yes |
+| float | 0.75 | 0.78 | 0.97 | 5 | 3 | 1.85 | yes |
+| gens | 0.23 | 0.21 | 1.09 | 7 | 3 | 2.85 | yes |
+| iter | 0.17 | 0.13 | 1.35 | 6 | 3 | 2.27 | yes |
+| join | 0.05 | 0.07 | 0.82 | 7 | 3 | 2.64 | yes |
+| loop | 0.44 | 0.96 | 0.46 | 5 | 3 | 1.85 | yes |
+| map | 0.28 | 0.26 | 1.08 | 5 | 3 | 1.73 | yes |
+| method | 0.40 | 0.39 | 1.02 | 9 | 3 | 3.32 | yes |
+| prepend | 0.15 | 0.11 | 1.39 | 7 | 3 | 2.84 | yes |
+| prepend_long | 0.11 | 0.09 | 1.21 | 8 | 3 | 2.64 | yes |
+| prop | 0.33 | 0.27 | 1.25 | 5 | 3 | 1.85 | yes |
+| push | 0.21 | 0.30 | 0.71 | 9 | 4 | 2.10 | yes |
+| sort | 0.27 | 0.27 | 1.00 | 9 | 6 | 1.47 | yes |
+| str | 0.36 | 0.34 | 1.05 | 5 | 3 | 1.85 | yes |
+| typed | 0.64 | 0.59 | 1.09 | 5 | 3 | 1.86 | yes |
+| array | 0.13 | 0.15 | 0.86 | 52 | 42 | 1.23 | yes |
+| churn | 0.62 | 0.49 | 1.28 | 8 | 3 | 3.31 | yes |
+| json | 0.29 | 0.40 | 0.73 | 135 | 77 | 1.76 | yes |
+| strings | 0.06 | 0.04 | 1.36 | 39 | 27 | 1.42 | yes |
+| tree | 0.08 | 0.15 | 0.50 | 142 | 109 | 1.30 | yes |
+
+Start and exit: 2.5 ms and 4.3 MB; C 2.2 ms and 2.5 MB.
+Size of blood: 3.78 MB, stripped 3.78 MB
+Size of c: 2.48 MB, stripped 2.14 MB
+
+`tools/bench/micro.sh -n 2`: geometric mean of 75 tests 1.22 times C. The slowest: `array_length_decr` 2.27, `regexp_utf16` 2.26, `float_toFixed` 2.13, `array_for_in` 2.04, `string_build1` 2.00.
