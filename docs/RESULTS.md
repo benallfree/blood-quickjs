@@ -25,3 +25,35 @@ The list of `make test`, `tools/own_tests.sh`. The C build passes all of them. `
 2026-12-27 04:05: 9 of 10 pass. Failure:
 
 - `test_builtin`: `test_weak_ref` expects a `WeakRef` to be empty as soon as the last reference is gone. C frees by reference count; this engine frees when the collector runs. By design. With those two assertions removed in a scratch copy, the rest of the file passes.
+
+## Speed
+
+`tools/bench/p.sh`: user CPU time in seconds, the best of three interleaved runs, on an Apple M1 Max that other work shares. C is `ref/quickjs/qjs`. "Before" is 63c1220, measured the same way earlier the same day; "after" is d79259f, 2026-12-27.
+
+| Script | Blood | C | Blood/C after | Blood/C before |
+|---|---|---|---|---|
+| empty | 0.441 | 0.443 | 1.00 | 1.29 |
+| loop | 0.443 | 0.960 | 0.46 | 0.44 |
+| fib | 0.423 | 0.378 | 1.12 | 1.37 |
+| float | 0.752 | 0.776 | 0.97 | 1.05 |
+| closure | 0.225 | 0.197 | 1.14 | 1.70 |
+| prop | 0.337 | 0.267 | 1.26 | 1.62 |
+| method | 0.400 | 0.385 | 1.04 | 1.56 |
+| array | 0.341 | 0.275 | 1.24 | 1.58 |
+| append | 0.136 | 0.125 | 1.09 | 1.30 |
+| typed | 0.626 | 0.578 | 1.08 | 1.23 |
+| str | 0.350 | 0.334 | 1.05 | 1.12 |
+| alloc | 0.275 | 0.321 | 0.86 | 1.06 |
+| push | 0.206 | 0.292 | 0.71 | 1.66 |
+| join | 0.074 | 0.066 | 1.12 | 2.23 |
+| sort | 0.276 | 0.266 | 1.04 | 1.99 |
+| iter | 0.179 | 0.127 | 1.41 | 2.33 |
+| map | 0.272 | 0.254 | 1.07 | 1.73 |
+| gens | 0.231 | 0.206 | 1.12 | 1.56 |
+| asy | 0.173 | 0.200 | 0.86 | 1.89 |
+
+`tools/bench/micro.sh` (`microbench.js` of QuickJS, 75 tests), geometric mean of Blood/C: 1.65 before, 1.28 after (one run each, the second one commit of documents earlier). The highest now: `string_build_large2` 2.93, `array_length_decr` 2.40, `array_for_in` 2.32, `regexp_utf16` 2.26, `string_build3` 2.21.
+
+What is left above 1.3 in the first table is `iter`, iterator helpers. Its profile has no single hot place: every item goes from native code into a JavaScript callback and back, and through a native frame for each helper, which stack traces show.
+
+A build with a profile (`blood build qjs.main --pgo generate=DIR`, a run, `xcrun llvm-profdata merge`, `--pgo use=FILE`) was 8 to 17 % faster on `iter`, `sort`, `loop`, `alloc`, `prop` and `fib`, and 6 to 9 % slower on `push` and `float`. This was measured before the last changes. It is not the default.
