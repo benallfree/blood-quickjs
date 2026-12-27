@@ -4,8 +4,8 @@ namespace js
 // result; then four values for each reaction while the promise is pending: the resolving functions
 // of the derived promise, and the handlers for fulfillment and rejection.
 //
-// Resolving functions: the promise, and the "already resolved" flag that both share (a variable
-// reference).
+// Resolving functions: `a` is the promise, `b` the "already resolved" flag that both share (a
+// variable reference).
 
 pub const PROMISE_PENDING: i32 = 0
 pub const PROMISE_FULFILLED: i32 = 1
@@ -133,6 +133,7 @@ fn fulfill_or_reject_promise(mut cx: Rt, promise: Val, value: Val, is_reject: bo
     cx.objs[o].a = (if is_reject { PROMISE_REJECTED } else { PROMISE_FULFILLED }).to_u32()
     cx.objs[o].vals[0] = value
     if is_reject && cx.objs[o].b == 0 { js_host_promise_rejection_tracker(mut cx, promise, value, false) }
+    if cx.objs[o].vals.len() == 1 { return }
     let reactions = std.mem.replace(mut cx.objs[o].vals, [value])
     let i: u64 = 1
     while i < reactions.len() {
@@ -153,26 +154,25 @@ fn js_promise_resolve_thenable_job(mut cx: Rt, args: Args) -> Val needs { Host }
 
 /// The functions that fulfill and reject a promise.
 pub fn js_create_resolving_functions(mut cx: Rt, promise: Val) -> (Val, Val) {
-    let flag = mk_cell(CELL_VREF, cx.new_vref(FALSE))
+    let flag = cx.new_vref(FALSE)
     let a = resolving_function(mut cx, promise, flag, CL_PROMISE_RESOLVE_FUNCTION)
     let b = resolving_function(mut cx, promise, flag, CL_PROMISE_REJECT_FUNCTION)
     (a, b)
 }
-priv fn resolving_function(mut cx: Rt, promise: Val, flag: Val, class: u16) -> Val {
-    let f = js_new_object_proto_class(mut cx, cx.realms[cx.realm].function_proto.obj(), class)
-    cx.objs[f.payload()].vals = [promise, flag]
-    let n = cx.empty()
-    js_function_set_properties(mut cx, f, n, 1)
+priv fn resolving_function(mut cx: Rt, promise: Val, flag: u32, class: u16) -> Val {
+    let f = js_new_unnamed_function(mut cx, class, 1)
+    cx.objs[f.payload()].a = promise.payload()
+    cx.objs[f.payload()].b = flag
     f
 }
 
 /// Calls a resolving function.
 pub fn js_promise_resolve_func_call(mut cx: Rt, f: Val, _this: Val, args: [Val]) -> Val needs { Host } fails { Throw } {
     let o = f.payload()
-    let flag = cx.objs[o].vals[1].payload()
+    let flag = cx.objs[o].b
     if cx.vrefs[flag].v == TRUE { return UNDEFINED }
     cx.vrefs[flag].v = TRUE
-    let promise = cx.keep(cx.objs[o].vals[0])
+    let promise = cx.keep(mk_obj(cx.objs[o].a))
     let is_reject = cx.objs[o].class == CL_PROMISE_REJECT_FUNCTION
     let resolution = if args.len() > 0 { args[0] } else { UNDEFINED }
     if is_reject || !resolution.is_obj() {
@@ -221,7 +221,8 @@ fn js_promise_executor(mut cx: Rt, args: Args) -> Val fails { Throw } {
 /// A new promise of constructor `ctor` (undefined: the intrinsic one), and the functions that
 /// fulfill and reject it.
 pub fn js_new_promise_capability(mut cx: Rt, ctor: Val) -> (Val, Val, Val) needs { Host } fails { Throw } {
-    if ctor.is_undef() {
+    // With the constructor itself nobody can see the calls that the specification makes.
+    if ctor.is_undef() || ctor == cx.realms[cx.realm].promise_ctor {
         let p = js_new_object_class(mut cx, CL_PROMISE)
         cx.objs[p.payload()].vals = [UNDEFINED]
         let f = js_create_resolving_functions(mut cx, p)

@@ -75,8 +75,8 @@ pub fn js_call_at(mut cx: Rt, f1: Val, this1: Val, nt: Val, n1: u32) -> Val need
             js_proxy_call(mut cx, f, if nt.is_undef() { this } else { nt }, args, !nt.is_undef())?
         },
         CL_PROMISE_RESOLVE_FUNCTION | CL_PROMISE_REJECT_FUNCTION => {
-            let args = stack_args(cx, n)
-            js_promise_resolve_func_call(mut cx, f, this, args)?
+            let v = if n > 0 { cx.stack[cx.sp - n] } else { UNDEFINED }
+            js_promise_resolve_func_call(mut cx, f, this, [v])?
         },
         _ => { fail cx.type_error("not a function") },
     }
@@ -314,15 +314,20 @@ pub fn js_create_from_constructor(mut cx: Rt, ctor: Val, class: u16) -> Val need
 }
 /// A native function with data values: `cx.func_data(args, i)` reads them (JS_NewCFunctionData).
 pub fn js_new_cfunction_data(mut cx: Rt, id: u32, len: u8, magic: i32, data: [Val]) -> Val {
-    let p = cx.realms[cx.realm].function_proto.obj()
-    let f = js_new_object_proto_class(mut cx, p, CL_C_FUNCTION_DATA)
+    let f = js_new_unnamed_function(mut cx, CL_C_FUNCTION_DATA, len.to_u32())
     let nat = cx.new_nat(NatInfo { id, realm: cx.realm, magic, len })
     let o = f.payload()
     cx.objs[o].a = nat
     for v in data { cx.objs[o].vals.push(v) }
-    let n = cx.empty()
-    js_function_set_properties(mut cx, f, n, len.to_u32())
     f
+}
+/// A function object of a native `class`, with an empty name.
+fn js_new_unnamed_function(mut cx: Rt, class: u16, len: u32) -> Val {
+    let h = cx.new_obj(cx.realms[cx.realm].function_shape, class)
+    cx.objs[h].flags |= class_flags(class)
+    set_prop_value(mut cx, h, 0, mk_u32(len))
+    set_prop_value(mut cx, h, 1, cx.empty())
+    mk_obj(h)
 }
 @inline(always)
 pub fn Rt.func_data(cx: Rt, args: Args, i: u32) -> Val { cx.objs[args.func.payload()].vals[i] }

@@ -31,9 +31,7 @@ fn js_async_function_resolve_create(mut cx: Rt, h: u32) -> (Val, Val) {
     let a = js_new_object_proto_class(mut cx, p, CL_ASYNC_FUNCTION_RESOLVE)
     let b = js_new_object_proto_class(mut cx, p, CL_ASYNC_FUNCTION_REJECT)
     cx.objs[a.payload()].a = h
-    cx.objs[a.payload()].vals.push(mk_cell(CELL_ASYNC, h))
     cx.objs[b.payload()].a = h
-    cx.objs[b.payload()].vals.push(mk_cell(CELL_ASYNC, h))
     (a, b)
 }
 fn js_async_function_await(mut cx: Rt, h: u32, v: Val) needs { Host } fails { Throw } {

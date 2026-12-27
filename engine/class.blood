@@ -80,15 +80,17 @@ pub fn js_closure2(mut cx: Rt, func_obj: Val, fb: u32, is_eval: bool) fails { Th
 pub fn js_closure(mut cx: Rt, bfunc: Val, is_eval: bool) -> Val needs { Host } fails { Throw } {
     let fb = bfunc.payload()
     let kind = cx.funcs[fb].kind
-    let f = js_new_object_class(mut cx, match kind {
+    let class = match kind {
         FK_GENERATOR => CL_GENERATOR_FUNCTION,
         FK_ASYNC => CL_ASYNC_FUNCTION,
         FK_ASYNC_GENERATOR => CL_ASYNC_GENERATOR_FUNCTION,
         _ => CL_BYTECODE_FUNCTION,
-    })
+    }
+    let plain = class == CL_BYTECODE_FUNCTION && cx.class_proto(class) == cx.realms[cx.realm].function_proto
+    let f = if plain { js_new_unnamed_function(mut cx, class, cx.funcs[fb].defined_arg_count) } else { js_new_object_class(mut cx, class) }
     js_closure2(mut cx, f, fb, is_eval)?
     let name = if cx.funcs[fb].name == 0 { cx.empty() } else { cx.atom_str(cx.funcs[fb].name) }
-    js_function_set_properties(mut cx, f, name, cx.funcs[fb].defined_arg_count)
+    if plain { set_prop_value(mut cx, f.payload(), 1, name) } else { js_function_set_properties(mut cx, f, name, cx.funcs[fb].defined_arg_count) }
     let h = f.payload()
     if kind == FK_GENERATOR || kind == FK_ASYNC_GENERATOR {
         // The prototype of the generator objects it makes.

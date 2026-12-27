@@ -280,6 +280,8 @@ pub struct Realm {
     pub mapped_arguments_shape: u32 = 0
     pub regexp_shape: u32 = 0
     pub regexp_result_shape: u32 = 0
+    /// Functions with `length` and `name`.
+    pub function_shape: u32 = 0
     /// `{ value, done }`
     pub iter_result_shape: u32 = 0
     pub random_state: u64 = 1

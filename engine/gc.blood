@@ -77,6 +77,11 @@ fn gc_trace(mut cx: Rt, v: Val) {
             if cx.objs[h].a != 0 { gc_mark(mut cx, mk_cell(CELL_FUNCB, cx.objs[h].a)) }
             if cx.objs[h].b != 0 { gc_mark(mut cx, mk_obj(cx.objs[h].b)) }
         }
+        if (c == CL_GENERATOR || c == CL_ASYNC_FUNCTION_RESOLVE || c == CL_ASYNC_FUNCTION_REJECT) && cx.objs[h].a != 0 { gc_mark(mut cx, mk_cell(CELL_ASYNC, cx.objs[h].a)) }
+        if (c == CL_PROMISE_RESOLVE_FUNCTION || c == CL_PROMISE_REJECT_FUNCTION) && cx.objs[h].a != 0 {
+            gc_mark(mut cx, mk_obj(cx.objs[h].a))
+            gc_mark(mut cx, mk_cell(CELL_VREF, cx.objs[h].b))
+        }
         if c >= CL_UINT8C_ARRAY && c <= CL_DATAVIEW && cx.objs[h].b != 0 { gc_mark(mut cx, mk_obj(cx.objs[h].b)) }
     } else if v.is_str() {
         gc_mark(mut cx, cx.strs[h].left)
@@ -158,7 +163,7 @@ fn gc_mark_realm(mut cx: Rt, r: u32) {
     gc_mark(mut cx, cx.realms[r].eval_obj)
     gc_mark(mut cx, cx.realms[r].regexp_legacy_str)
     gc_mark(mut cx, cx.realms[r].regexp_legacy_str_set)
-    let shapes: [u32; 6] = [cx.realms[r].iter_result_shape, cx.realms[r].array_shape, cx.realms[r].arguments_shape,
+    let shapes: [u32; 7] = [cx.realms[r].function_shape, cx.realms[r].iter_result_shape, cx.realms[r].array_shape, cx.realms[r].arguments_shape,
         cx.realms[r].mapped_arguments_shape, cx.realms[r].regexp_shape, cx.realms[r].regexp_result_shape]
     for s in shapes { if s != 0 { gc_mark_shape(mut cx, s) } }
 }

@@ -36,7 +36,10 @@ fn gc_sweep_async(mut cx: Rt) -> u64 {
             cx.ext.gen.states[i].mark = false
             live += 160 + cx.ext.gen.states[i].stack.len() * 8
         } else if cx.ext.gen.states[i].live {
-            cx.ext.gen.states[i] = AsyncState { live: false }
+            let stack = std.mem.take(mut cx.ext.gen.states[i].stack)
+            stack.clear()
+            if stack.cap() > 64 { stack = [] }
+            cx.ext.gen.states[i] = AsyncState { live: false, stack: move stack }
             cx.ext.gen.free.push(i.to_u32())
         }
     }
@@ -56,7 +59,9 @@ fn async_func_init(mut cx: Rt, f: Val, this: Val, n: u32) -> u32 {
     let argc = cx.funcs[fb].arg_count
     let bp = if n > argc { n } else { argc }
     let op = bp + cx.funcs[fb].var_count
-    let st = Vec.with_capacity<Val>((op + cx.funcs[fb].stack_size).to_u64())
+    // A free entry can still have its buffer.
+    let st: Vec<Val> = []
+    if cx.ext.gen.free.len() > 0 { st = std.mem.take(mut cx.ext.gen.states[cx.ext.gen.free[cx.ext.gen.free.len() - 1]].stack) }
     for i in cx.sp - n..cx.sp { st.push(cx.stack[i]) }
     for _ in n..op { st.push(UNDEFINED) }
     for k in 0..cx.funcs[fb].captured.len() {
@@ -156,7 +161,7 @@ fn async_func_put(mut cx: Rt, h: u32, v: Val) {
     cx.ext.gen.states[h].stack[n - 1] = v
 }
 
-// Generator objects: `a` is the saved frame, `b` the state, `vals[0]` the frame's cell.
+// Generator objects: `a` is the saved frame, 0 when completed, `b` the state.
 const GEN_SUSPENDED_START: u32 = 0
 const GEN_SUSPENDED_YIELD: u32 = 1
 const GEN_SUSPENDED_YIELD_STAR: u32 = 2
@@ -170,7 +175,6 @@ pub const GEN_MAGIC_THROW: i32 = 2
 fn free_generator_stack(mut cx: Rt, o: u32) {
     cx.objs[o].b = GEN_COMPLETED
     cx.objs[o].a = 0
-    cx.objs[o].vals.clear()
 }
 fn js_generator_next(mut cx: Rt, this: Val, arg: Val, magic: i32) -> Val needs { Host } fails { Throw } {
     if cx.class_of(this) != CL_GENERATOR { fail cx.type_error("not a generator") }
@@ -222,7 +226,6 @@ fn js_generator_function_call(mut cx: Rt, f: Val, this: Val, n: u32) -> Val need
     let r = js_create_from_constructor(mut cx, f, CL_GENERATOR)?
     cx.objs[r.payload()].a = h
     cx.objs[r.payload()].b = GEN_SUSPENDED_START
-    cx.objs[r.payload()].vals.push(mk_cell(CELL_ASYNC, h))
     r
 }
 
