@@ -124,6 +124,14 @@ fn js_put_var(mut cx: Rt, idx: u32, r: u32, v: Val, is_init: bool) needs { Host 
     let _ = js_set_property_internal(mut cx, g, name, v, g, PF_THROW_STRICT)?
 }
 
+/// Operands in the loop, whose registers are 64 bits wide.
+@inline(always)
+fn op_u16(code: [u8], pc: u64) -> u64 { std.bytes.load_u16_le(code, pc).to_u64() }
+@inline(always)
+fn op_u32(code: [u8], pc: u64) -> u32 { std.bytes.load_u32_le(code, pc) }
+@inline(always)
+fn op_i8(code: [u8], pc: u64) -> i32 { code[pc].to_i8().to_i32() }
+
 /// Calls bytecode function `f` when that needs nothing but a frame: false means that nothing
 /// changed. The `n` arguments end at `sp`; the result goes to stack slot `base`.
 /// The caller sets the stack from `sp` to `cx.sp` to undefined. `room` is the size of the VM stack.
@@ -193,27 +201,27 @@ fn js_loop(mut cx: Rt) -> u8 {
         while enter {
             enter = false
             let top = cx.frames.len() - 1
-            let ap = cx.frames[top].ap
-            let bp = cx.frames[top].bp
+            let ap = cx.frames[top].ap.to_u64()
+            let bp = cx.frames[top].bp.to_u64()
             let fobj = cx.frames[top].func.payload()
-            let pc = cx.pc
-            let sp = cx.sp
+            let pc = cx.pc.to_u64()
+            let sp = cx.sp.to_u64()
             while true {
         op = code[pc]
         pc += 1
         match op {
             OP_push_i32 => {
-                s[sp] = mk_int(code_u32(code, pc).to_i32())
+                s[sp] = mk_int(op_u32(code, pc).to_i32())
                 pc += 4
                 sp += 1
             },
             OP_push_i16 => {
-                s[sp] = mk_int(code_u16(code, pc).to_i16().to_i32())
+                s[sp] = mk_int(op_u16(code, pc).to_u16().to_i16().to_i32())
                 pc += 2
                 sp += 1
             },
             OP_push_i8 => {
-                s[sp] = mk_int(code_i8(code, pc))
+                s[sp] = mk_int(op_i8(code, pc))
                 pc += 1
                 sp += 1
             },
@@ -222,7 +230,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                 sp += 1
             },
             OP_push_const => {
-                s[sp] = cx.funcs[cx.objs[fobj].a].cpool[code_u32(code, pc)]
+                s[sp] = cx.funcs[cx.objs[fobj].a].cpool[op_u32(code, pc)]
                 pc += 4
                 sp += 1
             },
@@ -292,73 +300,73 @@ fn js_loop(mut cx: Rt) -> u8 {
                 sp += 1
             },
             OP_get_loc => {
-                s[sp] = s[bp + code_u16(code, pc)]
+                s[sp] = s[bp + op_u16(code, pc)]
                 pc += 2
                 sp += 1
             },
             OP_put_loc => {
                 sp -= 1
-                s[bp + code_u16(code, pc)] = s[sp]
+                s[bp + op_u16(code, pc)] = s[sp]
                 pc += 2
             },
             OP_set_loc => {
-                s[bp + code_u16(code, pc)] = s[sp - 1]
+                s[bp + op_u16(code, pc)] = s[sp - 1]
                 pc += 2
             },
             OP_get_loc_ref => {
-                s[sp] = cx.vrefs[s[bp + code_u16(code, pc)].payload()].v
+                s[sp] = cx.vrefs[s[bp + op_u16(code, pc)].payload()].v
                 pc += 2
                 sp += 1
             },
             OP_put_loc_ref => {
                 sp -= 1
-                cx.vrefs[s[bp + code_u16(code, pc)].payload()].v = s[sp]
+                cx.vrefs[s[bp + op_u16(code, pc)].payload()].v = s[sp]
                 pc += 2
             },
             OP_set_loc_ref => {
-                cx.vrefs[s[bp + code_u16(code, pc)].payload()].v = s[sp - 1]
+                cx.vrefs[s[bp + op_u16(code, pc)].payload()].v = s[sp - 1]
                 pc += 2
             },
             OP_get_arg => {
-                s[sp] = s[ap + code_u16(code, pc)]
+                s[sp] = s[ap + op_u16(code, pc)]
                 pc += 2
                 sp += 1
             },
             OP_put_arg => {
                 sp -= 1
-                s[ap + code_u16(code, pc)] = s[sp]
+                s[ap + op_u16(code, pc)] = s[sp]
                 pc += 2
             },
             OP_set_arg => {
-                s[ap + code_u16(code, pc)] = s[sp - 1]
+                s[ap + op_u16(code, pc)] = s[sp - 1]
                 pc += 2
             },
             OP_get_arg_ref => {
-                s[sp] = cx.vrefs[s[ap + code_u16(code, pc)].payload()].v
+                s[sp] = cx.vrefs[s[ap + op_u16(code, pc)].payload()].v
                 pc += 2
                 sp += 1
             },
             OP_put_arg_ref => {
                 sp -= 1
-                cx.vrefs[s[ap + code_u16(code, pc)].payload()].v = s[sp]
+                cx.vrefs[s[ap + op_u16(code, pc)].payload()].v = s[sp]
                 pc += 2
             },
             OP_set_arg_ref => {
-                cx.vrefs[s[ap + code_u16(code, pc)].payload()].v = s[sp - 1]
+                cx.vrefs[s[ap + op_u16(code, pc)].payload()].v = s[sp - 1]
                 pc += 2
             },
             OP_get_loc8 => {
-                s[sp] = s[bp + code[pc].to_u32()]
+                s[sp] = s[bp + code[pc].to_u64()]
                 pc += 1
                 sp += 1
             },
             OP_put_loc8 => {
                 sp -= 1
-                s[bp + code[pc].to_u32()] = s[sp]
+                s[bp + code[pc].to_u64()] = s[sp]
                 pc += 1
             },
             OP_set_loc8 => {
-                s[bp + code[pc].to_u32()] = s[sp - 1]
+                s[bp + code[pc].to_u64()] = s[sp - 1]
                 pc += 1
             },
             OP_get_loc0 => {
@@ -394,7 +402,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                 s[bp + 3] = s[sp]
             },
             OP_set_loc0 | OP_set_loc1 | OP_set_loc2 | OP_set_loc3 => {
-                s[bp + (op - OP_set_loc0).to_u32()] = s[sp - 1]
+                s[bp + (op - OP_set_loc0).to_u64()] = s[sp - 1]
             },
             OP_get_arg0 => {
                 s[sp] = s[ap]
@@ -413,17 +421,17 @@ fn js_loop(mut cx: Rt) -> u8 {
                 sp += 1
             },
             OP_get_var_ref => {
-                s[sp] = cx.vrefs[cx.objs[fobj].vals[code_u16(code, pc)].payload()].v
+                s[sp] = cx.vrefs[cx.objs[fobj].vals[op_u16(code, pc)].payload()].v
                 pc += 2
                 sp += 1
             },
             OP_put_var_ref => {
                 sp -= 1
-                cx.vrefs[cx.objs[fobj].vals[code_u16(code, pc)].payload()].v = s[sp]
+                cx.vrefs[cx.objs[fobj].vals[op_u16(code, pc)].payload()].v = s[sp]
                 pc += 2
             },
             OP_set_var_ref => {
-                cx.vrefs[cx.objs[fobj].vals[code_u16(code, pc)].payload()].v = s[sp - 1]
+                cx.vrefs[cx.objs[fobj].vals[op_u16(code, pc)].payload()].v = s[sp - 1]
                 pc += 2
             },
             OP_get_var_ref0 | OP_get_var_ref1 | OP_get_var_ref2 | OP_get_var_ref3 => {
@@ -435,36 +443,36 @@ fn js_loop(mut cx: Rt) -> u8 {
                 cx.vrefs[cx.objs[fobj].vals[op - OP_put_var_ref0].payload()].v = s[sp]
             },
             OP_get_var_ref_check | OP_get_var | OP_get_var_undef => {
-                let v = cx.vrefs[cx.objs[fobj].vals[code_u16(code, pc)].payload()].v
+                let v = cx.vrefs[cx.objs[fobj].vals[op_u16(code, pc)].payload()].v
                 if v.is_uninit() { break }
                 pc += 2
                 s[sp] = v
                 sp += 1
             },
             OP_put_var_ref_check | OP_put_var_ref_check_init => {
-                let r = cx.objs[fobj].vals[code_u16(code, pc)].payload()
+                let r = cx.objs[fobj].vals[op_u16(code, pc)].payload()
                 if cx.vrefs[r].v.is_uninit() != (op == OP_put_var_ref_check_init) { break }
                 pc += 2
                 sp -= 1
                 cx.vrefs[r].v = s[sp]
             },
             OP_put_var | OP_put_var_init => {
-                let r = cx.objs[fobj].vals[code_u16(code, pc)].payload()
+                let r = cx.objs[fobj].vals[op_u16(code, pc)].payload()
                 if cx.vrefs[r].v.is_uninit() || cx.vrefs[r].is_const { break }
                 pc += 2
                 sp -= 1
                 cx.vrefs[r].v = s[sp]
             },
             OP_set_loc_uninitialized => {
-                s[bp + code_u16(code, pc)] = UNINIT
+                s[bp + op_u16(code, pc)] = UNINIT
                 pc += 2
             },
             OP_set_loc_uninitialized_ref => {
-                cx.vrefs[s[bp + code_u16(code, pc)].payload()].v = UNINIT
+                cx.vrefs[s[bp + op_u16(code, pc)].payload()].v = UNINIT
                 pc += 2
             },
             OP_get_loc_check | OP_get_loc_checkthis => {
-                let at = bp + code_u16(code, pc)
+                let at = bp + op_u16(code, pc)
                 let v = s[at]
                 if v.is_uninit() { break }
                 pc += 2
@@ -472,27 +480,27 @@ fn js_loop(mut cx: Rt) -> u8 {
                 sp += 1
             },
             OP_put_loc_check => {
-                let at = bp + code_u16(code, pc)
+                let at = bp + op_u16(code, pc)
                 if s[at].is_uninit() { break }
                 pc += 2
                 sp -= 1
                 s[at] = s[sp]
             },
             OP_set_loc_check => {
-                let at = bp + code_u16(code, pc)
+                let at = bp + op_u16(code, pc)
                 if s[at].is_uninit() { break }
                 pc += 2
                 s[at] = s[sp - 1]
             },
             OP_put_loc_check_init => {
-                let at = bp + code_u16(code, pc)
+                let at = bp + op_u16(code, pc)
                 if !s[at].is_uninit() { break }
                 pc += 2
                 sp -= 1
                 s[at] = s[sp]
             },
             OP_get_loc_check_ref | OP_get_loc_checkthis_ref => {
-                let at = s[bp + code_u16(code, pc)].payload()
+                let at = s[bp + op_u16(code, pc)].payload()
                 let v = cx.vrefs[at].v
                 if v.is_uninit() { break }
                 pc += 2
@@ -500,27 +508,27 @@ fn js_loop(mut cx: Rt) -> u8 {
                 sp += 1
             },
             OP_put_loc_check_ref => {
-                let at = s[bp + code_u16(code, pc)].payload()
+                let at = s[bp + op_u16(code, pc)].payload()
                 if cx.vrefs[at].v.is_uninit() { break }
                 pc += 2
                 sp -= 1
                 cx.vrefs[at].v = s[sp]
             },
             OP_set_loc_check_ref => {
-                let at = s[bp + code_u16(code, pc)].payload()
+                let at = s[bp + op_u16(code, pc)].payload()
                 if cx.vrefs[at].v.is_uninit() { break }
                 pc += 2
                 cx.vrefs[at].v = s[sp - 1]
             },
             OP_put_loc_check_init_ref => {
-                let at = s[bp + code_u16(code, pc)].payload()
+                let at = s[bp + op_u16(code, pc)].payload()
                 if !cx.vrefs[at].v.is_uninit() { break }
                 pc += 2
                 sp -= 1
                 cx.vrefs[at].v = s[sp]
             },
             OP_close_loc => {
-                let at = bp + code_u16(code, pc)
+                let at = bp + op_u16(code, pc)
                 pc += 2
                 let v = cx.vrefs[s[at].payload()].v
                 s[at] = mk_cell(CELL_VREF, cx.new_vref(v))
@@ -530,8 +538,8 @@ fn js_loop(mut cx: Rt) -> u8 {
                 }
             },
             OP_goto => {
-                let d = code_u32(code, pc).to_i32()
-                pc += d.to_u32()
+                let d = op_u32(code, pc).to_i32()
+                pc += d.to_i64().to_u64()
                 if d < 0 {
                     cx.ticks -= 1
                     if cx.ticks == 0 {
@@ -541,8 +549,8 @@ fn js_loop(mut cx: Rt) -> u8 {
                 }
             },
             OP_goto8 => {
-                let d = code_i8(code, pc)
-                pc += d.to_u32()
+                let d = op_i8(code, pc)
+                pc += d.to_i64().to_u64()
                 if d < 0 {
                     cx.ticks -= 1
                     if cx.ticks == 0 {
@@ -552,8 +560,8 @@ fn js_loop(mut cx: Rt) -> u8 {
                 }
             },
             OP_goto16 => {
-                let d = code_u16(code, pc).to_i16().to_i32()
-                pc += d.to_u32()
+                let d = op_u16(code, pc).to_u16().to_i16().to_i32()
+                pc += d.to_i64().to_u64()
                 if d < 0 {
                     cx.ticks -= 1
                     if cx.ticks == 0 {
@@ -567,8 +575,8 @@ fn js_loop(mut cx: Rt) -> u8 {
                 let v = s[sp]
                 let t = if v.is_bool() { v == TRUE } else { js_to_bool(cx, v) }
                 if !t {
-                    let d = code_u32(code, pc).to_i32()
-                    pc += d.to_u32()
+                    let d = op_u32(code, pc).to_i32()
+                    pc += d.to_i64().to_u64()
                     if d < 0 {
                         cx.ticks -= 1
                         if cx.ticks == 0 {
@@ -585,8 +593,8 @@ fn js_loop(mut cx: Rt) -> u8 {
                 let v = s[sp]
                 let t = if v.is_bool() { v == TRUE } else { js_to_bool(cx, v) }
                 if t {
-                    let d = code_u32(code, pc).to_i32()
-                    pc += d.to_u32()
+                    let d = op_u32(code, pc).to_i32()
+                    pc += d.to_i64().to_u64()
                     if d < 0 {
                         cx.ticks -= 1
                         if cx.ticks == 0 {
@@ -603,8 +611,8 @@ fn js_loop(mut cx: Rt) -> u8 {
                 let v = s[sp]
                 let t = if v.is_bool() { v == TRUE } else { js_to_bool(cx, v) }
                 if !t {
-                    let d = code_i8(code, pc)
-                    pc += d.to_u32()
+                    let d = op_i8(code, pc)
+                    pc += d.to_i64().to_u64()
                     if d < 0 {
                         cx.ticks -= 1
                         if cx.ticks == 0 {
@@ -621,8 +629,8 @@ fn js_loop(mut cx: Rt) -> u8 {
                 let v = s[sp]
                 let t = if v.is_bool() { v == TRUE } else { js_to_bool(cx, v) }
                 if t {
-                    let d = code_i8(code, pc)
-                    pc += d.to_u32()
+                    let d = op_i8(code, pc)
+                    pc += d.to_i64().to_u64()
                     if d < 0 {
                         cx.ticks -= 1
                         if cx.ticks == 0 {
@@ -706,7 +714,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                 // Most comparisons are followed by a jump.
                 if code[pc] == OP_if_false8 && (t || code[pc + 1] < 128) {
                     sp -= 2
-                    pc += if t { 2 } else { 1 + code[pc + 1].to_u32() }
+                    pc += if t { 2 } else { 1 + code[pc + 1].to_u64() }
                 } else {
                     s[sp - 2] = mk_bool(t)
                     sp -= 1
@@ -726,7 +734,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                 // Most comparisons are followed by a jump.
                 if code[pc] == OP_if_false8 && (t || code[pc + 1] < 128) {
                     sp -= 2
-                    pc += if t { 2 } else { 1 + code[pc + 1].to_u32() }
+                    pc += if t { 2 } else { 1 + code[pc + 1].to_u64() }
                 } else {
                     s[sp - 2] = mk_bool(t)
                     sp -= 1
@@ -746,7 +754,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                 // Most comparisons are followed by a jump.
                 if code[pc] == OP_if_false8 && (t || code[pc + 1] < 128) {
                     sp -= 2
-                    pc += if t { 2 } else { 1 + code[pc + 1].to_u32() }
+                    pc += if t { 2 } else { 1 + code[pc + 1].to_u64() }
                 } else {
                     s[sp - 2] = mk_bool(t)
                     sp -= 1
@@ -766,7 +774,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                 // Most comparisons are followed by a jump.
                 if code[pc] == OP_if_false8 && (t || code[pc + 1] < 128) {
                     sp -= 2
-                    pc += if t { 2 } else { 1 + code[pc + 1].to_u32() }
+                    pc += if t { 2 } else { 1 + code[pc + 1].to_u64() }
                 } else {
                     s[sp - 2] = mk_bool(t)
                     sp -= 1
@@ -786,7 +794,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                 // Most comparisons are followed by a jump.
                 if code[pc] == OP_if_false8 && (t || code[pc + 1] < 128) {
                     sp -= 2
-                    pc += if t { 2 } else { 1 + code[pc + 1].to_u32() }
+                    pc += if t { 2 } else { 1 + code[pc + 1].to_u64() }
                 } else {
                     s[sp - 2] = mk_bool(t)
                     sp -= 1
@@ -806,7 +814,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                 // Most comparisons are followed by a jump.
                 if code[pc] == OP_if_false8 && (t || code[pc + 1] < 128) {
                     sp -= 2
-                    pc += if t { 2 } else { 1 + code[pc + 1].to_u32() }
+                    pc += if t { 2 } else { 1 + code[pc + 1].to_u64() }
                 } else {
                     s[sp - 2] = mk_bool(t)
                     sp -= 1
@@ -826,7 +834,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                 // Most comparisons are followed by a jump.
                 if code[pc] == OP_if_false8 && (t || code[pc + 1] < 128) {
                     sp -= 2
-                    pc += if t { 2 } else { 1 + code[pc + 1].to_u32() }
+                    pc += if t { 2 } else { 1 + code[pc + 1].to_u64() }
                 } else {
                     s[sp - 2] = mk_bool(t)
                     sp -= 1
@@ -846,7 +854,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                 // Most comparisons are followed by a jump.
                 if code[pc] == OP_if_false8 && (t || code[pc + 1] < 128) {
                     sp -= 2
-                    pc += if t { 2 } else { 1 + code[pc + 1].to_u32() }
+                    pc += if t { 2 } else { 1 + code[pc + 1].to_u64() }
                 } else {
                     s[sp - 2] = mk_bool(t)
                     sp -= 1
@@ -924,11 +932,23 @@ fn js_loop(mut cx: Rt) -> u8 {
                 sp += 1
             },
             OP_inc_loc => {
-                let at = bp + code[pc].to_u32()
+                let at = bp + code[pc].to_u64()
                 let a = s[at]
                 if !a.is_int() || a.as_int() == 2147483647 { break }
-                pc += 1
                 s[at] = mk_int(a.as_int() + 1)
+                pc += 1
+                // The end of most loops.
+                if code[pc] == OP_goto8 {
+                    let d = op_i8(code, pc + 1)
+                    pc += 1 + d.to_i64().to_u64()
+                    if d < 0 {
+                        cx.ticks -= 1
+                        if cx.ticks == 0 {
+                            op = 0
+                            break
+                        }
+                    }
+                }
             },
             OP_dec => {
                 let a = s[sp - 1]
@@ -942,14 +962,26 @@ fn js_loop(mut cx: Rt) -> u8 {
                 sp += 1
             },
             OP_dec_loc => {
-                let at = bp + code[pc].to_u32()
+                let at = bp + code[pc].to_u64()
                 let a = s[at]
                 if !a.is_int() || a.as_int() == -2147483648 { break }
-                pc += 1
                 s[at] = mk_int(a.as_int() - 1)
+                pc += 1
+                // The end of most loops.
+                if code[pc] == OP_goto8 {
+                    let d = op_i8(code, pc + 1)
+                    pc += 1 + d.to_i64().to_u64()
+                    if d < 0 {
+                        cx.ticks -= 1
+                        if cx.ticks == 0 {
+                            op = 0
+                            break
+                        }
+                    }
+                }
             },
             OP_add_loc => {
-                let at = bp + code[pc].to_u32()
+                let at = bp + code[pc].to_u64()
                 let a = s[at]
                 let b = s[sp - 1]
                 if both_int(a, b) {
@@ -1000,13 +1032,13 @@ fn js_loop(mut cx: Rt) -> u8 {
                 s[sp - 1] = mk_bool(js_operator_typeof(cx, s[sp - 1]) == A_function)
             },
             OP_get_field => {
-                let v = get_field_fast(cx, s[sp - 1], code_u32(code, pc))
+                let v = get_field_fast(cx, s[sp - 1], op_u32(code, pc))
                 if v.is_uninit() { break }
                 pc += 4
                 s[sp - 1] = v
             },
             OP_get_field2 => {
-                let v = get_field_fast(cx, s[sp - 1], code_u32(code, pc))
+                let v = get_field_fast(cx, s[sp - 1], op_u32(code, pc))
                 if v.is_uninit() { break }
                 pc += 4
                 s[sp] = v
@@ -1023,13 +1055,13 @@ fn js_loop(mut cx: Rt) -> u8 {
                 }
             },
             OP_put_field => {
-                let atom = code_u32(code, pc)
+                let atom = op_u32(code, pc)
                 if !put_field_fast(mut cx, s[sp - 2], atom, s[sp - 1]) { break }
                 pc += 4
                 sp -= 2
             },
             OP_define_field => {
-                if !add_field_fast(mut cx, s[sp - 2], code_u32(code, pc), s[sp - 1]) { break }
+                if !add_field_fast(mut cx, s[sp - 2], op_u32(code, pc), s[sp - 1]) { break }
                 pc += 4
                 sp -= 1
             },
@@ -1049,10 +1081,10 @@ fn js_loop(mut cx: Rt) -> u8 {
                 sp -= 3
             },
             OP_call0 | OP_call1 | OP_call2 | OP_call3 => {
-                let n = (op - OP_call0).to_u32()
-                if !call_fast(mut cx, room, s[sp - n - 1], UNDEFINED, n, sp - n - 1, sp, pc) { break }
+                let n = (op - OP_call0).to_u64()
+                if !call_fast(mut cx, room, s[sp - n - 1], UNDEFINED, n.to_u32(), (sp - n - 1).to_u32(), sp.to_u32(), pc.to_u32()) { break }
                 let i = sp
-                while i < cx.sp {
+                while i < cx.sp.to_u64() {
                     s[i] = UNDEFINED
                     i += 1
                 }
@@ -1060,10 +1092,10 @@ fn js_loop(mut cx: Rt) -> u8 {
                 break
             },
             OP_call => {
-                let n = code_u16(code, pc)
-                if !call_fast(mut cx, room, s[sp - n - 1], UNDEFINED, n, sp - n - 1, sp, pc + 2) { break }
+                let n = op_u16(code, pc)
+                if !call_fast(mut cx, room, s[sp - n - 1], UNDEFINED, n.to_u32(), (sp - n - 1).to_u32(), sp.to_u32(), (pc + 2).to_u32()) { break }
                 let i = sp
-                while i < cx.sp {
+                while i < cx.sp.to_u64() {
                     s[i] = UNDEFINED
                     i += 1
                 }
@@ -1071,10 +1103,10 @@ fn js_loop(mut cx: Rt) -> u8 {
                 break
             },
             OP_call_method => {
-                let n = code_u16(code, pc)
-                if !call_fast(mut cx, room, s[sp - n - 1], s[sp - n - 2], n, sp - n - 2, sp, pc + 2) { break }
+                let n = op_u16(code, pc)
+                if !call_fast(mut cx, room, s[sp - n - 1], s[sp - n - 2], n.to_u32(), (sp - n - 2).to_u32(), sp.to_u32(), (pc + 2).to_u32()) { break }
                 let i = sp
-                while i < cx.sp {
+                while i < cx.sp.to_u64() {
                     s[i] = UNDEFINED
                     i += 1
                 }
@@ -1089,12 +1121,21 @@ fn js_loop(mut cx: Rt) -> u8 {
                 enter = true
                 break
             },
+            // Not opcodes. With them the table is full and needs no range check.
+            0 => {
+                op = 255
+                break
+            },
+            255 => {
+                op = 254
+                break
+            },
             _ => { break },
         }
             }
             if !enter {
-                cx.sp = sp
-                cx.pc = pc
+                cx.sp = sp.to_u32()
+                cx.pc = pc.to_u32()
             }
         }
     }
