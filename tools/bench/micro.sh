@@ -7,8 +7,9 @@ runs=2; old=
 while getopts n:o: o; do case $o in n) runs=$OPTARG;; o) old=$OPTARG;; *) exit 2;; esac; done
 shift $((OPTIND - 1))
 mkdir -p logs/tmp/micro
-files=()
-run() { timeout 200 "$2" --std ref/quickjs/tests/microbench.js "${@:3}" >"logs/tmp/micro/$1.txt" 2>&1 </dev/null; files+=("logs/tmp/micro/$1.txt"); }
+files=(); top=$PWD
+# The benchmark writes a file into the current directory.
+run() { (cd logs/tmp/micro && timeout 200 "$top/$2" --std "$top/ref/quickjs/tests/microbench.js" "${@:3}" >"$1.txt" 2>&1 </dev/null); files+=("logs/tmp/micro/$1.txt"); }
 for ((k = 0; k < runs; k++)); do
   run blood.$k out/qjs "$@"
   run c.$k ref/quickjs/qjs "$@"

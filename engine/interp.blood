@@ -180,6 +180,29 @@ fn return_fast(mut cx: Rt, r1: Val) -> Val {
     cx.sp = cx.frames[top - 1].sp
     r
 }
+/// Arithmetic of the superinstructions: UNINIT when the operands are not simple.
+@inline(always)
+fn add_fast(a: Val, b: Val) -> Val {
+    if both_int(a, b) { mk_i64(a.as_int().to_i64() + b.as_int().to_i64()) } else if a.is_number() && b.is_number() { mk_f64(a.num() + b.num()) } else { UNINIT }
+}
+@inline(always)
+fn sub_fast(a: Val, b: Val) -> Val {
+    if both_int(a, b) { mk_i64(a.as_int().to_i64() - b.as_int().to_i64()) } else if a.is_number() && b.is_number() { mk_f64(a.num() - b.num()) } else { UNINIT }
+}
+@inline(always)
+fn mod_fast(a: Val, b: Val) -> Val {
+    if both_int(a, b) && a.as_int() >= 0 && b.as_int() > 0 { mk_int(a.as_int() % b.as_int()) } else { UNINIT }
+}
+@inline(always)
+fn and_fast(a: Val, b: Val) -> Val {
+    if both_int(a, b) { mk_int(a.as_int() & b.as_int()) } else { UNINIT }
+}
+/// 1: `a < b`; 0: not; 2: the operands are not simple.
+@inline(always)
+fn lt_fast(a: Val, b: Val) -> u8 {
+    if both_int(a, b) { if a.as_int() < b.as_int() { 1 } else { 0 } } else if a.is_number() && b.is_number() { if a.num() < b.num() { 1 } else { 0 } } else { 2 }
+}
+
 /// Runs opcodes of the top frame, and the bytecode functions it calls, until one comes up
 /// that can throw, run native code or need more stack. Stops before it and returns it: `cx.pc` is then at its operands. Returns 0 when it is time for
 /// `js_safepoint`. All that is slow or rare stays out of this function: it is the hot loop.
@@ -1126,8 +1149,553 @@ fn js_loop(mut cx: Rt) -> u8 {
                         enter = true
                         break
                     },
+                    XOP_v_v => {
+                        let b = code[pc].to_u64()
+                        s[sp] = s[(if (b & 4) == 0 { bp } else { ap }) + (b & 3)]
+                        s[sp + 1] = s[(if (b & 32) == 0 { bp } else { ap }) + (b >> 3 & 3)]
+                        pc += 1
+                        sp += 2
+                    },
+                    XOP_v_v_1 => {
+                        s[sp] = s[x_var(ap, bp, code[pc])]
+                        s[sp + 1] = s[x_var(ap, bp, code[pc + 1])]
+                        pc += 2
+                        sp += 2
+                    },
+                    XOP_v_v_2 => {
+                        s[sp] = s[x_var(ap, bp, code[pc])]
+                        s[sp + 1] = s[x_var(ap, bp, code[pc + 1])]
+                        pc += 3
+                        sp += 2
+                    },
+                    XOP_v_field => {
+                        let o = s[x_var(ap, bp, code[pc])]
+                        pc += 1
+                        let k = op_u32(code, pc)
+                        let v = ic_get(cx, k, o)
+                        if v.is_uninit() {
+                            v = ic_get_miss(mut cx, k, o)
+                            if v.is_uninit() {
+                                s[sp] = o
+                                sp += 1
+                                break
+                            }
+                        }
+                        pc += 4
+                        s[sp] = v
+                        sp += 1
+                    },
+                    XOP_v_field_1 => {
+                        let o = s[x_var(ap, bp, code[pc])]
+                        pc += 2
+                        let k = op_u32(code, pc)
+                        let v = ic_get(cx, k, o)
+                        if v.is_uninit() {
+                            v = ic_get_miss(mut cx, k, o)
+                            if v.is_uninit() {
+                                s[sp] = o
+                                sp += 1
+                                break
+                            }
+                        }
+                        pc += 4
+                        s[sp] = v
+                        sp += 1
+                    },
+                    XOP_v_field2 => {
+                        let o = s[x_var(ap, bp, code[pc])]
+                        pc += 1
+                        let k = op_u32(code, pc)
+                        let v = ic_get(cx, k, o)
+                        if v.is_uninit() {
+                            v = ic_get_miss(mut cx, k, o)
+                            if v.is_uninit() {
+                                s[sp] = o
+                                sp += 1
+                                break
+                            }
+                        }
+                        pc += 4
+                        s[sp] = o
+                        s[sp + 1] = v
+                        sp += 2
+                    },
+                    XOP_v_field2_1 => {
+                        let o = s[x_var(ap, bp, code[pc])]
+                        pc += 2
+                        let k = op_u32(code, pc)
+                        let v = ic_get(cx, k, o)
+                        if v.is_uninit() {
+                            v = ic_get_miss(mut cx, k, o)
+                            if v.is_uninit() {
+                                s[sp] = o
+                                sp += 1
+                                break
+                            }
+                        }
+                        pc += 4
+                        s[sp] = o
+                        s[sp + 1] = v
+                        sp += 2
+                    },
+                    XOP_v_lt => {
+                        let a = s[sp - 1]
+                        let b = s[x_var(ap, bp, code[pc])]
+                        pc += 1
+                        let t = lt_fast(a, b)
+                        if t == 2 {
+                            s[sp] = b
+                            sp += 1
+                            break
+                        }
+                        sp -= 1
+                        if code[pc] == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
+                            pc += if t == 1 { 2 } else { 1 + code[pc + 1].to_u64() }
+                        } else {
+                            s[sp] = mk_bool(t == 1)
+                            sp += 1
+                        }
+                    },
+                    XOP_v_lt_1 => {
+                        let a = s[sp - 1]
+                        let b = s[x_var(ap, bp, code[pc])]
+                        pc += 2
+                        let t = lt_fast(a, b)
+                        if t == 2 {
+                            s[sp] = b
+                            sp += 1
+                            break
+                        }
+                        sp -= 1
+                        if code[pc] == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
+                            pc += if t == 1 { 2 } else { 1 + code[pc + 1].to_u64() }
+                        } else {
+                            s[sp] = mk_bool(t == 1)
+                            sp += 1
+                        }
+                    },
+                    XOP_v_add => {
+                        let a = s[sp - 1]
+                        let b = s[x_var(ap, bp, code[pc])]
+                        pc += 1
+                        let r = add_fast(a, b)
+                        if r.is_uninit() {
+                            s[sp] = b
+                            sp += 1
+                            break
+                        }
+                        s[sp - 1] = r
+                    },
+                    XOP_v_add_1 => {
+                        let a = s[sp - 1]
+                        let b = s[x_var(ap, bp, code[pc])]
+                        pc += 2
+                        let r = add_fast(a, b)
+                        if r.is_uninit() {
+                            s[sp] = b
+                            sp += 1
+                            break
+                        }
+                        s[sp - 1] = r
+                    },
+                    XOP_v_sub => {
+                        let a = s[sp - 1]
+                        let b = s[x_var(ap, bp, code[pc])]
+                        pc += 1
+                        let r = sub_fast(a, b)
+                        if r.is_uninit() {
+                            s[sp] = b
+                            sp += 1
+                            break
+                        }
+                        s[sp - 1] = r
+                    },
+                    XOP_v_sub_1 => {
+                        let a = s[sp - 1]
+                        let b = s[x_var(ap, bp, code[pc])]
+                        pc += 2
+                        let r = sub_fast(a, b)
+                        if r.is_uninit() {
+                            s[sp] = b
+                            sp += 1
+                            break
+                        }
+                        s[sp - 1] = r
+                    },
+                    XOP_v_v_el => {
+                        let a = s[x_var(ap, bp, code[pc])]
+                        let b = s[x_var(ap, bp, code[pc + 1])]
+                        pc += 2
+                        let v = get_el_fast(cx, a, b)
+                        if v.is_uninit() {
+                            s[sp] = a
+                            s[sp + 1] = b
+                            sp += 2
+                            break
+                        }
+                        s[sp] = v
+                        sp += 1
+                    },
+                    XOP_v_v_el_1 => {
+                        let a = s[x_var(ap, bp, code[pc])]
+                        let b = s[x_var(ap, bp, code[pc + 1])]
+                        pc += 3
+                        let v = get_el_fast(cx, a, b)
+                        if v.is_uninit() {
+                            s[sp] = a
+                            s[sp + 1] = b
+                            sp += 2
+                            break
+                        }
+                        s[sp] = v
+                        sp += 1
+                    },
+                    XOP_v_v_el_2 => {
+                        let a = s[x_var(ap, bp, code[pc])]
+                        let b = s[x_var(ap, bp, code[pc + 1])]
+                        pc += 4
+                        let v = get_el_fast(cx, a, b)
+                        if v.is_uninit() {
+                            s[sp] = a
+                            s[sp + 1] = b
+                            sp += 2
+                            break
+                        }
+                        s[sp] = v
+                        sp += 1
+                    },
+                    XOP_v_v_lt => {
+                        let a = s[x_var(ap, bp, code[pc])]
+                        let b = s[x_var(ap, bp, code[pc + 1])]
+                        pc += 2
+                        let t = lt_fast(a, b)
+                        if t == 2 {
+                            s[sp] = a
+                            s[sp + 1] = b
+                            sp += 2
+                            break
+                        }
+                        if code[pc] == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
+                            pc += if t == 1 { 2 } else { 1 + code[pc + 1].to_u64() }
+                        } else {
+                            s[sp] = mk_bool(t == 1)
+                            sp += 1
+                        }
+                    },
+                    XOP_v_v_lt_1 => {
+                        let a = s[x_var(ap, bp, code[pc])]
+                        let b = s[x_var(ap, bp, code[pc + 1])]
+                        pc += 3
+                        let t = lt_fast(a, b)
+                        if t == 2 {
+                            s[sp] = a
+                            s[sp + 1] = b
+                            sp += 2
+                            break
+                        }
+                        if code[pc] == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
+                            pc += if t == 1 { 2 } else { 1 + code[pc + 1].to_u64() }
+                        } else {
+                            s[sp] = mk_bool(t == 1)
+                            sp += 1
+                        }
+                    },
+                    XOP_v_v_lt_2 => {
+                        let a = s[x_var(ap, bp, code[pc])]
+                        let b = s[x_var(ap, bp, code[pc + 1])]
+                        pc += 4
+                        let t = lt_fast(a, b)
+                        if t == 2 {
+                            s[sp] = a
+                            s[sp + 1] = b
+                            sp += 2
+                            break
+                        }
+                        if code[pc] == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
+                            pc += if t == 1 { 2 } else { 1 + code[pc + 1].to_u64() }
+                        } else {
+                            s[sp] = mk_bool(t == 1)
+                            sp += 1
+                        }
+                    },
+                    XOP_v_k_lt => {
+                        let a = s[x_var(ap, bp, code[pc])]
+                        let b = mk_int(op_i8(code, pc + 1))
+                        pc += 2
+                        let t = lt_fast(a, b)
+                        if t == 2 {
+                            s[sp] = a
+                            s[sp + 1] = b
+                            sp += 2
+                            break
+                        }
+                        if code[pc] == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
+                            pc += if t == 1 { 2 } else { 1 + code[pc + 1].to_u64() }
+                        } else {
+                            s[sp] = mk_bool(t == 1)
+                            sp += 1
+                        }
+                    },
+                    XOP_v_k_lt_1 => {
+                        let a = s[x_var(ap, bp, code[pc])]
+                        let b = mk_int(op_i8(code, pc + 1))
+                        pc += 3
+                        let t = lt_fast(a, b)
+                        if t == 2 {
+                            s[sp] = a
+                            s[sp + 1] = b
+                            sp += 2
+                            break
+                        }
+                        if code[pc] == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
+                            pc += if t == 1 { 2 } else { 1 + code[pc + 1].to_u64() }
+                        } else {
+                            s[sp] = mk_bool(t == 1)
+                            sp += 1
+                        }
+                    },
+                    XOP_v_k_lt_2 => {
+                        let a = s[x_var(ap, bp, code[pc])]
+                        let b = mk_int(op_i8(code, pc + 1))
+                        pc += 4
+                        let t = lt_fast(a, b)
+                        if t == 2 {
+                            s[sp] = a
+                            s[sp + 1] = b
+                            sp += 2
+                            break
+                        }
+                        if code[pc] == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
+                            pc += if t == 1 { 2 } else { 1 + code[pc + 1].to_u64() }
+                        } else {
+                            s[sp] = mk_bool(t == 1)
+                            sp += 1
+                        }
+                    },
+                    XOP_v_k16_lt => {
+                        let a = s[x_var(ap, bp, code[pc])]
+                        let b = mk_int(op_u16(code, pc + 1).to_u16().to_i16().to_i32())
+                        pc += 4
+                        let t = lt_fast(a, b)
+                        if t == 2 {
+                            s[sp] = a
+                            s[sp + 1] = b
+                            sp += 2
+                            break
+                        }
+                        if code[pc] == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
+                            pc += if t == 1 { 2 } else { 1 + code[pc + 1].to_u64() }
+                        } else {
+                            s[sp] = mk_bool(t == 1)
+                            sp += 1
+                        }
+                    },
+                    XOP_v_k16_lt_1 => {
+                        let a = s[x_var(ap, bp, code[pc])]
+                        let b = mk_int(op_u16(code, pc + 1).to_u16().to_i16().to_i32())
+                        pc += 5
+                        let t = lt_fast(a, b)
+                        if t == 2 {
+                            s[sp] = a
+                            s[sp + 1] = b
+                            sp += 2
+                            break
+                        }
+                        if code[pc] == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
+                            pc += if t == 1 { 2 } else { 1 + code[pc + 1].to_u64() }
+                        } else {
+                            s[sp] = mk_bool(t == 1)
+                            sp += 1
+                        }
+                    },
+                    XOP_v_k32_lt => {
+                        let a = s[x_var(ap, bp, code[pc])]
+                        let b = mk_int(op_u32(code, pc + 1).to_i32())
+                        pc += 6
+                        let t = lt_fast(a, b)
+                        if t == 2 {
+                            s[sp] = a
+                            s[sp + 1] = b
+                            sp += 2
+                            break
+                        }
+                        if code[pc] == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
+                            pc += if t == 1 { 2 } else { 1 + code[pc + 1].to_u64() }
+                        } else {
+                            s[sp] = mk_bool(t == 1)
+                            sp += 1
+                        }
+                    },
+                    XOP_v_k32_lt_1 => {
+                        let a = s[x_var(ap, bp, code[pc])]
+                        let b = mk_int(op_u32(code, pc + 1).to_i32())
+                        pc += 7
+                        let t = lt_fast(a, b)
+                        if t == 2 {
+                            s[sp] = a
+                            s[sp + 1] = b
+                            sp += 2
+                            break
+                        }
+                        if code[pc] == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
+                            pc += if t == 1 { 2 } else { 1 + code[pc + 1].to_u64() }
+                        } else {
+                            s[sp] = mk_bool(t == 1)
+                            sp += 1
+                        }
+                    },
+                    XOP_k_lt => {
+                        let a = s[sp - 1]
+                        let b = mk_int(op_i8(code, pc))
+                        pc += 1
+                        let t = lt_fast(a, b)
+                        if t == 2 {
+                            s[sp] = b
+                            sp += 1
+                            break
+                        }
+                        sp -= 1
+                        if code[pc] == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
+                            pc += if t == 1 { 2 } else { 1 + code[pc + 1].to_u64() }
+                        } else {
+                            s[sp] = mk_bool(t == 1)
+                            sp += 1
+                        }
+                    },
+                    XOP_k_lt_1 => {
+                        let a = s[sp - 1]
+                        let b = mk_int(op_i8(code, pc))
+                        pc += 2
+                        let t = lt_fast(a, b)
+                        if t == 2 {
+                            s[sp] = b
+                            sp += 1
+                            break
+                        }
+                        sp -= 1
+                        if code[pc] == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
+                            pc += if t == 1 { 2 } else { 1 + code[pc + 1].to_u64() }
+                        } else {
+                            s[sp] = mk_bool(t == 1)
+                            sp += 1
+                        }
+                    },
+                    XOP_k_add => {
+                        let a = s[sp - 1]
+                        let b = mk_int(op_i8(code, pc))
+                        pc += 1
+                        let r = add_fast(a, b)
+                        if r.is_uninit() {
+                            s[sp] = b
+                            sp += 1
+                            break
+                        }
+                        s[sp - 1] = r
+                    },
+                    XOP_k_add_1 => {
+                        let a = s[sp - 1]
+                        let b = mk_int(op_i8(code, pc))
+                        pc += 2
+                        let r = add_fast(a, b)
+                        if r.is_uninit() {
+                            s[sp] = b
+                            sp += 1
+                            break
+                        }
+                        s[sp - 1] = r
+                    },
+                    XOP_k_sub => {
+                        let a = s[sp - 1]
+                        let b = mk_int(op_i8(code, pc))
+                        pc += 1
+                        let r = sub_fast(a, b)
+                        if r.is_uninit() {
+                            s[sp] = b
+                            sp += 1
+                            break
+                        }
+                        s[sp - 1] = r
+                    },
+                    XOP_k_sub_1 => {
+                        let a = s[sp - 1]
+                        let b = mk_int(op_i8(code, pc))
+                        pc += 2
+                        let r = sub_fast(a, b)
+                        if r.is_uninit() {
+                            s[sp] = b
+                            sp += 1
+                            break
+                        }
+                        s[sp - 1] = r
+                    },
+                    XOP_k_mod => {
+                        let a = s[sp - 1]
+                        let b = mk_int(op_i8(code, pc))
+                        pc += 1
+                        let r = mod_fast(a, b)
+                        if r.is_uninit() {
+                            s[sp] = b
+                            sp += 1
+                            break
+                        }
+                        s[sp - 1] = r
+                    },
+                    XOP_k_mod_1 => {
+                        let a = s[sp - 1]
+                        let b = mk_int(op_i8(code, pc))
+                        pc += 2
+                        let r = mod_fast(a, b)
+                        if r.is_uninit() {
+                            s[sp] = b
+                            sp += 1
+                            break
+                        }
+                        s[sp - 1] = r
+                    },
+                    XOP_k_and => {
+                        let a = s[sp - 1]
+                        let b = mk_int(op_i8(code, pc))
+                        pc += 1
+                        let r = and_fast(a, b)
+                        if r.is_uninit() {
+                            s[sp] = b
+                            sp += 1
+                            break
+                        }
+                        s[sp - 1] = r
+                    },
+                    XOP_k_and_1 => {
+                        let a = s[sp - 1]
+                        let b = mk_int(op_i8(code, pc))
+                        pc += 2
+                        let r = and_fast(a, b)
+                        if r.is_uninit() {
+                            s[sp] = b
+                            sp += 1
+                            break
+                        }
+                        s[sp - 1] = r
+                    },
+                    XOP_k16_and => {
+                        let a = s[sp - 1]
+                        let b = mk_int(op_u16(code, pc).to_u16().to_i16().to_i32())
+                        pc += 3
+                        let r = and_fast(a, b)
+                        if r.is_uninit() {
+                            s[sp] = b
+                            sp += 1
+                            break
+                        }
+                        s[sp - 1] = r
+                    },
+                    OP_push_this => {
+                        let v = cx.frames[cx.frames.len() - 1].this
+                        if !v.is_obj() { break }
+                        s[sp] = v
+                        sp += 1
+                    },
                     // The unused numbers too: with 256 cases the jump needs no range check.
-                    0 | XOP_slow | 3 | 4 | 5 | 8 | 12 | 13 | 16 | 18 | 20 | 23 | 24 | 25 | 26 | 28 | 29 | 30 | 31 | 32 | 33 | 35 | 37 | 38 | 39 | 42 | 43 | 44 | 45 | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 59 | 60 | 64 | 65 | 66 | 69 | 71 | 72 | 74 | 75 | 76 | 77 | 78 | 79 | 80 | 81 | 82 | 83 | 84 | 107 | 108 | 109 | 110 | 111 | 112 | 113 | 114 | 115 | 116 | 117 | 118 | 119 | 120 | 121 | 122 | 123 | 124 | 125 | 126 | 127 | 128 | 129 | 130 | 131 | 132 | 133 | 134 | 135 | 136 | 137 | 149 | 150 | 151 | 157 | 165 | 166 | 175 | 176 | 177 | 178 | 179 | 180 | 181 | 182 | 195 | 208 | 209 | 250 | 251 | 252 | 253 | 254 => { break },
+                    0 | XOP_slow | 3 | 4 | 5 | 12 | 13 | 16 | 18 | 20 | 23 | 24 | 25 | 26 | 28 | 29 | 30 | 31 | 32 | 33 | 35 | 37 | 38 | 39 | 42 | 43 | 44 | 45 | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 59 | 60 | 64 | 65 | 66 | 69 | 71 | 72 | 133 | 134 | 135 | 136 | 137 | 149 | 150 | 151 | 157 | 165 | 166 | 175 | 176 | 177 | 178 | 179 | 180 | 181 | 182 | 195 | 208 | 209 | 250 | 251 | 252 | 253 | 254 => { break },
                 }
             }
             if !enter {

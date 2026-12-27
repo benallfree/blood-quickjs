@@ -7,7 +7,7 @@ namespace js
 pub const XOP_slow: u8 = 255
 
 /// 1: `js_loop` runs the simple cases of this opcode of `Rt.code`.
-const XOP_FAST: [u8; 256] = [0, 1, 1, 0, 0, 0, 1, 1, 0, 1, 1, 1, 0, 0, 1, 1, 0, 1, 0, 1, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 0, 0, 0, 1, 1, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0]
+const XOP_FAST: [u8; 256] = [0, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 0, 1, 0, 1, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 0, 0, 0, 1, 1, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0]
 
 /// The last result of a property lookup at one place in the bytecode.
 /// It holds for objects whose shape is `shape`. Shapes and prototypes that a cache relies on are
@@ -33,22 +33,185 @@ pub const IC_ABSENT: u8 = 2
 /// The shape of a prototype that a cache looked through; it is unlisted.
 pub const IC_PROTO: u8 = 4
 
+/// Superinstructions: sequences that begin with a push of a variable or small number, which cannot
+/// fail. `quicken` writes their operands over the bytes of the sequence, unless something jumps
+/// into it. The name tells the operands: `v` is a variable (`x_var`), `k` an int of 8 bits (`k16`,
+/// `k32`: more). A sequence has variants for its lengths, with consecutive numbers.
+/// Push two variables. 2 to 4 bytes; with 2, both are in one byte.
+pub const XOP_v_v: u8 = 107
+const XOP_v_v_1: u8 = 108
+const XOP_v_v_2: u8 = 109
+/// `v.name`. One or two bytes before the atom.
+pub const XOP_v_field: u8 = 110
+const XOP_v_field_1: u8 = 111
+/// The same, and keeps the object below the result.
+pub const XOP_v_field2: u8 = 112
+const XOP_v_field2_1: u8 = 113
+/// Operations with a variable on the right.
+pub const XOP_v_lt: u8 = 114
+const XOP_v_lt_1: u8 = 115
+pub const XOP_v_add: u8 = 116
+const XOP_v_add_1: u8 = 117
+pub const XOP_v_sub: u8 = 118
+const XOP_v_sub_1: u8 = 119
+/// `v[v]`. 3 to 5 bytes.
+pub const XOP_v_v_el: u8 = 120
+const XOP_v_v_el_1: u8 = 121
+const XOP_v_v_el_2: u8 = 122
+/// `v < v`
+pub const XOP_v_v_lt: u8 = 123
+const XOP_v_v_lt_1: u8 = 124
+const XOP_v_v_lt_2: u8 = 125
+/// `v < k`. 3 to 5 bytes, 5 and 6, 7 and 8.
+pub const XOP_v_k_lt: u8 = 126
+const XOP_v_k_lt_1: u8 = 127
+const XOP_v_k_lt_2: u8 = 128
+pub const XOP_v_k16_lt: u8 = 129
+const XOP_v_k16_lt_1: u8 = 130
+pub const XOP_v_k32_lt: u8 = 131
+const XOP_v_k32_lt_1: u8 = 132
+/// Operations with a number on the right. 2 and 3 bytes.
+pub const XOP_k_add: u8 = 74
+const XOP_k_add_1: u8 = 75
+pub const XOP_k_sub: u8 = 76
+const XOP_k_sub_1: u8 = 77
+pub const XOP_k_mod: u8 = 78
+const XOP_k_mod_1: u8 = 79
+pub const XOP_k_and: u8 = 80
+const XOP_k_and_1: u8 = 81
+pub const XOP_k_lt: u8 = 82
+const XOP_k_lt_1: u8 = 83
+/// `& k`, 4 bytes.
+pub const XOP_k16_and: u8 = 84
+
+/// Position on the VM stack of the variable in an operand byte: arguments have the high bit.
+@inline(always)
+@overflow(wrap)
+fn x_var(ap: u64, bp: u64, b: u8) -> u64 {
+    if b < 128 { bp + b.to_u64() } else { ap + (b & 127).to_u64() }
+}
+/// The operand byte of the variable that the instruction pushes; 255: none, or one with a large
+/// number.
+fn quick_var(code: [u8], pc: u64) -> u8 {
+    let op = code[pc]
+    if op >= OP_get_loc0 && op <= OP_get_loc3 { return op - OP_get_loc0 }
+    if op >= OP_get_arg0 && op <= OP_get_arg3 { return op - OP_get_arg0 + 128 }
+    if op == OP_get_loc8 && code[pc + 1] < 128 { return code[pc + 1] }
+    255
+}
+/// The int that the instruction pushes.
+fn quick_int(code: [u8], pc: u64) -> Option<i32> {
+    let op = code[pc]
+    if op >= OP_push_minus1 && op <= OP_push_7 { return .Some(op.to_i32() - OP_push_0.to_i32()) }
+    if op == OP_push_i8 { return .Some(op_i8(code, pc + 1)) }
+    if op == OP_push_i16 { return .Some(op_u16(code, pc + 1).to_u16().to_i16().to_i32()) }
+    if op == OP_push_i32 { return .Some(op_u32(code, pc + 1).to_i32()) }
+    .None
+}
+/// The superinstruction for the sequence at `pc`, its operands and its length; 0: none.
+/// `code` goes on with zeros past its end.
+fn quick_sequence(code: [u8], pc: u64) -> (u8, Vec<u8>, u64) {
+    let none: (u8, Vec<u8>, u64) = (0, [], 0)
+    let n1 = OPI_SIZE[code[pc]].to_u64()
+    let v = quick_var(code, pc)
+    let p2 = pc + n1
+    let op2 = code[p2]
+    let n2 = OPI_SIZE[op2].to_u64()
+    if v == 255 {
+        let .Some(k) = quick_int(code, pc) else { return none }
+        let b = k.to_u32()
+        if n1 == 3 && op2 == OP_and { return (XOP_k16_and, [b.to_u8(), (b >> 8).to_u8()], 4) }
+        if n1 > 2 { return none }
+        let x = match op2 {
+            OP_add => XOP_k_add,
+            OP_sub => XOP_k_sub,
+            OP_mod => XOP_k_mod,
+            OP_and => XOP_k_and,
+            OP_lt => XOP_k_lt,
+            _ => 0,
+        }
+        if x == 0 { return none }
+        return (x + (n1 - 1).to_u8(), [b.to_u8()], n1 + 1)
+    }
+    let long = (n1 - 1).to_u8()
+    match op2 {
+        OP_get_field => {
+            // The operand is the byte before the atom.
+            return (XOP_v_field + long, if n1 == 1 { [v] } else { [v, v] }, n1 + 1)
+        },
+        OP_get_field2 => { return (XOP_v_field2 + long, if n1 == 1 { [v] } else { [v, v] }, n1 + 1) },
+        OP_lt => { return (XOP_v_lt + long, [v], n1 + 1) },
+        OP_add => { return (XOP_v_add + long, [v], n1 + 1) },
+        OP_sub => { return (XOP_v_sub + long, [v], n1 + 1) },
+        _ => {},
+    }
+    let p3 = p2 + n2
+    let op3 = code[p3]
+    let n = n1 + n2
+    let w = quick_var(code, p2)
+    if w != 255 {
+        if op3 == OP_get_array_el { return (XOP_v_v_el + (n - 2).to_u8(), [v, w], n + 1) }
+        if op3 == OP_lt { return (XOP_v_v_lt + (n - 2).to_u8(), [v, w], n + 1) }
+        if n == 2 { return (XOP_v_v, [(v & 3) | (v >> 7 << 2) | (w & 3) << 3 | (w >> 7 << 5)], 2) }
+        return (XOP_v_v + (n - 2).to_u8(), [v, w], n)
+    }
+    if op3 == OP_lt && quick_int(code, p2) is .Some(k) {
+        let b = k.to_u32()
+        if n2 <= 2 { return (XOP_v_k_lt + (n - 2).to_u8(), [v, b.to_u8()], n + 1) }
+        if n2 == 3 { return (XOP_v_k16_lt + long, [v, b.to_u8(), (b >> 8).to_u8()], n + 1) }
+        return (XOP_v_k32_lt + long, [v, b.to_u8(), (b >> 8).to_u8(), (b >> 16).to_u8(), (b >> 24).to_u8()], n + 1)
+    }
+    none
+}
+
 /// Appends the code of a function, just added to `Rt.code`, to `Rt.xcode`.
 fn quicken(mut cx: Rt, code: [u8]) {
     let base = cx.xcode.len()
     push_slice(mut cx.xcode, code)
+    let targets = Vec.filled<bool>(code.len() + 1, false)
     let pc: u64 = 0
     while pc < code.len() {
         let op = code[pc]
+        let next = pc + OPI_SIZE[op].to_u64()
+        if next > code.len() { break }
         let at = base + pc
+        let to: i64 = -1
+        match OPI_FMT[op] {
+            FMT_label8 => { to = pc.to_i64() + 1 + op_i8(code, pc + 1).to_i64() },
+            FMT_label16 => { to = pc.to_i64() + 1 + op_u16(code, pc + 1).to_u16().to_i16().to_i64() },
+            FMT_label => { to = pc.to_i64() + 1 + op_u32(code, pc + 1).to_i32().to_i64() },
+            FMT_atom_label_u8 | FMT_atom_label_u16 => { to = pc.to_i64() + 5 + op_u32(code, pc + 5).to_i32().to_i64() },
+            _ => {},
+        }
+        if to >= 0 && to < code.len().to_i64() { targets[to.to_u64()] = true }
         if XOP_FAST[op] == 0 {
             cx.xcode[at] = XOP_slow
         } else if op == OP_get_field || op == OP_get_field2 || op == OP_put_field || op == OP_define_field {
             let k = cx.ics.len().to_u32()
-            cx.ics.push(Ic { atom: std.bytes.load_u32_le(code, pc + 1) })
+            cx.ics.push(Ic { atom: op_u32(code, pc + 1) })
             for i in 0..4 { cx.xcode[at + 1 + i] = (k >> (8 * i).to_u32()).to_u8() }
         }
-        pc += OPI_SIZE[op].to_u64()
+        pc = next
+    }
+    pc = 0
+    // Looking for the longest sequence must not run past the end.
+    let padded = Vec.with_capacity<u8>(code.len() + 16)
+    push_slice(mut padded, code)
+    for _ in 0..16 { padded.push(0) }
+    while pc < code.len() {
+        let q = quick_sequence(padded, pc)
+        let n = q.2
+        let ok = n != 0
+        for i in 1..n { if targets[pc + i] { ok = false } }
+        if ok {
+            cx.xcode[base + pc] = q.0
+            for i in 0..q.1.len() { cx.xcode[base + pc + 1 + i] = q.1[i] }
+            // An operand that stays belongs to the last instruction.
+            if q.0 >= XOP_v_field && q.0 < XOP_v_lt { n += 4 }
+            pc += n
+        } else {
+            pc += OPI_SIZE[code[pc]].to_u64()
+        }
     }
 }
 
