@@ -1,0 +1,391 @@
+namespace temporal
+
+/// ISO calendar, whatever `d.calendar` is.
+pub fn js_create_plaindatetime(mut cx: js.Rt, d: PlainDateTimeData) -> js.Val needs { js.Host } fails { js.Throw } {
+    let iso = d
+    iso.calendar = CAL_ISO8601
+    js_create_plaindatetime_with_calendar(mut cx, iso)?
+}
+fn js_create_plaindatetime_with_calendar2(mut cx: js.Rt, new_target: js.Val, d: PlainDateTimeData) -> js.Val needs { js.Host } fails { js.Throw } {
+    if !pdt_is_within_limits(d) { fail cx.range_error("PlainDateTime outside valid ISO range") }
+    new_plaindatetime(mut cx, new_target, d)?
+}
+pub fn js_create_plaindatetime_with_calendar(mut cx: js.Rt, d: PlainDateTimeData) -> js.Val needs { js.Host } fails { js.Throw } {
+    js_create_plaindatetime_with_calendar2(mut cx, js.UNDEFINED, d)?
+}
+
+/// The time in `f`, with 0 for absent fields.
+fn time_from_fields(mut cx: js.Rt, f: TIPreparedFields, overflow_constrain: bool) -> PlainTimeData fails { js.Throw } {
+    let t = PlainTimeData {}
+    merge_time_fields(mut t, f)
+    let c = constrain_time(t)
+    if overflow_constrain { return c }
+    if t.hour != c.hour { fail cx.range_error("invalid hour") }
+    if t.minute != c.minute { fail cx.range_error("invalid minute") }
+    if t.second != c.second { fail cx.range_error("invalid second") }
+    if t.millisecond != c.millisecond { fail cx.range_error("invalid millisecond") }
+    if t.microsecond != c.microsecond { fail cx.range_error("invalid microsecond") }
+    if t.nanosecond != c.nanosecond { fail cx.range_error("invalid nanosecond") }
+    t
+}
+fn ti_create_plaindatetime_from_fields(mut cx: js.Rt, mut fields: TIPreparedFields, overflow_constrain: bool) -> js.Val needs { js.Host } fails { js.Throw } {
+    let (year, month, day) = ti_resolve_date_from_fields(mut cx, mut fields, overflow_constrain, true)?
+    let t = time_from_fields(mut cx, fields, overflow_constrain)?
+    js_create_plaindatetime_with_calendar(mut cx, date_time(iso_date(fields.calendar, year, month, day), t))?
+}
+
+/// From -271821-04-19T00:00:00.000000001 to +275760-09-13T23:59:59.999999999.
+pub fn pdt_is_within_limits(d: PlainDateTimeData) -> bool {
+    if d.year < -271821 || d.year > 275760 { return false }
+    if d.year == -271821 {
+        if d.month < 4 || (d.month == 4 && d.day < 19) { return false }
+        if d.month == 4 && d.day == 19 && pt_to_nanoseconds(time_of(d)) == 0 { return false }
+    }
+    if d.year == 275760 && (d.month > 9 || (d.month == 9 && d.day > 13)) { return false }
+    true
+}
+
+fn js_plaindatetime_constructor(mut cx: js.Rt, new_target: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let year = required_integer(mut cx, cx.arg(args, 0))?
+    let month = required_integer(mut cx, cx.arg(args, 1))?
+    let day = required_integer(mut cx, cx.arg(args, 2))?
+    let hour = pt_to_integer_with_truncation(mut cx, cx.arg(args, 3))?
+    let minute = pt_to_integer_with_truncation(mut cx, cx.arg(args, 4))?
+    let second = pt_to_integer_with_truncation(mut cx, cx.arg(args, 5))?
+    let millisecond = pt_to_integer_with_truncation(mut cx, cx.arg(args, 6))?
+    let microsecond = pt_to_integer_with_truncation(mut cx, cx.arg(args, 7))?
+    let nanosecond = pt_to_integer_with_truncation(mut cx, cx.arg(args, 8))?
+    if !pd_is_valid_date(year, month, day) { fail cx.range_error("invalid PlainDateTime date") }
+    let t = PlainTimeData { hour: hour, minute: minute, second: second, millisecond: millisecond, microsecond: microsecond, nanosecond: nanosecond }
+    if !pt_is_valid_time(t) { fail cx.range_error("invalid PlainDateTime time") }
+    let calendar = if args.n > 9 { ti_validate_constructor_calendar(mut cx, cx.arg(args, 9))? } else { CAL_ISO8601 }
+    js_create_plaindatetime_with_calendar2(mut cx, new_target, date_time(PlainDateData { year: year, month: month, day: day, calendar: calendar }, t))?
+}
+
+fn this_plaindatetime(mut cx: js.Rt, this: js.Val) -> PlainDateTimeData fails { js.Throw } {
+    let .Some(s) = get_plaindatetime(cx, this) else { fail not_a(mut cx, "PlainDateTime") }
+    s
+}
+/// Magic of the getters of time fields; smaller ones are `DG_*`.
+const TG_HOUR: i32 = 20
+fn time_field(t: PlainTimeData, i: i32) -> js.Val {
+    js.mk_int(match i {
+        0 => t.hour
+        1 => t.minute
+        2 => t.second
+        3 => t.millisecond
+        4 => t.microsecond
+        _ => t.nanosecond
+    })
+}
+fn js_plaindatetime_get_field(mut cx: js.Rt, this: js.Val, magic: i32) -> js.Val fails { js.Throw } {
+    let s = this_plaindatetime(mut cx, this)?
+    if magic >= TG_HOUR { return time_field(time_of(s), magic - TG_HOUR) }
+    date_getter(mut cx, date_of(s), pdt_day_of_week(s.year, s.month, s.day), magic)
+}
+/// `js_plaindatetime_from` without options.
+fn to_plaindatetime(mut cx: js.Rt, v: js.Val) -> PlainDateTimeData needs { js.Host } fails { js.Throw } {
+    let o = js_plaindatetime_from(mut cx, v, js.UNDEFINED)?
+    get_plaindatetime(cx, o) ?? PlainDateTimeData {}
+}
+fn js_plaindatetime_equals(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = this_plaindatetime(mut cx, this)?
+    if is_plain_primitive(cx.arg(args, 0)) { fail cx.type_error("invalid PlainDateTime") }
+    let other = to_plaindatetime(mut cx, cx.arg(args, 0))?
+    js.mk_bool(s == other)
+}
+fn js_plaindatetime_compare(mut cx: js.Rt, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let a = to_plaindatetime(mut cx, cx.arg(args, 0))?
+    let b = to_plaindatetime(mut cx, cx.arg(args, 1))?
+    let c = cmp_date(date_of(a), date_of(b))
+    js.mk_int(if c != 0 { c } else { cmp64(pt_to_nanoseconds(time_of(a)), pt_to_nanoseconds(time_of(b))) })
+}
+
+fn js_plaindatetime_to_string(mut cx: js.Rt, this: js.Val, options: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
+    ti_validate_options_object(mut cx, options)?
+    let s = this_plaindatetime(mut cx, this)?
+    let calendar_name = 0
+    let po = PrecisionOptions {}
+    if options.is_obj() {
+        calendar_name = ti_get_calendar_name_option(mut cx, options)?
+        let digits = ti_get_fractional_second_digits_option(mut cx, options)?
+        po = read_precision(mut cx, options, digits)?
+    }
+    let ns = pt_to_nanoseconds(time_of(s))
+    let d = date_of(s)
+    if po.precision >= 0 && po.precision != 14 {
+        ns = ti_round_to_increment_as_if_positive(ns, precision_increment(po.precision), po.mode)
+        if ns >= NS_PER_DAY {
+            ns -= NS_PER_DAY
+            let (year, month, day) = pdt_balance_date_calendar(d.year, d.month, d.day + 1, CAL_ISO8601)
+            d = PlainDateData { year: year, month: month, day: day, calendar: d.calendar }
+        }
+        if is_iso_like(s.calendar) && !pdt_is_within_limits(date_time(d, pt_from_nanoseconds(ns))) { fail cx.range_error("PlainDateTime outside valid range") }
+    }
+    let out = ""
+    push_date(mut out, d.year, d.month, d.day)
+    out.push("T")
+    push_time_ns(mut out, ns, po.precision)
+    ti_append_calendar_annotation(mut out, s.calendar, calendar_name)
+    cx.str(out)
+}
+fn js_plaindatetime_to_locale_string(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    this_plaindatetime(mut cx, this)?
+    let list = arg_list(cx, args)
+    if ti_temporal_to_locale_string(mut cx, this, list, 0)? is .Some(v) { return v }
+    js_plaindatetime_to_string(mut cx, this, js.UNDEFINED)?
+}
+
+fn js_plaindatetime_with(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = this_plaindatetime(mut cx, this)?
+    let cal = s.calendar
+    let (orig_year, orig_month, day) = calendar_date(date_of(s))
+    let year = orig_year
+    let month = orig_month
+    let t = time_of(s)
+    let val = cx.arg(args, 0)
+    let _ = ti_is_partial_temporal_object(mut cx, val)?
+    let f = ti_prepare_calendar_fields(mut cx, val, TI_FIELDS_DATE | TI_FIELDS_TIME, 0, true, cal)?
+    let has_month = (f.present_mask & TI_FIELD_MONTH) != 0
+    let has_month_code = (f.present_mask & TI_FIELD_MONTH_CODE) != 0
+    if (f.present_mask & TI_FIELD_DAY) != 0 { day = f.day }
+    if has_month { month = f.month }
+    if (f.present_mask & TI_FIELD_YEAR) != 0 { year = f.year.to_i32() }
+    merge_time_fields(mut t, f)
+    let overflow_constrain = overflow_option(mut cx, cx.arg(args, 1))?
+    year = with_era_year(mut cx, cal, f, year)?
+    if has_month_code {
+        if is_iso_like(cal) {
+            if f.month_from_code < 1 || f.month_from_code > 12 || f.month_code_has_l { fail cx.range_error("monthCode is not valid for ISO 8601 calendar") }
+        } else if !ti_calendar_validate_month_code(cal, f.month_from_code, f.month_code_has_l) {
+            fail cx.range_error("monthCode is not valid for this calendar")
+        }
+        let resolved = ti_calendar_month_code_to_month(cal, year, f.month_from_code, f.month_code_has_l)
+        if has_month && resolved >= 0 && resolved != month { fail cx.range_error("month and monthCode must agree") }
+        if resolved < 0 { fail cx.range_error("monthCode is not valid for this calendar") }
+        month = resolved
+    } else if !has_month && year != orig_year {
+        let .Some(m) = month_in_year(cal, orig_year, orig_month, year, overflow_constrain) else { fail cx.range_error("invalid PlainDateTime date") }
+        month = m
+    }
+    let (m, d) = constrain_month_day(cal, year, month, day)
+    if !overflow_constrain && (m != month || d != day) { fail cx.range_error("invalid PlainDateTime date") }
+    if !pt_is_valid_time(t) {
+        if !overflow_constrain { fail cx.range_error("invalid PlainDateTime time") }
+        // An hour out of range moves the whole time to the end or start of the day.
+        t = if t.hour > 23 { pt_from_nanoseconds(NS_PER_DAY - 1) } else if t.hour < 0 { PlainTimeData {} } else { constrain_time(t) }
+    }
+    js_create_plaindatetime_with_calendar(mut cx, date_time(iso_date(cal, year, m, d), t))?
+}
+
+fn js_plaindatetime_add_subtract(mut cx: js.Rt, this: js.Val, args: js.Args, is_add: bool) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = this_plaindatetime(mut cx, this)?
+    let d = duration_argument(mut cx, cx.arg(args, 0))?
+    let overflow_constrain = overflow_option(mut cx, cx.arg(args, 1))?
+    let dur_ns = ti_duration_time_fields_to_ns(d)
+    let total = (if is_add { dur_ns } else { dur_ns.neg() }).addi(pt_to_nanoseconds(time_of(s)))
+    let (days, rem) = total.div_rem(i128(NS_PER_DAY))
+    let day_delta = days.i64()
+    let ns = rem.i64()
+    if ns < 0 {
+        day_delta -= 1
+        ns += NS_PER_DAY
+    }
+    let .Some(date) = add_to_calendar_date(date_of(s), d, if is_add { 1 } else { -1 }, day_delta, overflow_constrain) else { fail cx.range_error("invalid PlainDateTime") }
+    let r = date_time(date, pt_from_nanoseconds(ns))
+    if !pdt_is_within_limits(r) { fail cx.range_error("invalid PlainDateTime") }
+    js_create_plaindatetime_with_calendar(mut cx, r)?
+}
+
+fn js_plaindatetime_with_plain_time(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = this_plaindatetime(mut cx, this)?
+    let t = if cx.arg(args, 0).is_undef() { PlainTimeData {} } else { to_plaintime(mut cx, cx.arg(args, 0))? }
+    js_create_plaindatetime_with_calendar(mut cx, date_time(date_of(s), t))?
+}
+
+fn plaindatetime_difference(mut cx: js.Rt, this: js.Val, args: js.Args, is_until: bool) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = this_plaindatetime(mut cx, this)?
+    let other = to_plaindatetime(mut cx, cx.arg(args, 0))?
+    if s.calendar != other.calendar { fail cx.range_error("calendars must be the same") }
+    let o = difference_options(mut cx, cx.arg(args, 1))?
+    let smallest_unit = if o.smallest_unit == TI_UNIT_INVALID { TI_UNIT_NANOSECOND } else { o.smallest_unit }
+    let largest_unit = o.largest_unit
+    if largest_unit == TI_UNIT_INVALID || largest_unit == TI_UNIT_AUTO { largest_unit = if smallest_unit < TI_UNIT_DAY { smallest_unit } else { TI_UNIT_DAY } }
+    if largest_unit > smallest_unit { fail cx.range_error("largestUnit must be larger than smallestUnit") }
+    let maximum = unit_maximum(smallest_unit)
+    if maximum > 0 { check_increment(mut cx, o.increment, maximum, maximum - 1)? }
+
+    let diff = if !has_iso_months(s.calendar) && (largest_unit == TI_UNIT_YEAR || largest_unit == TI_UNIT_MONTH) {
+        ti_calendar_datetime_difference(s.calendar, in_calendar(s), in_calendar(other), largest_unit)
+    } else { ti_iso_datetime_difference(s, other, largest_unit) }
+    if smallest_unit != TI_UNIT_NANOSECOND || o.increment != 1 {
+        let mode = if is_until { o.mode } else { ti_negate_rounding_mode(o.mode) }
+        diff = ti_round_relative_duration_iso(mut cx, s, diff, largest_unit, smallest_unit, o.increment, mode, .None)?
+    }
+    ti_balance_time_duration(mut diff, largest_unit)
+    js_create_duration(mut cx, if is_until { diff } else { negate_duration(diff) })?
+}
+/// `d` with year, month and day of its calendar.
+fn in_calendar(d: PlainDateTimeData) -> PlainDateTimeData {
+    let (year, month, day) = calendar_date(date_of(d))
+    date_time(PlainDateData { year: year, month: month, day: day, calendar: d.calendar }, time_of(d))
+}
+
+fn js_plaindatetime_to_plain_date(mut cx: js.Rt, this: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = this_plaindatetime(mut cx, this)?
+    // The calendar is dropped.
+    js_create_plaindate(mut cx, s.year, s.month, s.day)?
+}
+fn js_plaindatetime_to_plain_time(mut cx: js.Rt, this: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = this_plaindatetime(mut cx, this)?
+    js_create_plaintime(mut cx, time_of(s))?
+}
+
+/// Unit, increment and mode of `round`.
+fn round_to_options(mut cx: js.Rt, arg: js.Val) -> DifferenceOptions needs { js.Host } fails { js.Throw } {
+    if arg.is_undef() { fail cx.type_error("roundTo is required") }
+    if !arg.is_str() && !arg.is_obj() { fail cx.type_error("roundTo must be an object or string") }
+    let unit = TI_UNIT_INVALID
+    let options = arg
+    if arg.is_str() {
+        unit = ti_string_to_unit(cx.text(arg))
+        if unit == TI_UNIT_INVALID { fail cx.range_error("invalid smallestUnit") }
+        options = js.js_new_object_proto(mut cx, js.NULL)
+    }
+    let increment = ti_get_rounding_increment_option(mut cx, options)?
+    let mode = ti_get_rounding_mode_option_default(mut cx, options, ROUND_HALF_EXPAND)?
+    if !arg.is_str() { unit = ti_parse_unit_option(mut cx, options, "smallestUnit", TI_UNIT_OPT_ALLOW_UNDEFINED, TI_UNIT_INVALID)? }
+    if unit == TI_UNIT_INVALID { fail cx.range_error("smallestUnit is required") }
+    if unit < TI_UNIT_DAY || unit > TI_UNIT_NANOSECOND { fail cx.range_error("invalid smallestUnit") }
+    let maximum: i64 = if unit == TI_UNIT_DAY { 1 } else { unit_maximum(unit) }
+    check_increment(mut cx, increment, maximum, if unit == TI_UNIT_DAY { 1 } else { maximum - 1 })?
+    DifferenceOptions { increment: increment, mode: mode, smallest_unit: unit }
+}
+fn unit_ns_or_day(unit: i32) -> i64 { if unit == TI_UNIT_DAY { NS_PER_DAY } else { ti_unit_to_ns(unit) } }
+fn js_plaindatetime_round(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = this_plaindatetime(mut cx, this)?
+    let o = round_to_options(mut cx, cx.arg(args, 0))?
+    // From year 1, so that an increment counts from there.
+    let ns = i128(pdt_to_ordinal_days(s.year, s.month, s.day)).muli(NS_PER_DAY).addi(pt_to_nanoseconds(time_of(s)))
+    let r = ti_round_to_increment_as_if_positive128(ns, i128(unit_ns_or_day(o.smallest_unit) * o.increment), o.mode)
+    // The calendar is dropped.
+    js_create_plaindatetime(mut cx, date_time_from_ns(r.sub(i128(EPOCH_ORDINAL).muli(NS_PER_DAY))))?
+}
+
+fn js_plaindatetime_with_calendar(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = this_plaindatetime(mut cx, this)?
+    s.calendar = ti_resolve_calendar_value(mut cx, cx.arg(args, 0))?
+    new_plaindatetime(mut cx, js.UNDEFINED, s)?
+}
+
+const DISAMBIGUATION: [str; 4] = ["earlier", "later", "compatible", "reject"]
+fn js_plaindatetime_to_zoned_date_time(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = this_plaindatetime(mut cx, this)?
+    let time_zone = cx.arg(args, 0)
+    if time_zone.is_obj() { time_zone = get_prop(mut cx, time_zone, "timeZone")? }
+    if !time_zone.is_str() { fail cx.type_error("unsupported time zone argument") }
+    let z = zone_of(mut cx, time_zone)?
+    let options = cx.arg(args, 1)
+    ti_validate_options_object(mut cx, options)?
+    let dis_idx = if options.is_obj() { ti_get_string_option(mut cx, options, "disambiguation", DISAMBIGUATION, 2)? } else { 2 }
+    let .Some(zone) = z else { fail cx.range_error("unsupported time zone") }
+    let ts = local_to_instant(mut cx, local_timespec(date_of(s), time_of(s)), zone, dis_idx)?
+    js_create_zoneddatetime(mut cx, ts, zone.name, s.calendar)?
+}
+
+fn js_plaindatetime_from(mut cx: js.Rt, val: js.Val, options: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
+    if val.is_obj() {
+        let copy: Option<PlainDateTimeData> = get_plaindatetime(cx, val)
+        if get_plaindate(cx, val) is .Some(d) { copy = .Some(date_time(d, PlainTimeData {})) }
+        if get_zoneddatetime(mut cx, val) is .Some(z) { copy = .Some(zoned_fixed_local(z)) }
+        if copy is .Some(d) {
+            let _ = overflow_option(mut cx, options)?
+            return js_create_plaindatetime_with_calendar(mut cx, d)?
+        }
+        let cal = ti_resolve_calendar_from_object(mut cx, val)?
+        let fields = ti_prepare_calendar_fields(mut cx, val, TI_FIELDS_DATE | TI_FIELDS_TIME, 0, false, cal)?
+        let overflow_constrain = overflow_option(mut cx, options)?
+        return ti_create_plaindatetime_from_fields(mut cx, mut fields, overflow_constrain)?
+    }
+    if val.is_str() {
+        let r = parse_date_string(mut cx, val, "PlainDateTime", false)?
+        let t = PlainTimeData { hour: r.hour, minute: r.minute, second: r.second, millisecond: r.millisecond, microsecond: r.microsecond, nanosecond: r.nanosecond }
+        if !pd_is_valid_date(r.year, r.month, r.day) || !pt_is_valid_time(t) { fail cx.range_error("invalid PlainDateTime") }
+        let _ = overflow_option(mut cx, options)?
+        return js_create_plaindatetime_with_calendar(mut cx, date_time(PlainDateData { year: r.year, month: r.month, day: r.day, calendar: r.calendar }, t))?
+    }
+    fail cx.type_error("unsupported argument type for Temporal.PlainDateTime.from")
+}
+
+const JS_PLAINDATETIME_PROTO_FUNCS: [js.Def; 39] = [
+    js.Def { name: "year", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_DATE_TIME + 1, magic: DG_YEAR }
+    js.Def { name: "month", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_DATE_TIME + 1, magic: DG_MONTH }
+    js.Def { name: "monthCode", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_DATE_TIME + 1, magic: DG_MONTH_CODE }
+    js.Def { name: "day", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_DATE_TIME + 1, magic: DG_DAY }
+    js.Def { name: "hour", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_DATE_TIME + 1, magic: TG_HOUR }
+    js.Def { name: "minute", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_DATE_TIME + 1, magic: TG_HOUR + 1 }
+    js.Def { name: "second", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_DATE_TIME + 1, magic: TG_HOUR + 2 }
+    js.Def { name: "millisecond", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_DATE_TIME + 1, magic: TG_HOUR + 3 }
+    js.Def { name: "microsecond", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_DATE_TIME + 1, magic: TG_HOUR + 4 }
+    js.Def { name: "nanosecond", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_DATE_TIME + 1, magic: TG_HOUR + 5 }
+    js.Def { name: "calendarId", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_DATE_TIME + 1, magic: DG_CALENDAR_ID }
+    js.Def { name: "era", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_DATE_TIME + 1, magic: DG_ERA }
+    js.Def { name: "eraYear", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_DATE_TIME + 1, magic: DG_ERA_YEAR }
+    js.Def { name: "inLeapYear", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_DATE_TIME + 1, magic: DG_IN_LEAP_YEAR }
+    js.Def { name: "daysInMonth", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_DATE_TIME + 1, magic: DG_DAYS_IN_MONTH }
+    js.Def { name: "daysInYear", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_DATE_TIME + 1, magic: DG_DAYS_IN_YEAR }
+    js.Def { name: "daysInWeek", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_DATE_TIME + 1, magic: DG_DAYS_IN_WEEK }
+    js.Def { name: "monthsInYear", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_DATE_TIME + 1, magic: DG_MONTHS_IN_YEAR }
+    js.Def { name: "dayOfYear", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_DATE_TIME + 1, magic: DG_DAY_OF_YEAR }
+    js.Def { name: "dayOfWeek", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_DATE_TIME + 1, magic: DG_DAY_OF_WEEK }
+    js.Def { name: "weekOfYear", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_DATE_TIME + 1, magic: DG_WEEK_OF_YEAR }
+    js.Def { name: "yearOfWeek", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_DATE_TIME + 1, magic: DG_YEAR_OF_WEEK }
+    js.Def { name: "equals", len: 1, id: FN_PLAIN_DATE_TIME + 2 }
+    js.Def { name: "toString", len: 0, id: FN_PLAIN_DATE_TIME + 3 }
+    js.Def { name: "toJSON", len: 0, id: FN_PLAIN_DATE_TIME + 4 }
+    js.Def { name: "toLocaleString", len: 0, id: FN_PLAIN_DATE_TIME + 5 }
+    js.Def { name: "add", len: 1, id: FN_PLAIN_DATE_TIME + 6, magic: 1 }
+    js.Def { name: "subtract", len: 1, id: FN_PLAIN_DATE_TIME + 6, magic: 0 }
+    js.Def { name: "until", len: 1, id: FN_PLAIN_DATE_TIME + 7, magic: 1 }
+    js.Def { name: "since", len: 1, id: FN_PLAIN_DATE_TIME + 7, magic: 0 }
+    js.Def { name: "round", len: 1, id: FN_PLAIN_DATE_TIME + 8 }
+    js.Def { name: "toPlainDate", len: 0, id: FN_PLAIN_DATE_TIME + 9 }
+    js.Def { name: "toPlainTime", len: 0, id: FN_PLAIN_DATE_TIME + 10 }
+    js.Def { name: "toZonedDateTime", len: 1, id: FN_PLAIN_DATE_TIME + 11 }
+    js.Def { name: "with", len: 1, id: FN_PLAIN_DATE_TIME + 12 }
+    js.Def { name: "withCalendar", len: 1, id: FN_PLAIN_DATE_TIME + 13 }
+    js.Def { name: "withPlainTime", len: 0, id: FN_PLAIN_DATE_TIME + 14 }
+    js.Def { name: "valueOf", len: 0, id: FN_PLAIN_DATE_TIME + 15 }
+    js.Def { name: "[Symbol.toStringTag]", kind: js.DEF_STR, flags: js.PF_CONFIGURABLE, s: "Temporal.PlainDateTime" }
+]
+const JS_PLAINDATETIME_STATIC_FUNCS: [js.Def; 2] = [
+    js.Def { name: "from", len: 1, id: FN_PLAIN_DATE_TIME + 16 }
+    js.Def { name: "compare", len: 2, id: FN_PLAIN_DATE_TIME + 17 }
+]
+pub fn plaindatetime_call(mut cx: js.Rt, i: u32, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    match i {
+        0 => js_plaindatetime_constructor(mut cx, this, args)?
+        1 => js_plaindatetime_get_field(mut cx, this, args.magic)?
+        2 => js_plaindatetime_equals(mut cx, this, args)?
+        3 => js_plaindatetime_to_string(mut cx, this, cx.arg(args, 0))?
+        4 => js_plaindatetime_to_string(mut cx, this, js.UNDEFINED)?
+        5 => js_plaindatetime_to_locale_string(mut cx, this, args)?
+        6 => js_plaindatetime_add_subtract(mut cx, this, args, args.magic != 0)?
+        7 => plaindatetime_difference(mut cx, this, args, args.magic != 0)?
+        8 => js_plaindatetime_round(mut cx, this, args)?
+        9 => js_plaindatetime_to_plain_date(mut cx, this)?
+        10 => js_plaindatetime_to_plain_time(mut cx, this)?
+        11 => js_plaindatetime_to_zoned_date_time(mut cx, this, args)?
+        12 => js_plaindatetime_with(mut cx, this, args)?
+        13 => js_plaindatetime_with_calendar(mut cx, this, args)?
+        14 => js_plaindatetime_with_plain_time(mut cx, this, args)?
+        15 => { fail cx.type_error("cannot compare Temporal.PlainDateTime with < or >") }
+        16 => js_plaindatetime_from(mut cx, cx.arg(args, 0), cx.arg(args, 1))?
+        17 => js_plaindatetime_compare(mut cx, args)?
+        _ => { fail unknown_function(mut cx) }
+    }
+}
+pub fn js_add_plaindatetime(mut cx: js.Rt, temporal_obj: js.Val) needs { js.Host } fails { js.Throw } {
+    let ctor = js.js_new_cconstructor(mut cx, CL_PLAIN_DATE_TIME, "PlainDateTime", FN_PLAIN_DATE_TIME, 3, js.CF_CTOR, 0, js.UNDEFINED, JS_PLAINDATETIME_STATIC_FUNCS, JS_PLAINDATETIME_PROTO_FUNCS, js.NEW_CTOR_NO_GLOBAL)
+    let _ = js.js_define_property_value_str(mut cx, temporal_obj, "PlainDateTime", ctor, js.PF_WRITABLE | js.PF_CONFIGURABLE)?
+}

@@ -1,0 +1,242 @@
+namespace temporal
+
+// Parts shared by PlainDate, PlainDateTime, PlainYearMonth, PlainMonthDay and ZonedDateTime.
+
+/// Year, month and day of the ISO date `d` in its calendar.
+fn calendar_date(d: PlainDateData) -> (i32, i32, i32) { ti_iso_to_calendar_date(d.calendar, d.year, d.month, d.day) }
+/// The ISO date of a calendar date.
+fn iso_date(cal: i32, year: i32, month: i32, day: i32) -> PlainDateData {
+    let (y, m, d) = ti_calendar_date_to_iso(cal, year, month, day) ?? (year, month, day)
+    PlainDateData { year: y, month: m, day: d, calendar: cal }
+}
+fn date_of(d: PlainDateTimeData) -> PlainDateData { PlainDateData { year: d.year, month: d.month, day: d.day, calendar: d.calendar } }
+fn date_time(d: PlainDateData, t: PlainTimeData) -> PlainDateTimeData {
+    PlainDateTimeData {
+        year: d.year, month: d.month, day: d.day
+        hour: t.hour, minute: t.minute, second: t.second, millisecond: t.millisecond, microsecond: t.microsecond, nanosecond: t.nanosecond
+        calendar: d.calendar
+    }
+}
+fn is_iso_like(cal: i32) -> bool { cal == CAL_ISO8601 || cal == CAL_GREGORY }
+fn is_lunisolar(cal: i32) -> bool { cal == CAL_CHINESE || cal == CAL_DANGI || cal == CAL_HEBREW }
+/// Year, month and day of an epoch day number from 1970, and the time `ns` after midnight.
+fn date_time_from_ns(ns: I128) -> PlainDateTimeData {
+    let ts = ti_ns_to_timespec(ns)
+    let d = ti_epoch_sec_to_date(ts.secs)
+    set_subsecond(mut d, ts.nsecs.to_i32())
+    d
+}
+fn set_subsecond(mut d: PlainDateTimeData, nsec: i32) {
+    d.millisecond = nsec / 1000000
+    d.microsecond = nsec % 1000000 / 1000
+    d.nanosecond = nsec % 1000
+}
+/// The date and time as seconds and nanoseconds from 1970, without an offset.
+fn local_timespec(d: PlainDateData, t: PlainTimeData) -> TimeSpec {
+    let secs = (pdt_to_ordinal_days(d.year, d.month, d.day) - EPOCH_ORDINAL) * 86400
+    TimeSpec {
+        secs: secs + t.hour.to_i64() * 3600 + t.minute.to_i64() * 60 + t.second.to_i64()
+        nsecs: (t.millisecond * 1000000 + t.microsecond * 1000 + t.nanosecond).to_u32()
+    }
+}
+
+/// 1 for Monday to 7.
+fn pd_day_of_week(year: i32, month: i32, day: i32) -> i32 {
+    let a = (14 - month) / 12
+    let y = year - a
+    let m = month + 12 * a - 2
+    let d = (day + y + floor_div32(y, 4) - floor_div32(y, 100) + floor_div32(y, 400) + 31 * m / 12) % 7
+    if d <= 0 { d + 7 } else { d }
+}
+/// `pd_day_of_week` with divisions rounded toward zero: wrong, even negative, before year 1.
+fn pdt_day_of_week(year: i32, month: i32, day: i32) -> i32 {
+    let a = (14 - month) / 12
+    let y = year - a
+    let m = month + 12 * a - 2
+    let d = (day + y + y / 4 - y / 100 + y / 400 + 31 * m / 12) % 7
+    if d == 0 { 7 } else { d }
+}
+/// Year and number of the ISO week of a date with that day of the week.
+fn iso_week(year: i32, month: i32, day: i32, day_of_week: i32) -> (i32, i32) {
+    let thursday = pd_day_of_year(year, month, day) + 4 - day_of_week
+    let y = year
+    let days = if pd_is_leap_year(y) { 366 } else { 365 }
+    if thursday <= 0 {
+        y = year - 1
+        thursday += if pd_is_leap_year(y) { 366 } else { 365 }
+    } else if thursday > days {
+        thursday -= days
+        y = year + 1
+    }
+    (y, (thursday - 1) / 7 + 1)
+}
+
+const DG_YEAR: i32 = 0
+const DG_MONTH: i32 = 1
+const DG_MONTH_CODE: i32 = 2
+const DG_DAY: i32 = 3
+const DG_CALENDAR_ID: i32 = 4
+const DG_ERA: i32 = 5
+const DG_ERA_YEAR: i32 = 6
+const DG_IN_LEAP_YEAR: i32 = 7
+const DG_DAYS_IN_MONTH: i32 = 8
+const DG_DAYS_IN_YEAR: i32 = 9
+const DG_DAYS_IN_WEEK: i32 = 10
+const DG_MONTHS_IN_YEAR: i32 = 11
+const DG_DAY_OF_YEAR: i32 = 12
+const DG_DAY_OF_WEEK: i32 = 13
+const DG_WEEK_OF_YEAR: i32 = 14
+const DG_YEAR_OF_WEEK: i32 = 15
+/// A getter that depends only on the date. `day_of_week` is that of the date.
+fn date_getter(mut cx: js.Rt, d: PlainDateData, day_of_week: i32, magic: i32) -> js.Val {
+    let cal = d.calendar
+    let (year, month, day) = calendar_date(d)
+    match magic {
+        DG_YEAR => js.mk_int(year)
+        DG_MONTH => js.mk_int(month)
+        DG_MONTH_CODE => ti_get_month_code(mut cx, cal, year, month)
+        DG_DAY => js.mk_int(day)
+        DG_CALENDAR_ID => cx.str(ti_calendar_enum_to_string(cal))
+        DG_ERA | DG_ERA_YEAR => {
+            let (era, era_year) = ti_calendar_era_and_era_year(cal, d.year, d.month, d.day, year)
+            if cal == CAL_ISO8601 || era == TI_ERA_UNKNOWN { js.UNDEFINED } else if magic == DG_ERA { cx.str(ti_era_to_string(era)) } else { js.mk_int(era_year) }
+        }
+        DG_IN_LEAP_YEAR => js.mk_bool(ti_calendar_is_leap_year(cal, year))
+        DG_DAYS_IN_MONTH => js.mk_int(ti_calendar_days_in_month(cal, year, month))
+        DG_DAYS_IN_YEAR => js.mk_int(ti_calendar_days_in_year(cal, year))
+        DG_DAYS_IN_WEEK => js.mk_int(7)
+        DG_MONTHS_IN_YEAR => js.mk_int(ti_calendar_months_in_year(cal, year))
+        DG_DAY_OF_YEAR => js.mk_int(ti_calendar_day_of_year(cal, year, month, day))
+        DG_DAY_OF_WEEK => js.mk_int(day_of_week)
+        _ => {
+            if cal != CAL_ISO8601 { return js.UNDEFINED }
+            let (week_year, week) = iso_week(d.year, d.month, d.day, day_of_week)
+            js.mk_int(if magic == DG_WEEK_OF_YEAR { week } else { week_year })
+        }
+    }
+}
+
+/// An argument no `from` accepts, which `equals` refuses with its own message.
+fn is_plain_primitive(v: js.Val) -> bool { v.is_number() || v.is_undef() || v.is_null() || v.is_bool() || v.is_bigint() }
+fn cmp_date(a: PlainDateData, b: PlainDateData) -> i32 {
+    if a.year != b.year { return if a.year < b.year { -1 } else { 1 } }
+    if a.month != b.month { return if a.month < b.month { -1 } else { 1 } }
+    if a.day != b.day { return if a.day < b.day { -1 } else { 1 } }
+    0
+}
+fn required_integer(mut cx: js.Rt, v: js.Val) -> i32 needs { js.Host } fails { js.Throw } {
+    if v.is_undef() { fail cx.range_error("value must be an integer") }
+    pt_to_integer_with_truncation(mut cx, v)?
+}
+
+/// The year of `with`: `year`, or the one that era and eraYear give.
+fn with_era_year(mut cx: js.Rt, cal: i32, f: TIPreparedFields, year: i32) -> i32 fails { js.Throw } {
+    if (f.present_mask & (TI_FIELD_ERA | TI_FIELD_ERA_YEAR)) == 0 { return year }
+    if !ti_calendar_requires_era(cal) { fail cx.type_error("era and eraYear are invalid for this calendar") }
+    if (f.present_mask & TI_FIELD_ERA) == 0 || (f.present_mask & TI_FIELD_ERA_YEAR) == 0 { fail cx.type_error("era and eraYear must both be present") }
+    if f.era == TI_ERA_UNKNOWN { fail cx.range_error("invalid era") }
+    let .Some(y) = ti_calendar_era_to_calendar_year(cal, f.era, f.era_year.to_i32()) else { fail cx.range_error("invalid era") }
+    if (f.present_mask & TI_FIELD_YEAR) != 0 && year != y { fail cx.range_error("year and era/eraYear must agree") }
+    y
+}
+/// The month of `year` with the month code that `from_month` has in `from_year`. None if there is none and
+/// the overflow option is "reject".
+fn month_in_year(cal: i32, from_year: i32, from_month: i32, year: i32, overflow_constrain: bool) -> Option<i32> {
+    let (mc, has_l) = ti_calendar_month_to_month_code(cal, from_year, from_month)
+    let month = ti_calendar_month_code_to_month(cal, year, mc, has_l)
+    if month < 0 {
+        if !overflow_constrain { return .None }
+        return .Some(ti_calendar_month_code_to_month(cal, year, mc, false))
+    }
+    if !overflow_constrain && ti_calendar_month_to_month_code(cal, year, month) != (mc, has_l) { return .None }
+    .Some(month)
+}
+/// Month and day set to the nearest valid ones of the year.
+fn constrain_month_day(cal: i32, year: i32, month: i32, day: i32) -> (i32, i32) {
+    let m = clamp32(month, 1, ti_calendar_months_in_year(cal, year))
+    (m, clamp32(day, 1, ti_calendar_days_in_month(cal, year, m)))
+}
+/// Adds the date units of `d` and `extra_days` to a calendar date. None where a month or day does not exist
+/// and the overflow option is "reject".
+@overflow(wrap)
+fn add_to_calendar_date(date: PlainDateData, d: DurationData, sign: i32, extra_days: i64, overflow_constrain: bool) -> Option<PlainDateData> {
+    let cal = date.calendar
+    let (y0, m0, day) = calendar_date(date)
+    let year = y0 + sign * d.years.to_i32()
+    let .Some(month) = month_in_year(cal, y0, m0, year, overflow_constrain) else { return .None }
+    let (y, m) = pdt_balance_month_calendar(year, month + sign * d.months.to_i32(), cal)
+    let dim = ti_calendar_days_in_month(cal, y, m)
+    if day > dim {
+        if !overflow_constrain { return .None }
+        day = dim
+    }
+    day += sign * (d.weeks * 7 + d.days).to_i32() + extra_days.to_i32()
+    let (ry, rm, rd) = pdt_balance_date_calendar(y, m, day, cal)
+    .Some(iso_date(cal, ry, rm, rd))
+}
+/// The duration argument of `add` and `subtract`.
+fn duration_argument(mut cx: js.Rt, v: js.Val) -> DurationData needs { js.Host } fails { js.Throw } {
+    let d = js_to_temporal_duration(mut cx, v)?
+    if duration_has_mixed_signs(d) { fail cx.range_error("mixed-sign duration not allowed") }
+    if duration_is_out_of_range(d) { fail cx.range_error("duration out of range") }
+    d
+}
+fn negate_duration(d: DurationData) -> DurationData {
+    DurationData {
+        years: -d.years, months: -d.months, weeks: -d.weeks, days: -d.days
+        hours: -d.hours, minutes: -d.minutes, seconds: -d.seconds, milliseconds: -d.milliseconds
+        microseconds: d.microseconds.neg(), nanoseconds: d.nanoseconds.neg()
+    }
+}
+
+/// The options of `until` and `since`, in the order they are read.
+struct DifferenceOptions {
+    largest_unit: i32 = -100
+    increment: i64 = 1
+    mode: i32 = 3
+    smallest_unit: i32 = -100
+}
+fn difference_options(mut cx: js.Rt, options: js.Val) -> DifferenceOptions needs { js.Host } fails { js.Throw } {
+    ti_validate_options_object(mut cx, options)?
+    if options.is_undef() { return DifferenceOptions {} }
+    let largest_unit = ti_parse_unit_option(mut cx, options, "largestUnit", TI_UNIT_OPT_ALLOW_UNDEFINED | TI_UNIT_OPT_ALLOW_AUTO, TI_UNIT_INVALID)?
+    let increment = ti_get_rounding_increment_option(mut cx, options)?
+    let mode = ti_get_rounding_mode_option_default(mut cx, options, ROUND_TRUNC)?
+    let smallest_unit = ti_parse_unit_option(mut cx, options, "smallestUnit", TI_UNIT_OPT_ALLOW_UNDEFINED, TI_UNIT_INVALID)?
+    DifferenceOptions { largest_unit: largest_unit, increment: increment, mode: mode, smallest_unit: smallest_unit }
+}
+
+/// A canonical time zone and its offset in nanoseconds, 0 for a named zone.
+struct Zone {
+    name: str = "UTC"
+    offset_ns: i64 = 0
+}
+/// None for a zone that has no canonical identifier.
+fn zone_of(mut cx: js.Rt, v: js.Val) -> Option<Zone> fails { js.Throw } {
+    let s = c_text(mut cx, v)
+    let .Some(offset_ns) = ti_parse_temporal_timezone_string(s) else { fail cx.range_error("invalid time zone") }
+    let .Some(name) = ti_canonicalize_timezone_identifier(s, offset_ns) else { return .None }
+    .Some(Zone { name: name, offset_ns: offset_ns })
+}
+/// The instant of a local time in a zone. `disambiguation` is earlier, later, compatible or reject.
+fn local_to_instant(mut cx: js.Rt, local: TimeSpec, zone: Zone, disambiguation: i32) -> TimeSpec fails { js.Throw } {
+    let id = ti_tz_find_id(zone.name)
+    if id < 0 { return ti_ns_to_timespec(ti_timespec_to_ns(local).subi(zone.offset_ns)) }
+    let .Some((utc_sec, _)) = ti_tz_local_to_utc(id, local.secs, disambiguation) else { fail cx.range_error("multiple instants found") }
+    TimeSpec { secs: utc_sec, nsecs: local.nsecs }
+}
+/// The local date and time of a ZonedDateTime, with offset 0 for a named zone.
+fn zoned_fixed_local(z: ZonedDateTimeData) -> PlainDateTimeData {
+    date_time_from_ns(ti_timespec_to_ns(z.ts).addi(ti_parse_temporal_timezone_string(z.time_zone) ?? 0))
+}
+
+/// A date string of `from`; `name` is the class for messages. Also checks the calendar.
+/// `year_month` allows a string without a day.
+fn parse_date_string(mut cx: js.Rt, v: js.Val, name: str, year_month: bool) -> TISODateTimeParseResult fails { js.Throw } {
+    let s = c_text(mut cx, v)
+    let .Some(r) = ti_parse_iso_datetime_string(s, TI_PARSE_DEFAULT) else { fail cx.range_error("invalid $name string") }
+    if !(r.has_date || (year_month && r.has_yearmonth)) || r.has_utc || (r.has_tz_offset && !r.has_time) { fail cx.range_error("invalid $name string") }
+    if !r.has_calendar { r.calendar = CAL_ISO8601 }
+    if r.calendar == CAL_UNKNOWN { fail cx.range_error("invalid calendar ID") }
+    r
+}

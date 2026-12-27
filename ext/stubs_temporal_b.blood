@@ -3,31 +3,6 @@ namespace temporal
 // Stubs of functions of files that are not ported yet. Delete a group when its file lands.
 fn todo(mut cx: js.Rt) -> js.Throw { cx.internal_error("not implemented") }
 
-// temporal_plaindate.blood (`pd_is_leap_year`, `pd_days_in_month`, `pd_is_valid_date` and `pd_day_of_year` are in temporal_core.blood)
-pub fn js_create_plaindate(mut cx: js.Rt, _year: i32, _month: i32, _day: i32) -> js.Val needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-pub fn js_create_plaindate_with_calendar(mut cx: js.Rt, _year: i32, _month: i32, _day: i32, _calendar: i32) -> js.Val needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-pub fn ti_create_plaindate_from_fields(mut cx: js.Rt, mut _fields: TIPreparedFields, _overflow_constrain: bool) -> js.Val needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-pub fn js_add_plaindate(mut _cx: js.Rt, _temporal_obj: js.Val) needs { js.Host } fails { js.Throw } {}
-pub fn plaindate_call(mut cx: js.Rt, _i: u32, _this: js.Val, _args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-
-// temporal_plaindatetime.blood
-/// ISO calendar, whatever `d.calendar` is.
-pub fn js_create_plaindatetime(mut cx: js.Rt, _d: PlainDateTimeData) -> js.Val needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-pub fn js_create_plaindatetime_with_calendar(mut cx: js.Rt, _d: PlainDateTimeData) -> js.Val needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-pub fn pdt_is_within_limits(_d: PlainDateTimeData) -> bool { true }
-pub fn js_add_plaindatetime(mut _cx: js.Rt, _temporal_obj: js.Val) needs { js.Host } fails { js.Throw } {}
-pub fn plaindatetime_call(mut cx: js.Rt, _i: u32, _this: js.Val, _args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-
-// temporal_plainyearmonth.blood
-pub fn js_create_plainyearmonth_with_calendar(mut cx: js.Rt, _year: i32, _month: i32, _reference_iso_day: i32, _calendar: i32) -> js.Val needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-pub fn js_add_plainyearmonth(mut _cx: js.Rt, _temporal_obj: js.Val) needs { js.Host } fails { js.Throw } {}
-pub fn plainyearmonth_call(mut cx: js.Rt, _i: u32, _this: js.Val, _args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-
-// temporal_plainmonthday.blood
-pub fn js_create_plainmonthday_with_calendar(mut cx: js.Rt, _iso_year: i32, _iso_month: i32, _iso_day: i32, _calendar: i32) -> js.Val needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-pub fn js_add_plainmonthday(mut _cx: js.Rt, _temporal_obj: js.Val) needs { js.Host } fails { js.Throw } {}
-pub fn plainmonthday_call(mut cx: js.Rt, _i: u32, _this: js.Val, _args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-
 // temporal_zoneddatetime.blood
 pub fn js_create_zoneddatetime(mut cx: js.Rt, _ts: TimeSpec, _time_zone: str, _calendar: i32) -> js.Val needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
 pub fn js_zoneddatetime_from(mut cx: js.Rt, _this: js.Val, _args: [js.Val]) -> js.Val needs { js.Host } fails { js.Throw } { fail todo(mut cx) }

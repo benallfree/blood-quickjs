@@ -1,0 +1,270 @@
+namespace temporal
+
+const TI_FIELDS_YEAR_MONTH: u32 = 0x7
+
+fn pym_is_valid_year_month(year: i32, month: i32) -> bool {
+    month >= 1 && month <= 12 && (year > -271821 || (year == -271821 && month >= 4)) && (year < 275760 || (year == 275760 && month <= 9))
+}
+/// `d` is the ISO date of the first day of the month.
+fn js_create_plainyearmonth_with_calendar2(mut cx: js.Rt, new_target: js.Val, d: PlainDateData) -> js.Val needs { js.Host } fails { js.Throw } {
+    if !pym_is_valid_year_month(d.year, d.month) { fail cx.range_error("invalid PlainYearMonth") }
+    new_plainyearmonth(mut cx, new_target, d)?
+}
+pub fn js_create_plainyearmonth_with_calendar(mut cx: js.Rt, year: i32, month: i32, reference_iso_day: i32, calendar: i32) -> js.Val needs { js.Host } fails { js.Throw } {
+    js_create_plainyearmonth_with_calendar2(mut cx, js.UNDEFINED, PlainDateData { year: year, month: month, day: reference_iso_day, calendar: calendar })?
+}
+fn ti_create_plainyearmonth_from_fields(mut cx: js.Rt, mut fields: TIPreparedFields, overflow_constrain: bool) -> js.Val needs { js.Host } fails { js.Throw } {
+    let cal = fields.calendar
+    let (year, month, _) = ti_resolve_date_from_fields(mut cx, mut fields, overflow_constrain, false)?
+    if !is_iso_like(cal) && (fields.present_mask & TI_FIELD_MONTH_CODE) != 0 && fields.month_code_has_l {
+        let (_, has_l) = ti_calendar_month_to_month_code(cal, year, month)
+        if !has_l {
+            if !overflow_constrain { fail cx.range_error("invalid PlainYearMonth") }
+            if cal == CAL_CHINESE || cal == CAL_DANGI { month = fields.month_from_code }
+        }
+    }
+    js_create_plainyearmonth_with_calendar2(mut cx, js.UNDEFINED, iso_date(cal, year, month, 1))?
+}
+
+fn js_plainyearmonth_constructor(mut cx: js.Rt, new_target: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let year = required_integer(mut cx, cx.arg(args, 0))?
+    let month = required_integer(mut cx, cx.arg(args, 1))?
+    if !pym_is_valid_year_month(year, month) { fail cx.range_error("invalid PlainYearMonth") }
+    let calendar = if args.n > 2 { ti_validate_constructor_calendar(mut cx, cx.arg(args, 2))? } else { CAL_ISO8601 }
+    let day = if cx.arg(args, 3).is_undef() { 1 } else { required_integer(mut cx, cx.arg(args, 3))? }
+    if day < 1 || day > pd_days_in_month(year, month) { fail cx.range_error("invalid PlainYearMonth") }
+    js_create_plainyearmonth_with_calendar2(mut cx, new_target, PlainDateData { year: year, month: month, day: day, calendar: calendar })?
+}
+
+fn this_plainyearmonth(mut cx: js.Rt, this: js.Val) -> PlainDateData fails { js.Throw } {
+    let .Some(s) = get_plainyearmonth(cx, this) else { fail not_a(mut cx, "PlainYearMonth") }
+    s
+}
+/// Magic of the getters of the reference year and day; smaller ones are `DG_*`.
+const RG_ISO_DAY: i32 = 30
+const RG_ISO_YEAR: i32 = 31
+fn js_plainyearmonth_get_field(mut cx: js.Rt, this: js.Val, magic: i32) -> js.Val fails { js.Throw } {
+    let s = this_plainyearmonth(mut cx, this)?
+    if magic == RG_ISO_DAY { return js.mk_int(s.day) }
+    date_getter(mut cx, s, pdt_day_of_week(s.year, s.month, s.day), magic)
+}
+/// `js_plainyearmonth_from` without options.
+fn to_plainyearmonth(mut cx: js.Rt, v: js.Val) -> PlainDateData needs { js.Host } fails { js.Throw } {
+    let o = js_plainyearmonth_from(mut cx, v, js.UNDEFINED)?
+    get_plainyearmonth(cx, o) ?? PlainDateData {}
+}
+fn js_plainyearmonth_equals(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = this_plainyearmonth(mut cx, this)?
+    let other = to_plainyearmonth(mut cx, cx.arg(args, 0))?
+    js.mk_bool(s == other)
+}
+fn js_plainyearmonth_compare(mut cx: js.Rt, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let a = to_plainyearmonth(mut cx, cx.arg(args, 0))?
+    let b = to_plainyearmonth(mut cx, cx.arg(args, 1))?
+    js.mk_int(cmp_date(a, b))
+}
+
+fn js_plainyearmonth_to_string(mut cx: js.Rt, this: js.Val, options: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
+    ti_validate_options_object(mut cx, options)?
+    let s = this_plainyearmonth(mut cx, this)?
+    let calendar_name = if options.is_undef() { 0 } else { ti_get_calendar_name_option(mut cx, options)? }
+    let out = ""
+    push_year(mut out, s.year.to_i64())
+    out.push("-")
+    push_pad(mut out, s.month.to_i64(), 2)
+    if calendar_name == 1 || calendar_name == 2 || s.calendar != CAL_ISO8601 {
+        out.push("-")
+        push_pad(mut out, s.day.to_i64(), 2)
+    }
+    ti_append_calendar_annotation(mut out, s.calendar, calendar_name)
+    cx.str(out)
+}
+fn js_plainyearmonth_to_locale_string(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    this_plainyearmonth(mut cx, this)?
+    let list = arg_list(cx, args)
+    if ti_temporal_to_locale_string(mut cx, this, list, 1)? is .Some(v) { return v }
+    js_plainyearmonth_to_string(mut cx, this, js.UNDEFINED)?
+}
+
+fn js_plainyearmonth_with(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = this_plainyearmonth(mut cx, this)?
+    let cal = s.calendar
+    let (orig_year, orig_month, _) = calendar_date(s)
+    let year = orig_year
+    let month = orig_month
+    let _ = ti_is_partial_temporal_object(mut cx, cx.arg(args, 0))?
+    let f = ti_prepare_calendar_fields(mut cx, cx.arg(args, 0), TI_FIELDS_YEAR_MONTH, 0, true, cal)?
+    let has_month = (f.present_mask & TI_FIELD_MONTH) != 0
+    if has_month { month = f.month }
+    if (f.present_mask & TI_FIELD_YEAR) != 0 { year = f.year.to_i32() }
+    let overflow_constrain = overflow_option(mut cx, cx.arg(args, 1))?
+    year = with_era_year(mut cx, cal, f, year)?
+    if (f.present_mask & TI_FIELD_MONTH_CODE) != 0 {
+        if !ti_calendar_validate_month_code(cal, f.month_from_code, f.month_code_has_l) { fail cx.range_error("monthCode is not valid for this calendar") }
+        let resolved = ti_calendar_month_code_to_month(cal, year, f.month_from_code, f.month_code_has_l)
+        if has_month && resolved >= 0 && resolved != month { fail cx.range_error("month and monthCode must agree") }
+        if resolved < 0 { fail cx.range_error("monthCode is not valid for this calendar") }
+        month = resolved
+    } else if !has_month && year != orig_year {
+        let .Some(m) = month_in_year(cal, orig_year, orig_month, year, overflow_constrain) else { fail cx.range_error("invalid PlainYearMonth") }
+        month = m
+    }
+    let m = clamp32(month, 1, ti_calendar_months_in_year(cal, year))
+    if !overflow_constrain && m != month { fail cx.range_error("invalid PlainYearMonth") }
+    js_create_plainyearmonth_with_calendar2(mut cx, js.UNDEFINED, iso_date(cal, year, m, 1))?
+}
+
+fn pym_duration_has_lower_units(d: DurationData) -> bool {
+    d.weeks != 0 || d.days != 0 || d.hours != 0 || d.minutes != 0 || d.seconds != 0 || d.milliseconds != 0 || !d.microseconds.is_zero() || !d.nanoseconds.is_zero()
+}
+fn js_plainyearmonth_add_subtract(mut cx: js.Rt, this: js.Val, args: js.Args, is_add: bool) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = this_plainyearmonth(mut cx, this)?
+    let d = js_to_temporal_duration(mut cx, cx.arg(args, 0))?
+    let overflow_constrain = overflow_option(mut cx, cx.arg(args, 1))?
+    if duration_has_mixed_signs(d) { fail cx.range_error("mixed-sign duration not allowed") }
+    if duration_is_out_of_range(d) { fail cx.range_error("duration out of range") }
+    if pym_duration_has_lower_units(d) { fail cx.range_error("duration contains units smaller than months") }
+    if !ti_is_date_within_iso_limits(s.year, s.month, s.day) { fail cx.range_error("invalid PlainYearMonth") }
+    let .Some(r) = add_to_calendar_date(s, d, if is_add { 1 } else { -1 }, 0, overflow_constrain) else { fail cx.range_error("invalid PlainYearMonth") }
+    js_create_plainyearmonth_with_calendar2(mut cx, js.UNDEFINED, r)?
+}
+
+fn js_plainyearmonth_difference(mut cx: js.Rt, this: js.Val, args: js.Args, is_until: bool) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = this_plainyearmonth(mut cx, this)?
+    let cal = s.calendar
+    let other = to_plainyearmonth(mut cx, cx.arg(args, 0))?
+    if cal != other.calendar { fail cx.range_error("calendars must be the same") }
+    let (sy, sm, _) = calendar_date(s)
+    let (oy, om, _) = calendar_date(other)
+    s.day = 1
+    other.day = 1
+    if (oy - sy).to_i64() * 12 + (om - sm).to_i64() != 0 {
+        for d in [s, other] {
+            let days = pdt_to_ordinal_days(d.year, d.month, 1) - EPOCH_ORDINAL
+            if days < -100000001 || days > 100000001 { fail cx.range_error("outside representable range") }
+        }
+    }
+    let o = difference_options(mut cx, cx.arg(args, 1))?
+    if o.largest_unit > TI_UNIT_MONTH { fail cx.range_error("invalid largestUnit") }
+    if o.smallest_unit > TI_UNIT_MONTH { fail cx.range_error("invalid smallestUnit") }
+    let largest_unit = if o.largest_unit == TI_UNIT_INVALID || o.largest_unit == TI_UNIT_AUTO { TI_UNIT_YEAR } else { o.largest_unit }
+    let smallest_unit = if o.smallest_unit == TI_UNIT_INVALID { TI_UNIT_MONTH } else { o.smallest_unit }
+    if smallest_unit < largest_unit { fail cx.range_error("invalid unit combination") }
+
+    let (years, months, _, _) = if is_lunisolar(cal) {
+        let (s_mc, s_has_l) = ti_calendar_month_to_month_code(cal, sy, sm)
+        let (o_mc, o_has_l) = ti_calendar_month_to_month_code(cal, oy, om)
+        ti_calendar_date_until_with_monthcode(cal, sy, sm, 1, s_mc, true, s_has_l, oy, om, 1, o_mc, true, o_has_l, largest_unit)
+    } else if !is_iso_like(cal) {
+        ti_calendar_date_until(cal, sy, sm, 1, oy, om, 1, largest_unit)
+    } else {
+        ti_iso_calendar_date_until(s.year, s.month, 1, other.year, other.month, 1, largest_unit)
+    }
+    let d = DurationData { years: years, months: months }
+    if smallest_unit != TI_UNIT_MONTH || o.increment != 1 {
+        let mode = if is_until { o.mode } else { ti_negate_rounding_mode(o.mode) }
+        let (y, m, w, days) = ti_round_iso_date_duration(mut cx, s, other, 0, 0, years, months, 0, 0, largest_unit, smallest_unit, o.increment, mode, true, false)?
+        d = DurationData { years: y, months: m, weeks: w, days: days }
+    }
+    if !is_until {
+        d.years = -d.years
+        d.months = -d.months
+    }
+    js_create_duration(mut cx, d)?
+}
+
+fn js_plainyearmonth_to_plain_date(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = this_plainyearmonth(mut cx, this)?
+    if !cx.arg(args, 0).is_obj() { fail cx.type_error("toPlainDate argument must be an object") }
+    let overflow_constrain = overflow_option(mut cx, cx.arg(args, 1))?
+    let v = get_prop(mut cx, cx.arg(args, 0), "day")?
+    if v.is_undef() { fail cx.type_error("missing required property day") }
+    let f = js.js_to_float64(mut cx, v)?
+    if !std.f64.is_finite(f) { fail cx.range_error("invalid day") }
+    let (year, month, _) = calendar_date(s)
+    let day = clamp32(f.to_i32(), 1, ti_calendar_days_in_month(s.calendar, year, month))
+    if !overflow_constrain && day != f.to_i32() { fail cx.range_error("invalid PlainDate") }
+    js_create_plaindate2(mut cx, js.UNDEFINED, iso_date(s.calendar, year, month, day))?
+}
+
+fn js_plainyearmonth_from(mut cx: js.Rt, val: js.Val, options: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
+    if val.is_obj() {
+        if get_plainyearmonth(cx, val) is .Some(s) {
+            let _ = overflow_option(mut cx, options)?
+            return js_create_plainyearmonth_with_calendar2(mut cx, js.UNDEFINED, s)?
+        }
+        let cal = ti_resolve_calendar_from_object(mut cx, val)?
+        let fields = ti_prepare_calendar_fields(mut cx, val, TI_FIELDS_YEAR_MONTH, 0, false, cal)?
+        let overflow_constrain = overflow_option(mut cx, options)?
+        return ti_create_plainyearmonth_from_fields(mut cx, mut fields, overflow_constrain)?
+    }
+    if val.is_str() {
+        let r = parse_date_string(mut cx, val, "PlainYearMonth", true)?
+        let cal = r.calendar
+        if !pym_is_valid_year_month(r.year, r.month) { fail cx.range_error("invalid PlainYearMonth") }
+        if !r.has_date && cal != CAL_ISO8601 { fail cx.range_error("invalid PlainYearMonth string") }
+        let _ = overflow_option(mut cx, options)?
+        if is_iso_like(cal) { return js_create_plainyearmonth_with_calendar(mut cx, r.year, r.month, 1, cal)? }
+        let (year, month, _) = ti_iso_to_calendar_date(cal, r.year, r.month, r.day)
+        let .Some((y, m, d)) = ti_calendar_date_to_iso(cal, year, month, 1) else { fail cx.range_error("invalid PlainYearMonth") }
+        return js_create_plainyearmonth_with_calendar(mut cx, y, m, d, cal)?
+    }
+    fail cx.type_error("unsupported argument type for Temporal.PlainYearMonth.from")
+}
+
+const JS_PLAINYEARMONTH_PROTO_FUNCS: [js.Def; 28] = [
+    js.Def { name: "year", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_YEAR_MONTH + 1, magic: DG_YEAR }
+    js.Def { name: "month", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_YEAR_MONTH + 1, magic: DG_MONTH }
+    js.Def { name: "monthCode", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_YEAR_MONTH + 1, magic: DG_MONTH_CODE }
+    js.Def { name: "calendarId", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_YEAR_MONTH + 1, magic: DG_CALENDAR_ID }
+    js.Def { name: "daysInMonth", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_YEAR_MONTH + 1, magic: DG_DAYS_IN_MONTH }
+    js.Def { name: "daysInYear", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_YEAR_MONTH + 1, magic: DG_DAYS_IN_YEAR }
+    js.Def { name: "inLeapYear", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_YEAR_MONTH + 1, magic: DG_IN_LEAP_YEAR }
+    js.Def { name: "monthsInYear", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_YEAR_MONTH + 1, magic: DG_MONTHS_IN_YEAR }
+    js.Def { name: "referenceISODay", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_YEAR_MONTH + 1, magic: RG_ISO_DAY }
+    js.Def { name: "era", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_YEAR_MONTH + 1, magic: DG_ERA }
+    js.Def { name: "eraYear", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_YEAR_MONTH + 1, magic: DG_ERA_YEAR }
+    js.Def { name: "daysInWeek", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_YEAR_MONTH + 1, magic: DG_DAYS_IN_WEEK }
+    js.Def { name: "dayOfWeek", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_YEAR_MONTH + 1, magic: DG_DAY_OF_WEEK }
+    js.Def { name: "dayOfYear", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_YEAR_MONTH + 1, magic: DG_DAY_OF_YEAR }
+    js.Def { name: "weekOfYear", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_YEAR_MONTH + 1, magic: DG_WEEK_OF_YEAR }
+    js.Def { name: "yearOfWeek", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_YEAR_MONTH + 1, magic: DG_YEAR_OF_WEEK }
+    js.Def { name: "add", len: 1, id: FN_PLAIN_YEAR_MONTH + 2, magic: 1 }
+    js.Def { name: "subtract", len: 1, id: FN_PLAIN_YEAR_MONTH + 2, magic: 0 }
+    js.Def { name: "until", len: 1, id: FN_PLAIN_YEAR_MONTH + 3, magic: 1 }
+    js.Def { name: "since", len: 1, id: FN_PLAIN_YEAR_MONTH + 3, magic: 0 }
+    js.Def { name: "equals", len: 1, id: FN_PLAIN_YEAR_MONTH + 4 }
+    js.Def { name: "toString", len: 0, id: FN_PLAIN_YEAR_MONTH + 5 }
+    js.Def { name: "toJSON", len: 0, id: FN_PLAIN_YEAR_MONTH + 6 }
+    js.Def { name: "toLocaleString", len: 0, id: FN_PLAIN_YEAR_MONTH + 7 }
+    js.Def { name: "toPlainDate", len: 1, id: FN_PLAIN_YEAR_MONTH + 8 }
+    js.Def { name: "with", len: 1, id: FN_PLAIN_YEAR_MONTH + 9 }
+    js.Def { name: "valueOf", len: 0, id: FN_PLAIN_YEAR_MONTH + 10 }
+    js.Def { name: "[Symbol.toStringTag]", kind: js.DEF_STR, flags: js.PF_CONFIGURABLE, s: "Temporal.PlainYearMonth" }
+]
+const JS_PLAINYEARMONTH_STATIC_FUNCS: [js.Def; 2] = [
+    js.Def { name: "from", len: 1, id: FN_PLAIN_YEAR_MONTH + 11 }
+    js.Def { name: "compare", len: 2, id: FN_PLAIN_YEAR_MONTH + 12 }
+]
+pub fn plainyearmonth_call(mut cx: js.Rt, i: u32, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    match i {
+        0 => js_plainyearmonth_constructor(mut cx, this, args)?
+        1 => js_plainyearmonth_get_field(mut cx, this, args.magic)?
+        2 => js_plainyearmonth_add_subtract(mut cx, this, args, args.magic != 0)?
+        3 => js_plainyearmonth_difference(mut cx, this, args, args.magic != 0)?
+        4 => js_plainyearmonth_equals(mut cx, this, args)?
+        5 => js_plainyearmonth_to_string(mut cx, this, cx.arg(args, 0))?
+        6 => js_plainyearmonth_to_string(mut cx, this, js.UNDEFINED)?
+        7 => js_plainyearmonth_to_locale_string(mut cx, this, args)?
+        8 => js_plainyearmonth_to_plain_date(mut cx, this, args)?
+        9 => js_plainyearmonth_with(mut cx, this, args)?
+        10 => { fail cx.type_error("cannot compare Temporal.PlainYearMonth with < or >") }
+        11 => js_plainyearmonth_from(mut cx, cx.arg(args, 0), cx.arg(args, 1))?
+        12 => js_plainyearmonth_compare(mut cx, args)?
+        _ => { fail unknown_function(mut cx) }
+    }
+}
+pub fn js_add_plainyearmonth(mut cx: js.Rt, temporal_obj: js.Val) needs { js.Host } fails { js.Throw } {
+    let ctor = js.js_new_cconstructor(mut cx, CL_PLAIN_YEAR_MONTH, "PlainYearMonth", FN_PLAIN_YEAR_MONTH, 2, js.CF_CTOR, 0, js.UNDEFINED, JS_PLAINYEARMONTH_STATIC_FUNCS, JS_PLAINYEARMONTH_PROTO_FUNCS, js.NEW_CTOR_NO_GLOBAL)
+    let _ = js.js_define_property_value_str(mut cx, temporal_obj, "PlainYearMonth", ctor, js.PF_WRITABLE | js.PF_CONFIGURABLE)?
+}
