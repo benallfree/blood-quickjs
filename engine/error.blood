@@ -140,10 +140,6 @@ pub fn js_atom_get_str(mut cx: Rt, atom: u32) -> str {
     }
     until_nul(t)
 }
-    let v = cx.atom_str(atom)
-    if t.len() == cx.str_len(v).to_u64() { return t }
-    t[0..t.floor_char_boundary(60)].clone()
-}
 
 /// Throws a TypeError or returns false, as `flags` asks (`PF_THROW`, `PF_THROW_STRICT`).
 pub fn js_throw_type_error_or_false(mut cx: Rt, flags: u32, msg: str) -> bool fails { Throw } {

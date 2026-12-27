@@ -121,6 +121,8 @@ TypeError: cannot convert bigint to number
 test "script fuzz_values" { check_script([FUZZ_VALUES_SRC], FUZZ_VALUES_WANT.lines()) }
 
 const FUZZ_NUL_SRC: str = r##"for (var s of ["\0", "a\0", "1 \0", "\ud800", "\x01", "é", "(\0", "x=\0;", "'\0", "\u2028", "\ufeff"]) for (var f of [eval, JSON.parse, s=>new RegExp("["+s), s => new RegExp("(?<"+s+">)"), s=>new Function(s, "")]) try { print(JSON.stringify(String(f(s)))) } catch (e) { print(JSON.stringify(s), JSON.stringify(e.message)) }
+
+for (let k of ["a\0b", "\0", "x".repeat(300) + "\0", "é".repeat(80)]) for (let f of [() => undefined[k], () => { null[k] = 1 }, () => { "use strict"; Object.freeze({ [k]: 1 })[k] = 2 }]) try { f(); print("ok") } catch (e) { print(JSON.stringify(e.message)) }
 "##
 const FUZZ_NUL_WANT: str = r##""\u0000" "unexpected token in expression: ''"
 "\u0000" "unexpected token: ''"
@@ -177,6 +179,18 @@ const FUZZ_NUL_WANT: str = r##""\u0000" "unexpected token in expression: ''"
 "﻿" "unexpected end"
 "﻿" "invalid group name"
 "function anonymous(﻿\n) {\n\n}"
+"cannot read property 'a' of undefined"
+"cannot set property 'a' of null"
+"'a' is read-only"
+"cannot read property '' of undefined"
+"cannot set property '' of null"
+"'' is read-only"
+"cannot read property 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+"cannot set property 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+"'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+"cannot read property 'ééééééééééééééééééééééééééééé' of undefined"
+"cannot set property 'ééééééééééééééééééééééééééééé' of null"
+"'ééééééééééééééééééééééééééééé' is read-only"
 "##
 
 test "script fuzz_nul" { check_script([FUZZ_NUL_SRC], FUZZ_NUL_WANT.lines()) }
