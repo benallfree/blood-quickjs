@@ -875,7 +875,8 @@ fn js_array_pop(mut cx: Rt, this: Val, args: Args) -> Val needs { Host } fails {
         if p != 0 && cx.objs[p].vals.len().to_i64() == len {
             if shift {
                 res = cx.keep(cx.objs[p].vals[0])
-                cx.objs[p].vals.drop_front(1)
+                cx.objs[p].vals.copy_within(0, 1, new_len.to_u64())
+                cx.objs[p].vals.truncate(new_len.to_u64())
             } else {
                 res = cx.keep(cx.objs[p].vals[new_len.to_u64()])
                 cx.objs[p].vals.truncate(new_len.to_u64())
