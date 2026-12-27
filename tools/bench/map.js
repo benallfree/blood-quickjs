@@ -1,0 +1,1 @@
+print((function(){ var m=new Map,k=[],n=0; for(var i=0;i<1000;i++) k.push('key'+i); for(var j=0;j<2000;j++) for(var i=0;i<1000;i++){ m.set(k[i],i); n+=m.get(k[i]) } for(var j=0;j<2000;j++) for(var i=0;i<1000;i++){ m.set(i,j); n+=m.get(i) } return n+m.size })())
