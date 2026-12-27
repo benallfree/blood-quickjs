@@ -1,0 +1,298 @@
+namespace temporal
+
+pub const TI_FIELDS_TIME: u32 = 0x3f0
+
+pub fn js_create_plaintime(mut cx: js.Rt, t: PlainTimeData) -> js.Val needs { js.Host } fails { js.Throw } {
+    new_plaintime(mut cx, js.UNDEFINED, t)?
+}
+
+/// Truncates; undefined is 0.
+fn pt_to_integer_with_truncation(mut cx: js.Rt, val: js.Val) -> i32 needs { js.Host } fails { js.Throw } {
+    if val.is_undef() { return 0 }
+    let d = js.js_to_float64(mut cx, val)?
+    if !std.f64.is_finite(d) { fail cx.range_error("value must be an integer") }
+    if d < -2147483648.0 || d > 2147483647.0 { fail cx.range_error("value out of range") }
+    d.to_i32()
+}
+
+fn pt_is_valid_time(t: PlainTimeData) -> bool { t == constrain_time(t) }
+/// Every field set to the nearest valid value.
+fn constrain_time(t: PlainTimeData) -> PlainTimeData {
+    PlainTimeData {
+        hour: clamp32(t.hour, 0, 23), minute: clamp32(t.minute, 0, 59), second: clamp32(t.second, 0, 59)
+        millisecond: clamp32(t.millisecond, 0, 999), microsecond: clamp32(t.microsecond, 0, 999), nanosecond: clamp32(t.nanosecond, 0, 999)
+    }
+}
+/// Replaces the time fields of `t` that are present in `f`.
+fn merge_time_fields(mut t: PlainTimeData, f: TIPreparedFields) {
+    if (f.present_mask & TI_FIELD_HOUR) != 0 { t.hour = f.hour }
+    if (f.present_mask & TI_FIELD_MINUTE) != 0 { t.minute = f.minute }
+    if (f.present_mask & TI_FIELD_SECOND) != 0 { t.second = f.second }
+    if (f.present_mask & TI_FIELD_MILLISECOND) != 0 { t.millisecond = f.millisecond }
+    if (f.present_mask & TI_FIELD_MICROSECOND) != 0 { t.microsecond = f.microsecond }
+    if (f.present_mask & TI_FIELD_NANOSECOND) != 0 { t.nanosecond = f.nanosecond }
+}
+
+fn js_plaintime_constructor(mut cx: js.Rt, new_target: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let hour = pt_to_integer_with_truncation(mut cx, cx.arg(args, 0))?
+    let minute = pt_to_integer_with_truncation(mut cx, cx.arg(args, 1))?
+    let second = pt_to_integer_with_truncation(mut cx, cx.arg(args, 2))?
+    let millisecond = pt_to_integer_with_truncation(mut cx, cx.arg(args, 3))?
+    let microsecond = pt_to_integer_with_truncation(mut cx, cx.arg(args, 4))?
+    let nanosecond = pt_to_integer_with_truncation(mut cx, cx.arg(args, 5))?
+    let t = PlainTimeData { hour: hour, minute: minute, second: second, millisecond: millisecond, microsecond: microsecond, nanosecond: nanosecond }
+    if !pt_is_valid_time(t) { fail cx.range_error("invalid PlainTime") }
+    new_plaintime(mut cx, new_target, t)?
+}
+
+fn this_plaintime(mut cx: js.Rt, this: js.Val) -> PlainTimeData fails { js.Throw } {
+    let .Some(s) = get_plaintime(cx, this) else { fail not_a(mut cx, "PlainTime") }
+    s
+}
+fn js_plaintime_get_field(mut cx: js.Rt, this: js.Val, magic: i32) -> js.Val fails { js.Throw } {
+    let s = this_plaintime(mut cx, this)?
+    js.mk_int(match magic {
+        0 => s.hour
+        1 => s.minute
+        2 => s.second
+        3 => s.millisecond
+        4 => s.microsecond
+        _ => s.nanosecond
+    })
+}
+/// `js_plaintime_from` without options.
+pub fn to_plaintime(mut cx: js.Rt, v: js.Val) -> PlainTimeData needs { js.Host } fails { js.Throw } {
+    let o = js_plaintime_from2(mut cx, v, js.UNDEFINED)?
+    get_plaintime(cx, o) ?? PlainTimeData {}
+}
+fn js_plaintime_equals(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = this_plaintime(mut cx, this)?
+    let other = to_plaintime(mut cx, cx.arg(args, 0))?
+    js.mk_bool(s == other)
+}
+
+/// Reads `roundingMode` and `smallestUnit` after `fractionalSecondDigits` gave `digits`.
+fn read_precision(mut cx: js.Rt, options: js.Val, digits: i32) -> PrecisionOptions needs { js.Host } fails { js.Throw } {
+    let mode = ti_get_rounding_mode_option_default(mut cx, options, ROUND_TRUNC)?
+    let unit = ti_parse_unit_option(mut cx, options, "smallestUnit", TI_UNIT_OPT_ALLOW_UNDEFINED, TI_UNIT_INVALID)?
+    if unit == TI_UNIT_INVALID { return PrecisionOptions { precision: digits, mode: mode } }
+    let precision = ti_precision_from_smallest_unit(unit)
+    if precision < 0 { fail cx.range_error("invalid smallestUnit") }
+    PrecisionOptions { precision: precision, mode: mode }
+}
+fn js_plaintime_to_string(mut cx: js.Rt, this: js.Val, options: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = this_plaintime(mut cx, this)?
+    let po = PrecisionOptions {}
+    ti_validate_options_object(mut cx, options)?
+    if !options.is_undef() {
+        let digits = ti_get_fractional_second_digits_option(mut cx, options)?
+        po = read_precision(mut cx, options, digits)?
+    }
+    let ns = pt_to_nanoseconds(s)
+    if po.precision >= 0 { ns = ti_round_to_increment_as_if_positive(ns, precision_increment(po.precision), po.mode) % NS_PER_DAY }
+    let out = ""
+    push_time_ns(mut out, ns, po.precision)
+    cx.str(out)
+}
+/// Appends a time in nanoseconds from midnight.
+fn push_time_ns(mut out: str, ns: i64, precision: i32) {
+    let r = pt_from_nanoseconds(ns)
+    push_time(mut out, r.hour, r.minute, r.second, ns % 1000000000, precision)
+}
+fn js_plaintime_to_locale_string(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    this_plaintime(mut cx, this)?
+    let list = arg_list(cx, args)
+    if ti_temporal_to_locale_string(mut cx, this, list, 2)? is .Some(v) { return v }
+    js_plaintime_to_string(mut cx, this, js.UNDEFINED)?
+}
+fn js_plaintime_compare(mut cx: js.Rt, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let a = to_plaintime(mut cx, cx.arg(args, 0))?
+    let b = to_plaintime(mut cx, cx.arg(args, 1))?
+    js.mk_int(cmp64(pt_to_nanoseconds(a), pt_to_nanoseconds(b)))
+}
+
+/// Nanoseconds from midnight.
+pub fn pt_to_nanoseconds(t: PlainTimeData) -> i64 {
+    t.hour.to_i64() * 3600000000000 + t.minute.to_i64() * 60000000000 + t.second.to_i64() * 1000000000
+        + t.millisecond.to_i64() * 1000000 + t.microsecond.to_i64() * 1000 + t.nanosecond.to_i64()
+}
+pub fn pt_from_nanoseconds(ns: i64) -> PlainTimeData {
+    let (hour, rem) = floor_divrem64(ns, 3600000000000)
+    PlainTimeData {
+        hour: hour.to_i32(), minute: (rem / 60000000000).to_i32(), second: (rem / 1000000000 % 60).to_i32()
+        millisecond: (rem / 1000000 % 1000).to_i32(), microsecond: (rem / 1000 % 1000).to_i32(), nanosecond: (rem % 1000).to_i32()
+    }
+}
+
+fn js_plaintime_add_subtract(mut cx: js.Rt, this: js.Val, args: js.Args, is_add: bool) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = this_plaintime(mut cx, this)?
+    let d = js_to_temporal_duration(mut cx, cx.arg(args, 0))?
+    if duration_has_mixed_signs(d) { fail cx.range_error("mixed signs in duration fields") }
+    if duration_is_out_of_range(d) { fail cx.range_error("duration out of range") }
+    let ns = ti_duration_time_fields_to_ns(d)
+    let total = i128(pt_to_nanoseconds(s)).add(if is_add { ns } else { ns.neg() })
+    let (_, r) = floor_divrem64(total.remi(NS_PER_DAY).i64(), NS_PER_DAY)
+    js_create_plaintime(mut cx, pt_from_nanoseconds(r))?
+}
+
+fn js_plaintime_round(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = this_plaintime(mut cx, this)?
+    let options = cx.arg(args, 0)
+    if options.is_str() {
+        options = unit_options(mut cx, options)?
+    } else if !options.is_obj() {
+        fail cx.type_error("round options must be an object or string")
+    }
+    let increment = ti_get_rounding_increment_option(mut cx, options)?
+    let mode = ti_get_rounding_mode_option(mut cx, options)?
+    let smallest_unit = ti_parse_unit_option(mut cx, options, "smallestUnit", 0, 0)?
+    if smallest_unit < TI_UNIT_HOUR || smallest_unit > TI_UNIT_NANOSECOND { fail cx.range_error("invalid smallestUnit") }
+    let maximum = unit_maximum(smallest_unit)
+    check_increment(mut cx, increment, maximum, maximum - 1)?
+    let rounded_ns = ti_round_to_increment(pt_to_nanoseconds(s), ti_unit_to_ns(smallest_unit) * increment, mode)
+    let (_, r) = floor_divrem64(rounded_ns, NS_PER_DAY)
+    js_create_plaintime(mut cx, pt_from_nanoseconds(r))?
+}
+/// An options object without a prototype whose `smallestUnit` is `unit`.
+fn unit_options(mut cx: js.Rt, unit: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
+    let options = js.js_new_object_proto(mut cx, js.NULL)
+    js.js_set_property_str(mut cx, options, "smallestUnit", unit)?
+    options
+}
+
+/// The duration of `ns` with no unit above `largest_unit`, a time unit.
+fn pt_ns_to_duration(ns: i64, largest_unit: i32) -> DurationData { ti_ns_to_duration(i128(ns), largest_unit) }
+
+fn js_plaintime_difference(mut cx: js.Rt, this: js.Val, args: js.Args, is_since: bool) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = this_plaintime(mut cx, this)?
+    let other = to_plaintime(mut cx, cx.arg(args, 0))?
+    let options = cx.arg(args, 1)
+    let largest_unit = TI_UNIT_INVALID
+    let smallest_unit = TI_UNIT_INVALID
+    let mode = ROUND_TRUNC
+    let increment: i64 = 1
+    ti_validate_options_object(mut cx, options)?
+    if !options.is_undef() {
+        largest_unit = ti_parse_unit_option(mut cx, options, "largestUnit", TI_UNIT_OPT_ALLOW_UNDEFINED | TI_UNIT_OPT_ALLOW_AUTO, TI_UNIT_INVALID)?
+        increment = ti_get_rounding_increment_option(mut cx, options)?
+        mode = ti_get_rounding_mode_option_default(mut cx, options, ROUND_TRUNC)?
+        smallest_unit = ti_parse_unit_option(mut cx, options, "smallestUnit", TI_UNIT_OPT_ALLOW_UNDEFINED, TI_UNIT_INVALID)?
+        if largest_unit != TI_UNIT_INVALID && largest_unit != TI_UNIT_AUTO && largest_unit < TI_UNIT_HOUR { fail cx.range_error("invalid largestUnit") }
+        if smallest_unit != TI_UNIT_INVALID && smallest_unit < TI_UNIT_HOUR { fail cx.range_error("invalid smallestUnit") }
+        let eff_su = if smallest_unit == TI_UNIT_INVALID { TI_UNIT_NANOSECOND } else { smallest_unit }
+        let maximum = unit_maximum(eff_su)
+        check_increment(mut cx, increment, maximum, maximum - 1)?
+        let eff_lu = if largest_unit < TI_UNIT_HOUR { TI_UNIT_HOUR } else { largest_unit }
+        if eff_lu > eff_su { fail cx.range_error("largestUnit must be larger than smallestUnit") }
+    }
+    let diff = pt_to_nanoseconds(other) - pt_to_nanoseconds(s)
+    let unit_ns: i64 = if smallest_unit < TI_UNIT_HOUR { 1 } else { ti_unit_to_ns(smallest_unit) }
+    let diff_ns = ti_round_to_increment(if is_since { -diff } else { diff }, unit_ns * increment, mode)
+    js_create_duration(mut cx, pt_ns_to_duration(diff_ns, if largest_unit < TI_UNIT_HOUR { TI_UNIT_HOUR } else { largest_unit }))?
+}
+
+/// The time of a PlainTime, PlainDateTime or ZonedDateTime.
+fn plaintime_of(mut cx: js.Rt, val: js.Val) -> Option<PlainTimeData> {
+    if get_plaintime(cx, val) is .Some(s) { return .Some(s) }
+    if get_plaindatetime(cx, val) is .Some(d) { return .Some(time_of(d)) }
+    if get_zoneddatetime(mut cx, val) is .Some(z) {
+        // The offset of a named zone counts as 0 here.
+        let offset_ns = ti_parse_temporal_timezone_string(z.time_zone) ?? 0
+        let ns = ti_timespec_to_ns(z.ts).addi(offset_ns)
+        let (_, r) = floor_divrem64(ns.remi(NS_PER_DAY).i64(), NS_PER_DAY)
+        return .Some(pt_from_nanoseconds(r))
+    }
+    .None
+}
+pub fn js_plaintime_from(mut cx: js.Rt, _this: js.Val, args: [js.Val]) -> js.Val needs { js.Host } fails { js.Throw } {
+    js_plaintime_from2(mut cx, args[0], if args.len() >= 2 { args[1] } else { js.UNDEFINED })?
+}
+fn js_plaintime_from2(mut cx: js.Rt, val: js.Val, options: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
+    if val.is_obj() {
+        if plaintime_of(mut cx, val) is .Some(t) {
+            let _ = overflow_option(mut cx, options)?
+            return js_create_plaintime(mut cx, t)?
+        }
+        let fields = ti_prepare_calendar_fields(mut cx, val, TI_FIELDS_TIME, 0, false, CAL_ISO8601)?
+        if fields.present_mask == 0 { fail cx.type_error("invalid PlainTime") }
+        let t = PlainTimeData {}
+        merge_time_fields(mut t, fields)
+        let overflow_reject = !overflow_option(mut cx, options)?
+        if !overflow_reject { t = constrain_time(t) }
+        if !pt_is_valid_time(t) { fail cx.range_error("invalid PlainTime") }
+        return js_create_plaintime(mut cx, t)?
+    }
+    if val.is_str() {
+        let s = c_text(mut cx, val)
+        let .Some(r) = ti_parse_iso_datetime_string(s, TI_PARSE_PLAIN_TIME) else { fail cx.range_error("invalid PlainTime string") }
+        let t = parsed_time(r)
+        if !pt_is_valid_time(t) { fail cx.range_error("invalid PlainTime") }
+        let _ = overflow_option(mut cx, options)?
+        return js_create_plaintime(mut cx, t)?
+    }
+    fail cx.type_error("unsupported argument type for Temporal.PlainTime.from")
+}
+/// The time of a parsed string, a leap second as 59.
+fn parsed_time(r: TISODateTimeParseResult) -> PlainTimeData {
+    PlainTimeData {
+        hour: r.hour, minute: r.minute, second: if r.second == 60 { 59 } else { r.second }
+        millisecond: r.millisecond, microsecond: r.microsecond, nanosecond: r.nanosecond
+    }
+}
+
+fn js_plaintime_with(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let t = this_plaintime(mut cx, this)?
+    let _ = ti_is_partial_temporal_object(mut cx, cx.arg(args, 0))?
+    let fields = ti_prepare_calendar_fields(mut cx, cx.arg(args, 0), TI_FIELDS_TIME, 0, true, CAL_ISO8601)?
+    merge_time_fields(mut t, fields)
+    if overflow_option(mut cx, cx.arg(args, 1))? { t = constrain_time(t) }
+    if !pt_is_valid_time(t) { fail cx.range_error("invalid PlainTime") }
+    js_create_plaintime(mut cx, t)?
+}
+
+const JS_PLAINTIME_PROTO_FUNCS: [js.Def; 18] = [
+    js.Def { name: "hour", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_TIME + 1, magic: 0 }
+    js.Def { name: "minute", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_TIME + 1, magic: 1 }
+    js.Def { name: "second", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_TIME + 1, magic: 2 }
+    js.Def { name: "millisecond", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_TIME + 1, magic: 3 }
+    js.Def { name: "microsecond", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_TIME + 1, magic: 4 }
+    js.Def { name: "nanosecond", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_PLAIN_TIME + 1, magic: 5 }
+    js.Def { name: "equals", len: 1, id: FN_PLAIN_TIME + 2 }
+    js.Def { name: "toString", len: 0, id: FN_PLAIN_TIME + 3 }
+    js.Def { name: "toJSON", len: 0, id: FN_PLAIN_TIME + 4 }
+    js.Def { name: "toLocaleString", len: 0, id: FN_PLAIN_TIME + 5 }
+    js.Def { name: "with", len: 1, id: FN_PLAIN_TIME + 6 }
+    js.Def { name: "add", len: 1, id: FN_PLAIN_TIME + 7, magic: 1 }
+    js.Def { name: "subtract", len: 1, id: FN_PLAIN_TIME + 7, magic: 0 }
+    js.Def { name: "round", len: 1, id: FN_PLAIN_TIME + 8 }
+    js.Def { name: "until", len: 1, id: FN_PLAIN_TIME + 9, magic: 0 }
+    js.Def { name: "since", len: 1, id: FN_PLAIN_TIME + 9, magic: 1 }
+    js.Def { name: "valueOf", len: 0, id: FN_PLAIN_TIME + 10 }
+    js.Def { name: "[Symbol.toStringTag]", kind: js.DEF_STR, flags: js.PF_CONFIGURABLE, s: "Temporal.PlainTime" }
+]
+const JS_PLAINTIME_STATIC_FUNCS: [js.Def; 2] = [
+    js.Def { name: "from", len: 1, id: FN_PLAIN_TIME + 11 }
+    js.Def { name: "compare", len: 2, id: FN_PLAIN_TIME + 12 }
+]
+pub fn plaintime_call(mut cx: js.Rt, i: u32, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    match i {
+        0 => js_plaintime_constructor(mut cx, this, args)?
+        1 => js_plaintime_get_field(mut cx, this, args.magic)?
+        2 => js_plaintime_equals(mut cx, this, args)?
+        3 => js_plaintime_to_string(mut cx, this, cx.arg(args, 0))?
+        4 => js_plaintime_to_string(mut cx, this, js.UNDEFINED)?
+        5 => js_plaintime_to_locale_string(mut cx, this, args)?
+        6 => js_plaintime_with(mut cx, this, args)?
+        7 => js_plaintime_add_subtract(mut cx, this, args, args.magic != 0)?
+        8 => js_plaintime_round(mut cx, this, args)?
+        9 => js_plaintime_difference(mut cx, this, args, args.magic != 0)?
+        10 => { fail cx.type_error("cannot compare Temporal.PlainTime with < or >") }
+        11 => js_plaintime_from2(mut cx, cx.arg(args, 0), cx.arg(args, 1))?
+        12 => js_plaintime_compare(mut cx, args)?
+        _ => { fail unknown_function(mut cx) }
+    }
+}
+pub fn js_add_plaintime(mut cx: js.Rt, temporal_obj: js.Val) needs { js.Host } fails { js.Throw } {
+    let ctor = js.js_new_cconstructor(mut cx, CL_PLAIN_TIME, "PlainTime", FN_PLAIN_TIME, 0, js.CF_CTOR, 0, js.UNDEFINED, JS_PLAINTIME_STATIC_FUNCS, JS_PLAINTIME_PROTO_FUNCS, js.NEW_CTOR_NO_GLOBAL)
+    let _ = js.js_define_property_value_str(mut cx, temporal_obj, "PlainTime", ctor, js.PF_WRITABLE | js.PF_CONFIGURABLE)?
+}

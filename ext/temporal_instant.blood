@@ -1,0 +1,534 @@
+namespace temporal
+
+fn js_create_instant2(mut cx: js.Rt, new_target: js.Val, ts: TimeSpec) -> js.Val needs { js.Host } fails { js.Throw } {
+    if !is_valid_epoch_timespec(ts) { fail cx.range_error("epochNanoseconds out of range") }
+    new_instant(mut cx, new_target, ts)?
+}
+pub fn js_create_instant(mut cx: js.Rt, ts: TimeSpec) -> js.Val needs { js.Host } fails { js.Throw } {
+    js_create_instant2(mut cx, js.UNDEFINED, ts)?
+}
+
+fn ti_is_leap_year(y: i64) -> bool { y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) }
+fn ti_days_in_month(m: i32, is_leap: bool) -> i32 {
+    if m == 2 && is_leap { 29 } else { TI_ISO_MONTH_DAYS[m.to_u64()] }
+}
+fn ti_days_from_year(y: i64) -> i64 {
+    365 * (y - 1970) + floor_div64(y - 1969, 4) - floor_div64(y - 1901, 100) + floor_div64(y - 1601, 400)
+}
+fn ti_is_valid_date(y: i64, m: i32, d: i32) -> bool {
+    if m < 1 || m > 12 || d < 1 { return false }
+    d <= ti_days_in_month(m, ti_is_leap_year(y))
+}
+
+/// The instant of a parsed date and time with the offset `tz_offset_ns` from UTC.
+fn ti_iso_to_epoch_ns(mut cx: js.Rt, r: TISODateTimeParseResult, tz_offset_ns: i64) -> TimeSpec fails { js.Throw } {
+    let doy = r.day.to_i64() - 1
+    let is_leap = ti_is_leap_year(r.year.to_i64())
+    for i in 1..r.month { doy += ti_days_in_month(i, is_leap).to_i64() }
+    let epoch_sec = (ti_days_from_year(r.year.to_i64()) + doy) * 86400
+    epoch_sec += r.hour.to_i64() * 3600 + r.minute.to_i64() * 60 + r.second.to_i64()
+    epoch_sec -= tz_offset_ns / 1000000000
+    let frac_ns = r.millisecond.to_i64() * 1000000 + r.microsecond.to_i64() * 1000 + r.nanosecond.to_i64() - tz_offset_ns % 1000000000
+    let (q, rem) = floor_divrem64(frac_ns, 1000000000)
+    let ts = TimeSpec { secs: epoch_sec + q, nsecs: rem.to_u32() }
+    if !is_valid_epoch_timespec(ts) { fail cx.range_error("epochNanoseconds out of range") }
+    ts
+}
+
+fn ti_parse_instant_string(mut cx: js.Rt, s: str) -> TimeSpec fails { js.Throw } {
+    let .Some(r) = ti_parse_iso_datetime_string(s, TI_PARSE_DEFAULT) else {
+        fail cx.range_error("invalid ISO string for Temporal.Instant")
+    }
+    if (!r.has_utc && !r.has_tz_offset) || !r.has_date || !r.has_time || r.has_yearmonth || r.has_monthday || !ti_is_valid_date(r.year.to_i64(), r.month, r.day) {
+        fail cx.range_error("invalid ISO string for Temporal.Instant")
+    }
+    let tz_offset_ns: i64 = if r.has_utc { 0 } else { r.tz_offset_seconds.to_i64() * 1000000000 + r.tz_offset_nanoseconds.to_i64() }
+    ti_iso_to_epoch_ns(mut cx, r, tz_offset_ns)?
+}
+
+/// The offset of a time zone given as a value.
+fn ti_parse_temporal_timezone_string_value(mut cx: js.Rt, val: js.Val) -> i64 fails { js.Throw } {
+    if !val.is_str() { fail cx.type_error("timeZone is not a valid string") }
+    let s = c_text(mut cx, val)
+    let .Some(offset_ns) = ti_parse_temporal_timezone_string(s) else { fail cx.range_error("invalid time zone") }
+    offset_ns
+}
+
+fn digit_at(s: str, i: u64, max: u8) -> bool { at(s, i) >= '0' && at(s, i) <= max }
+fn hm_at(s: str, h: u64, m: u64) -> bool { digit_at(s, h, '9') && digit_at(s, h + 1, '9') && digit_at(s, m, '5') && digit_at(s, m + 1, '9') }
+
+/// The canonical identifier of a time zone string. A bracket annotation goes before an offset.
+fn ti_canonicalize_timezone_string(s: str) -> Option<str> {
+    let len = s.len()
+    if find_byte(s, '[', 0) is .Some(b) {
+        if find_byte(s, ']', b) is .Some(c) {
+            let inner = s[b + 1..c].clone()
+            if is_utc_name(inner) { return .Some("UTC") }
+            if inner.len() > 0 { return .Some(inner) }
+        }
+        return .None
+    }
+    let signed = at(s, 0) == '+' || at(s, 0) == '-'
+    if is_utc_name(s) { return .Some("UTC") }
+    if len == 6 && signed { return .Some(s.clone()) }
+    if len == 5 && signed { return .Some("${s[0..3]}:${s[3..5]}") }
+    if len > 1 && s.byte(len - 1) == 'Z' { return .Some("UTC") }
+    let valid_iana = len > 0
+    for i in 0..len {
+        let c = s.byte(i)
+        if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '/' || c == '_' || c == '-') { valid_iana = false }
+    }
+    if valid_iana { return .Some(s.clone()) }
+    // The last +HH:MM, else the last +HHMM.
+    let j = len
+    while j > 0 {
+        j -= 1
+        if j + 6 <= len && (s.byte(j) == '+' || s.byte(j) == '-') && s.byte(j + 3) == ':' && hm_at(s, j + 1, j + 4) { return .Some(s[j..j + 6].clone()) }
+    }
+    j = len
+    while j > 0 {
+        j -= 1
+        if j + 5 <= len && (s.byte(j) == '+' || s.byte(j) == '-') && hm_at(s, j + 1, j + 3) { return .Some("${s[j..j + 3]}:${s[j + 3..j + 5]}") }
+    }
+    .None
+}
+
+/// ToTemporalInstant
+fn ti_to_temporal_instant(mut cx: js.Rt, item: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
+    let prim = item
+    if item.is_obj() {
+        if get_instant(cx, item) is .Some(ts) { return js_create_instant(mut cx, ts)? }
+        if js_zoneddatetime_get_timespec(mut cx, item) is .Some(ts) { return js_create_instant(mut cx, ts)? }
+        prim = js.js_to_primitive(mut cx, item, js.HINT_STRING)?
+    }
+    if !prim.is_str() { fail cx.type_error("cannot convert to Temporal.Instant") }
+    let s = c_text(mut cx, prim)
+    let ts = ti_parse_instant_string(mut cx, s)?
+    js_create_instant(mut cx, ts)?
+}
+fn to_instant_timespec(mut cx: js.Rt, item: js.Val) -> TimeSpec needs { js.Host } fails { js.Throw } {
+    let v = ti_to_temporal_instant(mut cx, item)?
+    get_instant(cx, v) ?? TimeSpec {}
+}
+
+fn js_instant_constructor(mut cx: js.Rt, new_target: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    if cx.arg(args, 0).is_undef() { fail cx.type_error("Temporal.Instant requires an epochNanoseconds argument") }
+    let ts = ti_bigint_to_timespec(mut cx, cx.arg(args, 0))?
+    js_create_instant2(mut cx, new_target, ts)?
+}
+
+/// NumberToBigInt, saturated to 64 bits.
+fn js_number_to_int64(mut cx: js.Rt, val: js.Val) -> i64 needs { js.Host } fails { js.Throw } {
+    let d = js.js_to_float64(mut cx, val)?
+    if !std.f64.is_finite(d) || std.f64.floor(d) != d { fail cx.range_error("number cannot be converted to BigInt") }
+    d.to_i64()
+}
+fn ms_to_timespec(ms: i64) -> TimeSpec {
+    let (q, r) = floor_divrem64(ms, 1000)
+    TimeSpec { secs: q, nsecs: (r * 1000000).to_u32() }
+}
+fn js_instant_from_epoch_milliseconds(mut cx: js.Rt, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let ms = js_number_to_int64(mut cx, cx.arg(args, 0))?
+    js_create_instant(mut cx, ms_to_timespec(ms))?
+}
+fn js_instant_from_epoch_nanoseconds(mut cx: js.Rt, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let ts = ti_bigint_to_timespec(mut cx, cx.arg(args, 0))?
+    js_create_instant(mut cx, ts)?
+}
+fn js_instant_compare(mut cx: js.Rt, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let a = to_instant_timespec(mut cx, cx.arg(args, 0))?
+    let b = to_instant_timespec(mut cx, cx.arg(args, 1))?
+    js.mk_int(ti_timespec_to_ns(a).sub(ti_timespec_to_ns(b)).sign())
+}
+fn this_instant(mut cx: js.Rt, this: js.Val) -> TimeSpec fails { js.Throw } {
+    let .Some(s) = get_instant(cx, this) else { fail not_a(mut cx, "Instant") }
+    s
+}
+fn js_instant_get_epoch_milliseconds(mut cx: js.Rt, this: js.Val) -> js.Val fails { js.Throw } {
+    let s = this_instant(mut cx, this)?
+    js.mk_num((s.secs * 1000 + (s.nsecs / 1000000).to_i64()).to_f64())
+}
+fn js_instant_get_epoch_nanoseconds(mut cx: js.Rt, this: js.Val) -> js.Val fails { js.Throw } {
+    let s = this_instant(mut cx, this)?
+    ti_timespec_to_bigint(mut cx, s)
+}
+fn js_instant_equals(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = this_instant(mut cx, this)?
+    let other = to_instant_timespec(mut cx, cx.arg(args, 0))?
+    js.mk_bool(s == other)
+}
+
+const ROUNDING_MODES: [str; 9] = ["ceil", "floor", "expand", "trunc", "halfCeil", "halfFloor", "halfExpand", "halfTrunc", "halfEven"]
+pub fn ti_parse_rounding_mode(mut cx: js.Rt, val: js.Val) -> i32 needs { js.Host } fails { js.Throw } {
+    if val.is_undef() { return ROUND_HALF_EXPAND }
+    let v = js.js_to_string(mut cx, val)?
+    let s = cx.text(v)
+    for i in 0..9 {
+        if ROUNDING_MODES[i] == s { return i.to_i32() }
+    }
+    fail cx.range_error("invalid rounding mode")
+}
+
+/// Rounds `x` to a multiple of `increment`. Expand goes away from zero, trunc toward it.
+pub fn ti_round_to_increment(x: i64, increment: i64, mode: i32) -> i64 {
+    ti_round_to_increment128(i128(x), i128(increment), mode).i64()
+}
+pub fn ti_round_to_increment128(x: I128, increment: I128, mode: i32) -> I128 {
+    let (q, r) = x.div_rem(increment)
+    if r.is_zero() { return x }
+    let floor_q = q
+    if r.sign() < 0 {
+        floor_q = q.subi(1)
+        r = r.add(increment)
+    }
+    let positive = x.sign() > 0
+    let up = match mode {
+        ROUND_CEIL => true
+        ROUND_FLOOR => false
+        ROUND_EXPAND => positive
+        ROUND_TRUNC => !positive
+        _ => {
+            let c = r.sub(increment.sub(r)).sign()
+            if c != 0 { c > 0 } else {
+                match mode {
+                    ROUND_HALF_CEIL => true
+                    ROUND_HALF_EXPAND => positive
+                    ROUND_HALF_TRUNC => !positive
+                    ROUND_HALF_EVEN => (floor_q.lo & 1) != 0
+                    _ => false
+                }
+            }
+        }
+    }
+    (if up { floor_q.addi(1) } else { floor_q }).mul(increment)
+}
+/// Rounds a negative `x` in the direction the mode has for positive values.
+pub fn ti_round_to_increment_as_if_positive(x: i64, increment: i64, mode: i32) -> i64 {
+    ti_round_to_increment_as_if_positive128(i128(x), i128(increment), mode).i64()
+}
+pub fn ti_round_to_increment_as_if_positive128(x: I128, increment: I128, mode: i32) -> I128 {
+    let m = match mode {
+        ROUND_EXPAND => ROUND_CEIL
+        ROUND_TRUNC => ROUND_FLOOR
+        ROUND_HALF_EXPAND => ROUND_HALF_CEIL
+        ROUND_HALF_TRUNC => ROUND_HALF_FLOOR
+        _ => mode
+    }
+    ti_round_to_increment128(x, increment, m)
+}
+
+fn ti_unit_is_time_unit(unit: i32) -> bool { unit >= TI_UNIT_HOUR }
+
+/// The duration of `total_ns` with no unit above `largest_unit`.
+fn ti_ns_to_duration(total_ns: I128, largest_unit: i32) -> DurationData {
+    let d = DurationData {}
+    if largest_unit <= TI_UNIT_SECOND {
+        let (secs, rem) = total_ns.div_rem(i128(1000000000))
+        let total_seconds = secs.i64()
+        let rem_ns = rem.i64()
+        if largest_unit <= TI_UNIT_HOUR {
+            d.hours = total_seconds / 3600
+            total_seconds = total_seconds % 3600
+        }
+        if largest_unit <= TI_UNIT_MINUTE {
+            d.minutes = total_seconds / 60
+            total_seconds = total_seconds % 60
+        }
+        d.seconds = total_seconds
+        d.milliseconds = rem_ns / 1000000
+        d.microseconds = i128(rem_ns % 1000000 / 1000)
+        d.nanoseconds = i128(rem_ns % 1000)
+        return d
+    }
+    let ns = total_ns
+    if largest_unit <= TI_UNIT_MILLISECOND {
+        let (q, r) = ns.div_rem(i128(1000000))
+        d.milliseconds = q.i64()
+        ns = r
+    }
+    if largest_unit <= TI_UNIT_MICROSECOND {
+        let (q, r) = ns.div_rem(i128(1000))
+        d.microseconds = i128(q.i64())
+        ns = r
+    }
+    // The magnitude is cut to 64 bits before the sign goes on.
+    d.nanoseconds = if ns.sign() < 0 { i128(ns.neg().i64()).neg() } else { i128(ns.i64()) }
+    d
+}
+
+/// Fails unless the increment divides `maximum` and is at most `limit`.
+fn check_increment(mut cx: js.Rt, increment: i64, maximum: i64, limit: i64) fails { js.Throw } {
+    if increment > limit || maximum % increment != 0 { fail cx.range_error("roundingIncrement does not divide evenly into the unit") }
+}
+/// How many of a time unit make up the next larger one; 0 for a date unit.
+fn unit_maximum(unit: i32) -> i64 {
+    match unit {
+        TI_UNIT_HOUR => 24
+        TI_UNIT_MINUTE | TI_UNIT_SECOND => 60
+        TI_UNIT_MILLISECOND | TI_UNIT_MICROSECOND | TI_UNIT_NANOSECOND => 1000
+        _ => 0
+    }
+}
+
+fn js_instant_round(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = this_instant(mut cx, this)?
+    let arg = cx.arg(args, 0)
+    if arg.is_undef() { fail cx.type_error("round requires an options object") }
+    let increment: i64 = 1
+    let mode = ROUND_HALF_EXPAND
+    let unit_ns: i64 = 0
+    if arg.is_str() {
+        unit_ns = ti_unit_to_ns(ti_string_to_unit(cx.text(arg)))
+    } else if arg.is_obj() {
+        increment = ti_get_rounding_increment_option(mut cx, arg)?
+        mode = ti_get_rounding_mode_option(mut cx, arg)?
+        unit_ns = ti_unit_to_ns(ti_parse_unit_option(mut cx, arg, "smallestUnit", TI_UNIT_OPT_ALLOW_UNDEFINED, TI_UNIT_INVALID)?)
+    } else {
+        fail cx.type_error("round requires an options object")
+    }
+    if unit_ns == 0 { fail cx.range_error("invalid smallestUnit") }
+    let maximum: i64 = if unit_ns <= 3600000000000 { NS_PER_DAY / unit_ns } else { 0 }
+    check_increment(mut cx, increment, maximum, maximum)?
+    let rounded_ns = ti_round_to_increment_as_if_positive128(ti_timespec_to_ns(s), i128(unit_ns * increment), mode)
+    js_create_instant(mut cx, ti_ns_to_timespec(rounded_ns))?
+}
+
+fn js_instant_to_locale_string(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    this_instant(mut cx, this)?
+    let list = arg_list(cx, args)
+    if ti_temporal_to_locale_string(mut cx, this, list, 0)? is .Some(v) { return v }
+    js_instant_to_string(mut cx, this, js.UNDEFINED)?
+}
+
+/// A number or BigInt as an integer, wrapping at 128 bits.
+fn js_value_to_int128(mut cx: js.Rt, val: js.Val) -> I128 needs { js.Host } fails { js.Throw } {
+    if val.is_bigint() {
+        let v = js.js_to_string(mut cx, val)?
+        let s = cx.text(v)
+        let r = I128_ZERO
+        for i in 0..s.len() {
+            if s.byte(i) != '-' { r = r.muli(10).addi((s.byte(i) - '0').to_i64()) }
+        }
+        return if at(s, 0) == '-' { r.neg() } else { r }
+    }
+    let d = js.js_to_float64(mut cx, val)?
+    if !std.f64.is_finite(d) || std.f64.floor(d) != d { fail cx.range_error("value must be an integer") }
+    i128_from_f64(d)
+}
+
+/// The fields of a duration in alphabetical order, with their nanoseconds; 0 for the date units.
+const INSTANT_DURATION_FIELDS: [str; 10] = ["days", "hours", "microseconds", "milliseconds", "minutes", "months", "nanoseconds", "seconds", "weeks", "years"]
+const INSTANT_DURATION_NS: [i64; 10] = [0, 3600000000000, 1000, 1000000, 60000000000, 0, 1, 1000000000, 0, 0]
+
+/// The nanoseconds of a duration string or property bag without date units.
+fn ti_read_instant_duration_ns(mut cx: js.Rt, item: js.Val) -> I128 needs { js.Host } fails { js.Throw } {
+    if item.is_str() {
+        let s = c_text(mut cx, item)
+        let d = js_parse_duration_string(mut cx, s)?
+        if duration_has_mixed_signs(d) { fail cx.range_error("mixed signs in duration fields") }
+        if d.years != 0 || d.months != 0 || d.weeks != 0 || d.days != 0 { fail cx.range_error("date units not allowed for Instant arithmetic") }
+        return ti_duration_time_fields_to_ns(d)
+    }
+    if !item.is_obj() { fail cx.type_error("expected object") }
+    let ns = I128_ZERO
+    let has_positive = false
+    let has_negative = false
+    let has_any = false
+    for i in 0..10 {
+        let val = get_prop(mut cx, item, INSTANT_DURATION_FIELDS[i])?
+        if val.is_undef() { continue }
+        let v = js_value_to_int128(mut cx, val)?
+        let unit = INSTANT_DURATION_NS[i]
+        if unit == 0 {
+            if !v.is_zero() { fail cx.range_error("date units not allowed for Instant arithmetic") }
+            continue
+        }
+        if v.sign() > 0 { has_positive = true }
+        if v.sign() < 0 { has_negative = true }
+        ns = ns.add(v.muli(unit))
+        has_any = true
+    }
+    if has_positive && has_negative { fail cx.range_error("mixed signs in duration fields") }
+    if !has_any { fail cx.type_error("no duration properties found") }
+    ns
+}
+
+fn js_instant_to_zoned_date_time_iso(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = this_instant(mut cx, this)?
+    let _ = ti_parse_temporal_timezone_string_value(mut cx, cx.arg(args, 0))?
+    let .Some(time_zone) = ti_canonicalize_timezone_string(c_text(mut cx, cx.arg(args, 0))) else { fail cx.range_error("invalid time zone") }
+    js_create_zoneddatetime(mut cx, s, time_zone, CAL_ISO8601)?
+}
+
+fn js_instant_add_subtract(mut cx: js.Rt, this: js.Val, args: js.Args, is_add: bool) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = this_instant(mut cx, this)?
+    let ns = ti_read_instant_duration_ns(mut cx, cx.arg(args, 0))?
+    let total_ns = (if is_add { ns } else { ns.neg() }).add(ti_timespec_to_ns(s))
+    js_create_instant(mut cx, ti_ns_to_timespec(total_ns))?
+}
+
+fn js_instant_difference(mut cx: js.Rt, this: js.Val, args: js.Args, is_since: bool) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = this_instant(mut cx, this)?
+    let other = to_instant_timespec(mut cx, cx.arg(args, 0))?
+    let options = cx.arg(args, 1)
+    let smallest_unit = TI_UNIT_INVALID
+    let largest_unit = TI_UNIT_INVALID
+    let mode = ROUND_TRUNC
+    let increment: i64 = 1
+    ti_validate_options_object(mut cx, options)?
+    if !options.is_undef() {
+        largest_unit = ti_parse_unit_option(mut cx, options, "largestUnit", TI_UNIT_OPT_ALLOW_UNDEFINED, TI_UNIT_INVALID)?
+        increment = ti_get_rounding_increment_option(mut cx, options)?
+        mode = ti_get_rounding_mode_option_default(mut cx, options, ROUND_TRUNC)?
+        smallest_unit = ti_parse_unit_option(mut cx, options, "smallestUnit", TI_UNIT_OPT_ALLOW_UNDEFINED, TI_UNIT_INVALID)?
+    }
+    if smallest_unit == TI_UNIT_INVALID { smallest_unit = TI_UNIT_NANOSECOND }
+    if largest_unit == TI_UNIT_INVALID { largest_unit = if smallest_unit < TI_UNIT_SECOND { smallest_unit } else { TI_UNIT_SECOND } }
+    if !ti_unit_is_time_unit(largest_unit) { fail cx.range_error("invalid largestUnit") }
+    if !ti_unit_is_time_unit(smallest_unit) { fail cx.range_error("invalid smallestUnit") }
+    if smallest_unit < largest_unit { fail cx.range_error("smallestUnit must not be larger than largestUnit") }
+    if increment > 1 {
+        let maximum = unit_maximum(smallest_unit)
+        check_increment(mut cx, increment, maximum, maximum - 1)?
+    }
+    let diff = ti_timespec_to_ns(other).sub(ti_timespec_to_ns(s))
+    let total_ns = if is_since { diff.neg() } else { diff }
+    let rounded_ns = ti_round_to_increment128(total_ns, i128(ti_unit_to_ns(smallest_unit) * increment), mode)
+    js_create_duration(mut cx, ti_ns_to_duration(rounded_ns, largest_unit))?
+}
+
+const MDAYS_CUM: [i64; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
+/// The UTC date and time, to the second.
+pub fn ti_epoch_sec_to_date(epoch_sec: i64) -> PlainDateTimeData {
+    let (days, rem) = floor_divrem64(epoch_sec, 86400)
+    // The calendar repeats after 146097 days.
+    let (cycles, d) = floor_divrem64(days, 146097)
+    let y = 1970 + cycles * 400
+    loop {
+        let n: i64 = if ti_is_leap_year(y) { 366 } else { 365 }
+        if d < n { break }
+        d -= n
+        y += 1
+    }
+    let leap: i64 = if ti_is_leap_year(y) { 1 } else { 0 }
+    let m: u64 = 11
+    while m > 0 && d < MDAYS_CUM[m] + (if m >= 2 { leap } else { 0 }) { m -= 1 }
+    let start = MDAYS_CUM[m] + (if m >= 2 { leap } else { 0 })
+    PlainDateTimeData {
+        year: y.to_i32(), month: m.to_i32() + 1, day: (d - start + 1).to_i32()
+        hour: (rem / 3600).to_i32(), minute: (rem % 3600 / 60).to_i32(), second: (rem % 60).to_i32()
+    }
+}
+
+fn js_instant_to_string(mut cx: js.Rt, this: js.Val, options: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = this_instant(mut cx, this)?
+    let precision: i32 = -1
+    let has_timezone = false
+    let offset_sec: i64 = 0
+    let tz_name = ""
+    let mode = ROUND_TRUNC
+    ti_validate_options_object(mut cx, options)?
+    if !options.is_undef() {
+        precision = ti_get_fractional_second_digits_option(mut cx, options)?
+        mode = ti_get_rounding_mode_option_default(mut cx, options, ROUND_TRUNC)?
+        let su = ti_parse_unit_option(mut cx, options, "smallestUnit", TI_UNIT_OPT_ALLOW_UNDEFINED, TI_UNIT_INVALID)?
+        let v_tz = get_prop(mut cx, options, "timeZone")?
+        if !v_tz.is_undef() {
+            if !v_tz.is_str() { fail cx.type_error("timeZone must be a string") }
+            let tz_str = c_text(mut cx, v_tz)
+            let .Some(offset_ns) = ti_parse_temporal_timezone_string(tz_str) else { fail cx.range_error("invalid time zone") }
+            if offset_ns == 0 {
+                if ti_tz_find_id(tz_str) >= 0 {
+                    tz_name = tz_str
+                } else if bracket_name(tz_str) is .Some(inner) {
+                    if inner.len() > 0 && inner.len() < 64 { tz_name = inner }
+                }
+            } else {
+                offset_sec = offset_ns / 1000000000
+            }
+            has_timezone = true
+        }
+        if su != TI_UNIT_INVALID {
+            precision = ti_precision_from_smallest_unit(su)
+            if precision < 0 { fail cx.range_error("invalid smallestUnit") }
+        }
+    }
+    let ts = s
+    if precision >= 0 {
+        ts = ti_ns_to_timespec(ti_round_to_increment_as_if_positive128(ti_timespec_to_ns(s), i128(precision_increment(precision)), mode))
+    }
+    let epoch_sec = ts.secs
+    if has_timezone {
+        if tz_name.len() > 0 {
+            let tz_id = ti_tz_find_id(tz_name)
+            if tz_id >= 0 { offset_sec = ti_tz_offset_at_sec(tz_id, epoch_sec).to_i64() }
+        }
+        epoch_sec += offset_sec
+        // To the nearest minute, halves away from zero.
+        offset_sec = if offset_sec >= 0 { (offset_sec + 30) / 60 * 60 } else { (offset_sec - 30) / 60 * 60 }
+    }
+    let d = ti_epoch_sec_to_date(epoch_sec)
+    let out = ""
+    push_date(mut out, d.year, d.month, d.day)
+    out.push("T")
+    push_time(mut out, d.hour, d.minute, d.second, ts.nsecs.to_i64(), precision)
+    if has_timezone { push_offset(mut out, offset_sec) } else { out.push("Z") }
+    cx.str(out)
+}
+/// What is between the first "[" and the "]" that ends the string.
+pub fn bracket_name(s: str) -> Option<str> {
+    let .Some(b) = find_byte(s, '[', 0) else { return .None }
+    let .Some(c) = find_byte(s, ']', b) else { return .None }
+    if c + 1 != s.len() { return .None }
+    .Some(s[b + 1..c].clone())
+}
+
+const JS_INSTANT_PROTO_FUNCS: [js.Def; 14] = [
+    js.Def { name: "epochMilliseconds", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_INSTANT + 1 }
+    js.Def { name: "epochNanoseconds", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: FN_INSTANT + 2 }
+    js.Def { name: "equals", len: 1, id: FN_INSTANT + 3 }
+    js.Def { name: "toString", len: 0, id: FN_INSTANT + 4 }
+    js.Def { name: "toJSON", len: 0, id: FN_INSTANT + 5 }
+    js.Def { name: "toLocaleString", len: 0, id: FN_INSTANT + 6 }
+    js.Def { name: "toZonedDateTimeISO", len: 1, id: FN_INSTANT + 7 }
+    js.Def { name: "add", len: 1, id: FN_INSTANT + 8, magic: 1 }
+    js.Def { name: "subtract", len: 1, id: FN_INSTANT + 8, magic: 0 }
+    js.Def { name: "until", len: 1, id: FN_INSTANT + 9, magic: 0 }
+    js.Def { name: "since", len: 1, id: FN_INSTANT + 9, magic: 1 }
+    js.Def { name: "round", len: 1, id: FN_INSTANT + 10 }
+    js.Def { name: "valueOf", len: 0, id: FN_INSTANT + 11 }
+    js.Def { name: "[Symbol.toStringTag]", kind: js.DEF_STR, flags: js.PF_CONFIGURABLE, s: "Temporal.Instant" }
+]
+const JS_INSTANT_STATIC_FUNCS: [js.Def; 4] = [
+    js.Def { name: "from", len: 1, id: FN_INSTANT + 12 }
+    js.Def { name: "fromEpochMilliseconds", len: 1, id: FN_INSTANT + 13 }
+    js.Def { name: "fromEpochNanoseconds", len: 1, id: FN_INSTANT + 14 }
+    js.Def { name: "compare", len: 2, id: FN_INSTANT + 15 }
+]
+
+/// Runs function `i` of this file.
+pub fn instant_call(mut cx: js.Rt, i: u32, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    match i {
+        0 => js_instant_constructor(mut cx, this, args)?
+        1 => js_instant_get_epoch_milliseconds(mut cx, this)?
+        2 => js_instant_get_epoch_nanoseconds(mut cx, this)?
+        3 => js_instant_equals(mut cx, this, args)?
+        4 => js_instant_to_string(mut cx, this, cx.arg(args, 0))?
+        5 => js_instant_to_string(mut cx, this, js.UNDEFINED)?
+        6 => js_instant_to_locale_string(mut cx, this, args)?
+        7 => js_instant_to_zoned_date_time_iso(mut cx, this, args)?
+        8 => js_instant_add_subtract(mut cx, this, args, args.magic != 0)?
+        9 => js_instant_difference(mut cx, this, args, args.magic != 0)?
+        10 => js_instant_round(mut cx, this, args)?
+        11 => fail cx.type_error("cannot compare Temporal.Instant with < or >")
+        12 => ti_to_temporal_instant(mut cx, cx.arg(args, 0))?
+        13 => js_instant_from_epoch_milliseconds(mut cx, args)?
+        14 => js_instant_from_epoch_nanoseconds(mut cx, args)?
+        15 => js_instant_compare(mut cx, args)?
+        _ => fail cx.internal_error("unknown Temporal.Instant function $i")
+    }
+}
+pub fn js_add_instant(mut cx: js.Rt, temporal_obj: js.Val) needs { js.Host } fails { js.Throw } {
+    let ctor = js.js_new_cconstructor(mut cx, CL_INSTANT, "Instant", FN_INSTANT, 1, js.CF_CTOR, 0, js.UNDEFINED, JS_INSTANT_STATIC_FUNCS, JS_INSTANT_PROTO_FUNCS, js.NEW_CTOR_NO_GLOBAL)
+    js.js_define_property_value_str(mut cx, temporal_obj, "Instant", ctor, js.PF_WRITABLE | js.PF_CONFIGURABLE)?
+}
