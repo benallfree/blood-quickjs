@@ -1,0 +1,35 @@
+namespace intl
+
+// Lookup in the CLDR tables of gen_locale_data.blood. A `const LocaleData *` in C is a row
+// number here, `ld`. Text comes back as an owned `str`: names are short and need no allocation.
+
+/// The row of `locale`, of a prefix of it, or 0.
+pub fn js_intl_find_locale_data(_locale: str) -> u32 { 0 }
+
+// LD_* and the pattern tables. `style` of a pattern: 0 short, 1 medium, 2 long, 3 full.
+pub fn ld_month_long(_ld: u32, _i: i32) -> str { "" }
+pub fn ld_month_short(_ld: u32, _i: i32) -> str { "" }
+pub fn ld_month_narrow(_ld: u32, _i: i32) -> str { "" }
+pub fn ld_weekday_long(_ld: u32, _i: i32) -> str { "" }
+pub fn ld_weekday_short(_ld: u32, _i: i32) -> str { "" }
+pub fn ld_weekday_narrow(_ld: u32, _i: i32) -> str { "" }
+pub fn ld_era(_ld: u32, _style: i32, _era: i32) -> str { "" }
+pub fn ld_ampm(_ld: u32, _i: i32) -> str { "" }
+pub fn ld_dayperiod(_ld: u32, _i: i32) -> str { "" }
+pub fn ld_dayperiod_narrow(_ld: u32, _i: i32) -> str { "" }
+pub fn ld_date_pattern(_ld: u32, _style: i32) -> str { "" }
+pub fn ld_time_pattern(_ld: u32, _style: i32) -> str { "" }
+pub fn ld_combined_pattern(_ld: u32, _style: i32) -> str { "" }
+
+/// `display_names_data`: the row whose locale is a prefix of `locale`, with the loop of
+/// `dn_find_locale_data`; `.None` when there is none.
+pub fn dn_find_locale_data(_locale: str) -> Option<u32> { .None }
+pub const DN_LANGUAGES: u32 = 0
+pub const DN_REGIONS: u32 = 1
+pub const DN_REGIONS_SHORT: u32 = 2
+pub const DN_SCRIPTS: u32 = 3
+pub const DN_CALENDARS: u32 = 4
+pub const DN_DATETIMEFIELDS: u32 = 5
+pub const DN_CURRENCIES: u32 = 6
+/// The name of `code` in list `DN_*` of display names row `dn`.
+pub fn js_intl_find_display_name(_dn: u32, _list: u32, _code: str) -> Option<str> { .None }
