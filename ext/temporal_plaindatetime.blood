@@ -18,6 +18,10 @@ pub fn js_create_plaindatetime_with_calendar(mut cx: js.Rt, d: PlainDateTimeData
 fn time_from_fields(mut cx: js.Rt, f: TIPreparedFields, overflow_constrain: bool) -> PlainTimeData fails { js.Throw } {
     let t = PlainTimeData {}
     merge_time_fields(mut t, f)
+    check_time(mut cx, t, overflow_constrain)?
+}
+/// The nearest valid time, or an error for the first field that is out of range.
+fn check_time(mut cx: js.Rt, t: PlainTimeData, overflow_constrain: bool) -> PlainTimeData fails { js.Throw } {
     let c = constrain_time(t)
     if overflow_constrain { return c }
     if t.hour != c.hour { fail cx.range_error("invalid hour") }

@@ -2,20 +2,3 @@ namespace temporal
 
 // Stubs of functions of files that are not ported yet. Delete a group when its file lands.
 fn todo(mut cx: js.Rt) -> js.Throw { cx.internal_error("not implemented") }
-
-// temporal_zoneddatetime.blood
-pub fn js_create_zoneddatetime(mut cx: js.Rt, _ts: TimeSpec, _time_zone: str, _calendar: i32) -> js.Val needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-pub fn js_zoneddatetime_from(mut cx: js.Rt, _this: js.Val, _args: [js.Val]) -> js.Val needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-pub fn js_zoneddatetime_add(mut cx: js.Rt, _this: js.Val, _args: [js.Val]) -> js.Val needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-pub fn js_zoneddatetime_get_timespec(mut cx: js.Rt, val: js.Val) -> Option<TimeSpec> {
-    if get_zoneddatetime(mut cx, val) is .Some(z) { .Some(z.ts) } else { .None }
-}
-pub fn ti_create_zoneddatetime_from_fields(mut cx: js.Rt, mut _fields: TIPreparedFields, _overflow_constrain: bool, _options: js.Val) -> js.Val needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-/// The local date and time in a zone; the calendar is ISO.
-pub fn ti_zoneddatetime_to_local(_time_zone: str, _epoch_sec: i64, _epoch_nsec: i32) -> PlainDateTimeData { PlainDateTimeData {} }
-/// None where C returns -1.
-pub fn ti_zoneddatetime_add_duration_iso(_time_zone: str, _calendar: i32, _origin: TimeSpec, _duration: DurationData, _overflow_constrain: bool) -> Option<TimeSpec> { .None }
-/// None where C returns -1.
-pub fn ti_zoneddatetime_difference_iso(_time_zone: str, _calendar: i32, _start: TimeSpec, _end: TimeSpec, _largest_unit: i32) -> Option<DurationData> { .None }
-pub fn js_add_zoneddatetime(mut _cx: js.Rt, _temporal_obj: js.Val) needs { js.Host } fails { js.Throw } {}
-pub fn zoneddatetime_call(mut cx: js.Rt, _i: u32, _this: js.Val, _args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } { fail todo(mut cx) }

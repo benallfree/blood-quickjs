@@ -32,6 +32,7 @@ fn set_subsecond(mut d: PlainDateTimeData, nsec: i32) {
     d.nanosecond = nsec % 1000
 }
 /// The date and time as seconds and nanoseconds from 1970, without an offset.
+@overflow(wrap)
 fn local_timespec(d: PlainDateData, t: PlainTimeData) -> TimeSpec {
     let secs = (pdt_to_ordinal_days(d.year, d.month, d.day) - EPOCH_ORDINAL) * 86400
     TimeSpec {
