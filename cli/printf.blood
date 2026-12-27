@@ -126,10 +126,32 @@ fn format_float(mut out: std.bytes.Bytes, c: Conv, d: f64) {
 priv fn zeros(n: i64) -> str { if n > 0 { std.text.repeat("0", n.to_u64()) } else { "" } }
 priv const MAX_DIGITS: i64 = 100
 
+/// `js_dtoa` rounds a tie up, and C to even. Returns `rounded`, or the beginning of `exact`
+/// (more digits of the same number) when that is right.
+priv fn tie_to_even(rounded: str, exact: str) -> str {
+    let n = rounded.len()
+    if exact.len() < n { return rounded.clone() }
+    // The position of the last digit kept: `rounded` can be one digit longer (9.5, 10).
+    let k = n
+    if at_byte(exact, k) == '.' { k += 1 }
+    if at_byte(exact, k) != '5' { return rounded.clone() }
+    for i in k + 1..exact.len() {
+        if exact.byte(i) != '0' { return rounded.clone() }
+    }
+    let last = at_byte(exact, n - 1)
+    if last == '.' && n >= 2 { last = at_byte(exact, n - 2) }
+    if (last & 1) != 0 { return rounded.clone() }
+    exact[0..n].clone()
+}
+priv fn at_byte(s: str, i: u64) -> u8 { if i < s.len() { s.byte(i) } else { 0 } }
+
 priv fn fixed(a: f64, prec: i64, alt: bool) -> str {
     let p = std.num.min(prec, MAX_DIGITS)
     let b = js.js_dtoa(a, 10, p.to_i32(), js.JS_DTOA_FORMAT_FRAC | js.JS_DTOA_EXP_DISABLED)
     let s = std.text.from_utf8_lossy(b)
+    if p < MAX_DIGITS {
+        s = tie_to_even(s, std.text.from_utf8_lossy(js.js_dtoa(a, 10, 100, js.JS_DTOA_FORMAT_FRAC | js.JS_DTOA_EXP_DISABLED)))
+    }
     s.push(zeros(prec - p))
     if alt && prec == 0 { s.push(".") }
     s
@@ -143,6 +165,11 @@ priv fn digits_of(a: f64, n: i64) -> (str, i64) {
     let exp: i64 = 0
     if e < s.len() { exp = std.text.parse_i64(s[e + 1..s.len()].clone().replace("+", "")) ?? 0 }
     let digits = s[0..e].clone().replace(".", "")
+    if p <= MAX_DIGITS {
+        let more = std.text.from_utf8_lossy(js.js_dtoa(a, 10, 101, js.JS_DTOA_FORMAT_FIXED | js.JS_DTOA_EXP_ENABLED))
+        let me = std.text.find(more, "e") catch { NotFound {} => more.len() }
+        digits = tie_to_even(digits, more[0..me].clone().replace(".", ""))
+    }
     digits.push(zeros(n - digits.len().to_i64()))
     (digits, exp)
 }

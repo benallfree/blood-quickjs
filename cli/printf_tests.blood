@@ -52,6 +52,11 @@ test "printf hexadecimal and special floats" {
 test "printf decimal floats" {
     assert ff("%f", 1.5) == "1.500000"
     assert ff("%.0f", 2.5) == "2"
+    assert ff("%.0f", 3.5) == "4"
+    assert ff("%.0f", 9.5) == "10"
+    assert ff("%.2f", 0.125) == "0.12"
+    assert ff("%.2f", 0.135) == "0.14"
+    assert ff("%.1e", 1.25) == "1.2e+00"
     assert ff("%8.2f", -3.14159) == "   -3.14"
     assert ff("%08.2f", -3.14159) == "-0003.14"
     assert ff("%f", 1e22) == "10000000000000000000000.000000"
