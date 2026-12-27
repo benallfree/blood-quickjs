@@ -233,6 +233,20 @@ fn map_mix(a: u64) -> u64 {
 }
 @overflow(wrap)
 fn map_hash_sv(s: SV, seed: u64) -> u64 {
+    if !s.wide {
+        // The same as below: a string of 16-bit units can be equal to one of bytes.
+        let b = s.b
+        let h = seed ^ b.len()
+        let w: u64 = 0
+        while b.len() >= 4 {
+            w = b[0].to_u64() | (b[1].to_u64() << 16) | (b[2].to_u64() << 32) | (b[3].to_u64() << 48)
+            h = map_mix(h ^ w) + seed
+            b = b[4..]
+        }
+        w = 0
+        for x in b { w = (w << 16) | x.to_u64() }
+        return map_mix(h ^ w)
+    }
     let h = seed ^ s.len()
     let n = s.len()
     let i: u64 = 0

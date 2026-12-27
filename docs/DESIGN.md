@@ -59,7 +59,7 @@ Array `length` is always property 0 of an array.
 
 ## Memory
 
-The collector is mark and sweep (`engine/gc.blood`), not reference counting. It runs only at safepoints, which are between two opcodes of a bytecode function: at loop back-edges, and after an opcode that allocated much. Allocation never collects. So native code that does not call JavaScript needs no care at all.
+The collector is mark and sweep (`engine/gc.blood`), not reference counting. It runs only at safepoints, which are between two opcodes of a bytecode function: at loop back-edges, and after an opcode that allocated much. Allocation never collects. So native code that does not call JavaScript needs no care at all. The first collection is at 2 MB. The next one is when the heap has grown by half of what is alive, at most 8 MB; a heap under 32 MB that kept more than three quarters of its bytes may grow by one and a half times what is alive.
 
 Native code that calls JavaScript, directly or through a getter, a proxy or a conversion, must keep its values alive. The rule: every function that makes or fetches a value pushes it on `cx.tmp`, the temporary root stack. `new_obj`, `new_str`, `js_call` and `js_get_property` do. The native call dispatcher truncates `cx.tmp` when the native function returns. A value read straight out of a pool (`cx.slots[..]`, `cx.objs[o].vals[i]`) is not on `tmp`: use `cx.keep(v)` when it must survive a call into JavaScript.
 

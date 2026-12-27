@@ -64,14 +64,14 @@ A build with a profile (`blood build qjs.main --pgo generate=DIR`, a run, `xcrun
 
 | Script | Blood before | Blood | C | Blood/C | CPU before | CPU | CPU of C |
 |---|---|---|---|---|---|---|---|
-| mem/json | 501 | 132 | 78 | 1.70 | 0.60 | 0.31 | 0.41 |
-| mem/strings | 135 | 38 | 27 | 1.38 | 0.09 | 0.05 | 0.04 |
-| mem/tree | 196 | 142 | 109 | 1.30 | 0.09 | 0.10 | 0.17 |
-| mem/array | 107 | 52 | 42 | 1.23 | 0.13 | 0.13 | 0.15 |
-| mem/churn | 20 | 8 | 3 | 3.25 | 0.62 | 0.62 | 0.49 |
-| join | 24 | 7 | 3 | 2.61 | 0.08 | 0.06 | 0.07 |
-| alloc | 19 | 8 | 3 | 3.10 | 0.27 | 0.29 | 0.33 |
-| push | 15 | 10 | 4 | 2.26 | 0.21 | 0.21 | 0.30 |
-| empty | 5 | 5 | 2 | 1.82 | 0.44 | 0.45 | 0.45 |
+| mem/json | 501 | 135 | 77 | 1.76 | 0.60 | 0.30 | 0.39 |
+| mem/strings | 135 | 39 | 27 | 1.42 | 0.09 | 0.05 | 0.04 |
+| mem/tree | 196 | 142 | 109 | 1.30 | 0.09 | 0.08 | 0.16 |
+| mem/array | 107 | 52 | 42 | 1.23 | 0.13 | 0.13 | 0.14 |
+| mem/churn | 20 | 8 | 3 | 3.25 | 0.62 | 0.61 | 0.48 |
+| join | 24 | 7 | 3 | 2.61 | 0.08 | 0.05 | 0.07 |
+| alloc | 19 | 8 | 3 | 3.12 | 0.27 | 0.28 | 0.32 |
+| push | 15 | 9 | 4 | 2.54 | 0.21 | 0.21 | 0.29 |
+| empty | 5 | 5 | 2 | 1.81 | 0.44 | 0.44 | 0.44 |
 
 `qjs` is 3.78 MB (before: 4.96 MB; C, stripped: 2.14 MB). `blood build --opt 2` makes it 0.2 MB smaller, with the same times in the six benchmarks that were compared. About 0.4 MB of it are strings, mostly the locale tables of Intl.

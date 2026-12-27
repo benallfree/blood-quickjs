@@ -40,3 +40,8 @@ test "live strings move out of blocks that are mostly dead" {
         assert v is .Ok(b) && b == TRUE
     }
 }
+test "a map finds a key of 16-bit units that is equal to one of bytes" {
+    let src = "var m = new Map(), ok = 0; for (var n = 0; n < 40; n++) { var s = ''; for (var i = 0; i < n; i++) s += String.fromCharCode(65 + (i * 7 + n) % 190); var w = ('\\u1234' + s).slice(1); m.set(s, n); if (m.get(w) === n) ok++ } ok + ' ' + m.size"
+    assert text_run(src, false) == "40 40"
+    assert text_run(src, true) == "40 40"
+}

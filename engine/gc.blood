@@ -171,14 +171,18 @@ fn gc_mark_realm(mut cx: Rt, r: u32) {
 /// `cx.tmp`, or reachable from them.
 pub fn js_run_gc(mut cx: Rt) {
     cx.gc_count += 1
+    let before = cx.live_bytes + cx.alloc
     cx.char_strs.clear()
     gc_mark_roots(mut cx)
     gc_drain(mut cx)
     gc_clear_weak(mut cx)
     gc_sweep(mut cx)
     cx.alloc = 0
-    // A small heap may grow faster: collecting it again and again costs more than it holds.
-    let t = cx.live_bytes + std.num.min(cx.live_bytes / 2, 8388608)
+    // A small heap may grow faster: collecting it again and again costs more than it holds. Most of
+    // all when nearly everything is still alive, as while a program builds its data.
+    let more = std.num.min(cx.live_bytes / 2, 8388608)
+    if cx.live_bytes < 33554432 && cx.live_bytes > before - before / 4 { more = cx.live_bytes * 3 / 2 }
+    let t = cx.live_bytes + more
     cx.gc_threshold = std.num.max(t, GC_FIRST)
     cx.oom_skip = 0
     if cx.live_bytes <= cx.mem_limit - cx.mem_limit / 8 { cx.oom_wait = 0 }
