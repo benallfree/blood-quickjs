@@ -159,6 +159,23 @@ pub fn js_new_object_proto_list(mut cx: Rt, proto: Val, defs: [Def]) -> Val {
     o
 }
 
+/// Declares every entry of `defs` as an export of native module `m`.
+pub fn js_add_module_export_list(mut cx: Rt, m: u32, defs: [Def]) fails { Throw } {
+    for d in defs { js_add_module_export(mut cx, m, d.name)? }
+}
+/// Sets the exports that `js_add_module_export_list` declared: functions, strings and numbers.
+pub fn js_set_module_export_list(mut cx: Rt, m: u32, defs: [Def]) {
+    for d in defs {
+        let v = match d.kind {
+            DEF_FUNC => js_new_cfunction(mut cx, d.id, d.name, d.len, d.cf, d.magic),
+            DEF_STR => cx.str(d.s),
+            DEF_NUM => mk_num(d.num),
+            _ => UNDEFINED,
+        }
+        let _ = js_set_module_export(mut cx, m, d.name, v)
+    }
+}
+
 /// The function that a delayed property named `atom` stands for; it takes over record `nat`.
 fn js_instantiate_function(mut cx: Rt, atom: u32, nat: u32) -> Val {
     let name = js_get_function_name(mut cx, atom)
