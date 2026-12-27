@@ -1,0 +1,124 @@
+namespace js.regexp
+
+@derive(Copy)
+struct REString {
+    hash: u32
+    len: u32
+    /// Where it starts in the pool.
+    off: u32
+    /// The next one with the same bucket, + 1; 0: none.
+    next: u32
+}
+
+/// A set of strings: the characters of `cr`, and the strings of a length other than 1.
+struct REStringList {
+    cr: js.unicode.CharRange = js.unicode.CharRange {}
+    ents: Vec<REString> = []
+    pool: Vec<u32> = []
+    /// Buckets: the index of an entry + 1. The size is a power of 2.
+    heads: Vec<u32> = []
+}
+
+@overflow(wrap)
+fn re_string_hash(buf: [u32]) -> u32 {
+    let h: u32 = 1
+    for c in buf { h = h * 263 + c }
+    h = h * 0x61C88647
+    // The high bits are the good ones.
+    h ^ (h >> 16)
+}
+
+fn re_string_find2(s: REStringList, buf: [u32], h0: u32) -> bool {
+    if s.heads.len() == 0 { return false }
+    let i = s.heads[h0.to_u64() & (s.heads.len() - 1)]
+    while i != 0 {
+        let e = s.ents[i - 1]
+        if e.hash == h0 && e.len == buf.len() && s.pool[e.off..e.off + e.len] == buf { return true }
+        i = e.next
+    }
+    false
+}
+
+/// Adds a string of a length other than 1.
+fn re_string_insert(mut s: REStringList, buf: [u32], h0: u32) {
+    if re_string_find2(s, buf, h0) { return }
+    if s.ents.len() + 1 > s.heads.len() {
+        let size = if s.heads.len() == 0 { 16 } else { s.heads.len() * 2 }
+        s.heads = Vec.filled(size, 0)
+        for i in 0..s.ents.len() {
+            let b = s.ents[i].hash.to_u64() & (size - 1)
+            s.ents[i].next = s.heads[b]
+            s.heads[b] = i.to_u32() + 1
+        }
+    }
+    let b = h0.to_u64() & (s.heads.len() - 1)
+    s.ents.push(REString { hash: h0, len: buf.len().to_u32(), off: s.pool.len().to_u32(), next: s.heads[b] })
+    s.heads[b] = s.ents.len().to_u32()
+    for c in buf { s.pool.push(c) }
+}
+
+fn re_string_add(mut s: REStringList, buf: [u32]) {
+    if buf.len() == 1 {
+        js.unicode.cr_union_interval(mut s.cr, buf[0], buf[0])
+    } else {
+        re_string_insert(mut s, buf, re_string_hash(buf))
+    }
+}
+
+/// `a = a op b`, for a union, an intersection or a subtraction.
+fn re_string_list_op(mut a: REStringList, b: REStringList, op: u32) {
+    js.unicode.cr_op1(mut a.cr, b.cr.points, op)
+    if op == js.unicode.CR_OP_UNION {
+        for e in b.ents { re_string_insert(mut a, b.pool[e.off..e.off + e.len], e.hash) }
+        return
+    }
+    if a.ents.len() == 0 { return }
+    let r = REStringList {}
+    for e in a.ents {
+        let t = a.pool[e.off..e.off + e.len]
+        if re_string_find2(b, t, e.hash) == (op == js.unicode.CR_OP_INTER) { re_string_insert(mut r, t, e.hash) }
+    }
+    a.ents = move r.ents
+    a.pool = move r.pool
+    a.heads = move r.heads
+}
+
+fn re_string_list_canonicalize(mut s: REStringList, is_unicode: bool) {
+    js.unicode.cr_regexp_canonicalize(mut s.cr, is_unicode)
+    if s.ents.len() == 0 { return }
+    let r = REStringList {}
+    let t: Vec<u32> = []
+    for e in s.ents {
+        t.clear()
+        for i in 0..e.len { t.push(js.unicode.lre_canonicalize(s.pool[e.off + i], is_unicode)) }
+        re_string_insert(mut r, t, re_string_hash(t))
+    }
+    s.ents = move r.ents
+    s.pool = move r.pool
+    s.heads = move r.heads
+}
+
+const CHAR_RANGE_POINTS_D: [u32; 2] = [0x30, 0x3a]
+/// White space and line terminators.
+const CHAR_RANGE_POINTS_S: [u32; 20] = [
+    0x9, 0xe, 0x20, 0x21, 0xa0, 0xa1, 0x1680, 0x1681, 0x2000, 0x200b, 0x2028, 0x202a, 0x202f, 0x2030, 0x205f, 0x2060,
+    0x3000, 0x3001, 0xfeff, 0xff00,
+]
+const CHAR_RANGE_POINTS_W: [u32; 8] = [0x30, 0x3a, 0x41, 0x5b, 0x5f, 0x60, 0x61, 0x7b]
+
+/// Sets `cr` to a `CHAR_RANGE_*`; odd ones are inverted.
+fn cr_init_char_range(mut cr: REStringList, c: u32) {
+    cr = REStringList {}
+    match c >> 1 {
+        0 => {
+            for p in CHAR_RANGE_POINTS_D { js.unicode.cr_add_point(mut cr.cr, p) }
+        },
+        1 => {
+            for p in CHAR_RANGE_POINTS_S { js.unicode.cr_add_point(mut cr.cr, p) }
+        },
+        _ => {
+            for p in CHAR_RANGE_POINTS_W { js.unicode.cr_add_point(mut cr.cr, p) }
+        },
+    }
+    if (c & 1) != 0 { js.unicode.cr_invert(mut cr.cr) }
+}
