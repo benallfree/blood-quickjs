@@ -1,29 +1,168 @@
 namespace intl
 
 // Lookup in the CLDR tables of gen_locale_data.blood. A `const LocaleData *` in C is a row
-// number here, `ld`. Text comes back as an owned `str`: names are short and need no allocation.
+// number here, `ld`. Text comes back as an owned `str`: up to 23 bytes need no allocation.
 
-/// The row of `locale`, of a prefix of it, or 0.
-pub fn js_intl_find_locale_data(_locale: str) -> u32 { 0 }
+/// The text from `at` to the next `|`.
+fn text_until(s: str, at: u64) -> str {
+    let e = at
+    while s.byte(e) != '|' { e += 1 }
+    s[at..e].clone()
+}
+/// Negative, zero or positive: `s[from..to]` compared with `key`.
+fn cmp_range(s: str, from: u64, to: u64, key: str) -> i32 {
+    let i: u64 = 0
+    while true {
+        let a: u32 = if from + i < to { s.byte(from + i).to_u32() + 1 } else { 0 }
+        let b: u32 = if i < key.len() { key.byte(i).to_u32() + 1 } else { 0 }
+        if a != b { return if a < b { -1 } else { 1 } }
+        if a == 0 { return 0 }
+        i += 1
+    }
+    0
+}
+/// The value of `key` in sorted `~key|value~key|value~` text.
+fn record_find(s: str, key: str) -> Option<str> {
+    let lo: u64 = 0
+    let hi = s.len() - 1
+    while lo < hi {
+        let p = (lo + hi) / 2
+        while s.byte(p) != '~' { p -= 1 }
+        let q = p + 1
+        while s.byte(q) != '|' { q += 1 }
+        let c = cmp_range(s, p + 1, q, key)
+        let e = q + 1
+        while s.byte(e) != '~' { e += 1 }
+        if c == 0 { return .Some(s[q + 1..e].clone()) }
+        if c < 0 { lo = e } else { hi = p }
+    }
+    .None
+}
 
-// LD_* and the pattern tables. `style` of a pattern: 0 short, 1 medium, 2 long, 3 full.
-pub fn ld_month_long(_ld: u32, _i: i32) -> str { "" }
-pub fn ld_month_short(_ld: u32, _i: i32) -> str { "" }
-pub fn ld_month_narrow(_ld: u32, _i: i32) -> str { "" }
-pub fn ld_weekday_long(_ld: u32, _i: i32) -> str { "" }
-pub fn ld_weekday_short(_ld: u32, _i: i32) -> str { "" }
-pub fn ld_weekday_narrow(_ld: u32, _i: i32) -> str { "" }
-pub fn ld_era(_ld: u32, _style: i32, _era: i32) -> str { "" }
-pub fn ld_ampm(_ld: u32, _i: i32) -> str { "" }
-pub fn ld_dayperiod(_ld: u32, _i: i32) -> str { "" }
-pub fn ld_dayperiod_narrow(_ld: u32, _i: i32) -> str { "" }
-pub fn ld_date_pattern(_ld: u32, _style: i32) -> str { "" }
-pub fn ld_time_pattern(_ld: u32, _style: i32) -> str { "" }
-pub fn ld_combined_pattern(_ld: u32, _style: i32) -> str { "" }
+pub fn locale_data_count() -> u32 { intl.data.LOCALE_AT.len().to_u32() - 1 }
+/// The name of row `ld`.
+pub fn ld_locale(ld: u32) -> str { intl.data.LOCALES[intl.data.LOCALE_AT[ld].to_u64()..intl.data.LOCALE_AT[ld + 1].to_u64()].clone() }
+/// The row with this name.
+pub fn locale_data_find(name: str) -> Option<u32> {
+    let lo: u32 = 0
+    let hi = locale_data_count()
+    while lo < hi {
+        let m = (lo + hi) / 2
+        let c = cmp_range(intl.data.LOCALES, intl.data.LOCALE_AT[m].to_u64(), intl.data.LOCALE_AT[m + 1].to_u64(), name)
+        if c == 0 { return .Some(m) }
+        if c < 0 { lo = m + 1 } else { hi = m }
+    }
+    .None
+}
+/// The row of `locale`, or else of its shortest prefix that has one.
+pub fn locale_data_match(locale: str) -> Option<u32> {
+    if locale_data_find(locale) is .Some(r) { return .Some(r) }
+    for i in 0..locale.len() {
+        if locale.byte(i) == '-' {
+            if locale_data_find(locale[0..i]) is .Some(r) { return .Some(r) }
+        }
+    }
+    .None
+}
+/// The same, or row 0 when there is none.
+pub fn js_intl_find_locale_data(locale: str) -> u32 { locale_data_match(locale) ?? 0 }
 
-/// `display_names_data`: the row whose locale is a prefix of `locale`, with the loop of
-/// `dn_find_locale_data`; `.None` when there is none.
-pub fn dn_find_locale_data(_locale: str) -> Option<u32> { .None }
+fn ld_field(ld: u32, i: u32) -> u32 { intl.data.LAYOUTS[intl.data.INDEX[2 * ld] * intl.data.LAYOUT_LEN + i] }
+fn ld_text(ld: u32, i: u32) -> str { text_until(intl.data.TEXT, ld_field(ld, i).to_u64()) }
+/// String `n` of a pool; "" when `n` is negative.
+fn ld_pool(ld: u32, i: u32, n: i32) -> str {
+    let p = ld_field(ld, i).to_u64()
+    for _ in 0..n {
+        while intl.data.TEXT.byte(p) != '|' { p += 1 }
+        p += 1
+    }
+    text_until(intl.data.TEXT, p)
+}
+
+// Symbols (NS_*) and number patterns (NP_*).
+pub fn ld_decimal(ld: u32) -> str { ld_text(ld, 0) }
+pub fn ld_group(ld: u32) -> str { ld_text(ld, 1) }
+pub fn ld_plus(ld: u32) -> str { ld_text(ld, 2) }
+pub fn ld_minus(ld: u32) -> str { ld_text(ld, 3) }
+pub fn ld_percent(ld: u32) -> str { ld_text(ld, 4) }
+pub fn ld_infinity(ld: u32) -> str { ld_text(ld, 5) }
+pub fn ld_nan(ld: u32) -> str { ld_text(ld, 6) }
+pub fn ld_dec_pos(ld: u32) -> str { ld_text(ld, 7) }
+pub fn ld_dec_neg(ld: u32) -> str { ld_text(ld, 8) }
+pub fn ld_cur_pos(ld: u32) -> str { ld_text(ld, 9) }
+pub fn ld_cur_neg(ld: u32) -> str { ld_text(ld, 10) }
+pub fn ld_acc_pos(ld: u32) -> str { ld_text(ld, 11) }
+pub fn ld_acc_neg(ld: u32) -> str { ld_text(ld, 12) }
+pub fn ld_pct_pos(ld: u32) -> str { ld_text(ld, 13) }
+pub fn ld_pct_neg(ld: u32) -> str { ld_text(ld, 14) }
+
+// The date and time patterns. `style`: 0 short, 1 medium, 2 long, 3 full.
+pub fn ld_date_pattern(ld: u32, style: i32) -> str { ld_text(ld, 15 + style.to_u32()) }
+pub fn ld_time_pattern(ld: u32, style: i32) -> str { ld_text(ld, 19 + style.to_u32()) }
+pub fn ld_combined_pattern(ld: u32, style: i32) -> str { ld_text(ld, 23 + style.to_u32()) }
+
+// LD_*
+pub fn ld_month_long(ld: u32, i: i32) -> str { ld_pool(ld, 27, i) }
+pub fn ld_month_short(ld: u32, i: i32) -> str { ld_pool(ld, 28, i) }
+pub fn ld_month_narrow(ld: u32, i: i32) -> str { ld_pool(ld, 29, i) }
+pub fn ld_weekday_long(ld: u32, i: i32) -> str { ld_pool(ld, 30, i) }
+pub fn ld_weekday_short(ld: u32, i: i32) -> str { ld_pool(ld, 31, i) }
+pub fn ld_weekday_narrow(ld: u32, i: i32) -> str { ld_pool(ld, 32, i) }
+pub fn ld_era(ld: u32, style: i32, era: i32) -> str { ld_pool(ld, 33, style * 2 + era) }
+pub fn ld_ampm(ld: u32, i: i32) -> str { ld_pool(ld, 34, i) }
+pub fn ld_dayperiod(ld: u32, i: i32) -> str { ld_pool(ld, 35, i) }
+pub fn ld_dayperiod_narrow(ld: u32, i: i32) -> str { ld_pool(ld, 36, i) }
+
+/// The number of compact patterns of a row, and the sizes of the last digit group and the others.
+pub fn ld_num_compact(ld: u32) -> u32 { ld_field(ld, 38) >> 8 }
+pub fn ld_group_size1(ld: u32) -> i32 { ((ld_field(ld, 38) >> 4) & 15).to_i32() }
+pub fn ld_group_size2(ld: u32) -> i32 { (ld_field(ld, 38) & 15).to_i32() }
+/// Compact pattern `i`: the power of ten.
+pub fn ld_compact_exp(ld: u32, i: u32) -> i32 { intl.data.COMPACT[ld_field(ld, 37) + 3 * i].to_i32() }
+pub fn ld_compact_short(ld: u32, i: u32) -> str { text_until(intl.data.TEXT, intl.data.COMPACT[ld_field(ld, 37) + 3 * i + 1].to_u64()) }
+pub fn ld_compact_long(ld: u32, i: u32) -> str { text_until(intl.data.TEXT, intl.data.COMPACT[ld_field(ld, 37) + 3 * i + 2].to_u64()) }
+
+pub fn js_intl_get_currency_digits(currency: str) -> i32 {
+    match currency {
+        "JPY" | "KRW" | "VND" | "ISK" | "CLP" | "KMF" | "GNF" | "PYG" | "RWF" => 0,
+        "CLF" | "BHD" | "JOD" | "KWD" | "OMR" | "TND" => 3,
+        _ => 2,
+    }
+}
+/// The number a character of `MONEY` stands for.
+fn money_number(c: u32) -> u32 { if c < 92 { c - 35 } else if c < 126 { c - 36 } else { c - 166 } }
+/// The symbol of a currency in a locale; the code itself when it has none.
+pub fn js_intl_get_currency_symbol(currency: str, locale: str) -> str {
+    let p = intl.data.INDEX[2 * js_intl_find_locale_data(locale) + 1].to_u64()
+    while intl.data.MONEY.byte(p) != '~' {
+        let a = std.text.decode_char(intl.data.MONEY, p)
+        p += a.len
+        let b = std.text.decode_char(intl.data.MONEY, p)
+        p += b.len
+        let k = 3 * money_number(a.c).to_u64()
+        if intl.data.CURRENCY_CODES[k..k + 3] == currency {
+            return text_until(intl.data.CURRENCY_SYMBOLS, intl.data.CURRENCY_SYMBOL_AT[money_number(b.c)].to_u64())
+        }
+    }
+    currency.clone()
+}
+
+/// The maximized form of a likely subtags key: "lang-Script-REGION".
+fn likely_subtags_lookup(key: str) -> Option<str> {
+    let .Some(v) = record_find(intl.data.LIKELY_SUBTAGS, key) else { return .None }
+    if !v.starts_with("-") { return .Some(v) }
+    let n: u64 = 0
+    while n < key.len() && key.byte(n) != '-' { n += 1 }
+    .Some("${key[0..n]}$v")
+}
+
+/// The display names row whose locale `locale` starts with.
+pub fn dn_find_locale_data(locale: str) -> Option<u32> {
+    for i in 0u32..intl.data.DISPLAY_LOCALES.len().to_u32() {
+        if locale.starts_with(intl.data.DISPLAY_LOCALES[i]) { return .Some(i) }
+    }
+    .None
+}
 pub const DN_LANGUAGES: u32 = 0
 pub const DN_REGIONS: u32 = 1
 pub const DN_REGIONS_SHORT: u32 = 2
@@ -32,4 +171,16 @@ pub const DN_CALENDARS: u32 = 4
 pub const DN_DATETIMEFIELDS: u32 = 5
 pub const DN_CURRENCIES: u32 = 6
 /// The name of `code` in list `DN_*` of display names row `dn`.
-pub fn js_intl_find_display_name(_dn: u32, _list: u32, _code: str) -> Option<str> { .None }
+pub fn js_intl_find_display_name(dn: u32, list: u32, code: str) -> Option<str> {
+    let p = intl.data.DISPLAY_AT[14 * dn + 2 * list].to_u64()
+    let end = intl.data.DISPLAY_AT[14 * dn + 2 * list + 1].to_u64()
+    while p + 1 < end {
+        let q = p + 1
+        while intl.data.DISPLAY_NAMES.byte(q) != '|' { q += 1 }
+        let e = q + 1
+        while intl.data.DISPLAY_NAMES.byte(e) != '~' { e += 1 }
+        if intl.data.DISPLAY_NAMES[p + 1..q] == code { return .Some(intl.data.DISPLAY_NAMES[q + 1..e].clone()) }
+        p = e
+    }
+    .None
+}
