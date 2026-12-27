@@ -13,7 +13,7 @@
 - WeakRef and FinalizationRegistry: a target dies at the next collection. In C it dies with its last reference, or at the next cycle collection.
 - A SharedArrayBuffer cannot be shared between threads (`docs/DESIGN.md`, Shared memory). Workers and test262 agents need that.
 - test262 agents (`$262.agent`): a runtime's buffers cannot be shared between threads or processes, so `start` throws "agents are not supported" and these tests fail.
-- `os.Worker` runs the worker as a process, not a thread. Messages are copies; a SharedArrayBuffer in a message is a TypeError.
+- `os.Worker` runs the worker as a process, not a thread. Messages are copies; a SharedArrayBuffer in a message is an "unsupported tag" error.
 - `os.signal` handlers: SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGUSR1 and SIGUSR2 only. For other signals only `null` and `undefined` work.
 - `os.exec`: the options `uid` and `gid` throw a TypeError. A script without a `#!` line is not run through the shell.
 - `std.setenv`, `std.unsetenv` and `os.chdir` change what the program and its child processes see, not the environment and directory of the process itself.

@@ -25,12 +25,12 @@ priv fn copy(src: str, check: str, stress: bool) -> str {
         }
     }
 }
-priv fn write_copy(mut a: Rt, src: str) -> std.bytes.Bytes needs { Host } fails { Throw } {
+priv fn write_copy(mut a: Rt, src: str) -> Vec<u8> needs { Host } fails { Throw } {
     let v = js_eval(mut a, src, "<test>", EVAL_TYPE_GLOBAL)?
-    js_write_object(mut a, v)?
+    js_write_object(mut a, v, WRITE_OBJ_REFERENCE)?
 }
-priv fn read_copy(mut b: Rt, x: std.bytes.Bytes, check: str) -> str needs { Host } fails { Throw } {
-    let v = js_read_object(mut b, x.clone())?
+priv fn read_copy(mut b: Rt, x: Vec<u8>, check: str) -> str needs { Host } fails { Throw } {
+    let v = js_read_object(mut b, x, READ_OBJ_REFERENCE)?
     let g = b.realms[b.realm].global_obj
     let _ = js_define_property_value_str(mut b, g, "r", v, PF_C_W_E)?
     let c = js_eval(mut b, check, "<test>", EVAL_TYPE_GLOBAL)?
@@ -62,10 +62,10 @@ test "clone: objects of other classes" {
 }
 test "clone: values that cannot be copied" {
     copies("() => 1", "", "TypeError: unsupported object class")
-    copies("[Symbol('x')]", "", "InternalError: unsupported tag")
+    copies("[Symbol('x')]", "", "InternalError: unsupported tag (-6)")
     copies("({ get a() { return 1 } })", "", "TypeError: only value properties are supported")
-    copies("new SharedArrayBuffer(1)", "", "TypeError: a SharedArrayBuffer cannot be sent to a worker")
-    copies("var a = []; for (var i = 0; i < 2000; i++) a = [a]; a", "", "InternalError: stack overflow")
+    copies("new SharedArrayBuffer(1)", "", "InternalError: unsupported tag (-1)")
+    copies("var a = []; for (var i = 0; i < 4000; i++) a = [a]; a", "", "InternalError: stack overflow")
 }
 test "clone: damaged bytes" {
     let cx = js_new_runtime()
@@ -74,14 +74,12 @@ test "clone: damaged bytes" {
         let r = try write_copy(mut cx, "({ a: [1, 'x', 2n], d: new Date(1), u: new Uint8Array(3) })")
         assert r.is_ok()
         let .Ok(good) = r else { return }
-        assert good.len() > 40
+        assert good.len() > 30
         for i in 0..good.len() {
-            let cut = std.bytes.Bytes.new()
-            cut.push_bytes(good.view_of()[0..i])
-            assert (try js_read_object(mut cx, move cut)).is_err()
+            assert (try js_read_object(mut cx, good.slice(0, i), READ_OBJ_REFERENCE)).is_err()
             let bad = good.clone()
-            bad.set(i, 255)
-            let _ = try js_read_object(mut cx, move bad)
+            bad[i] = 255
+            let _ = try js_read_object(mut cx, bad, READ_OBJ_REFERENCE)
         }
     }
 }

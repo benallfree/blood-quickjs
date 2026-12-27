@@ -127,7 +127,7 @@ fn worker_call(mut cx: js.Rt, st: std.sync.Mutex<CliState>, id: u32, this: js.Va
         if old is .Some(f) { cx.unroot(f) }
         return js.UNDEFINED
     }
-    let b = js.js_write_object(mut cx, a0)?
+    let b = js.js_write_object(mut cx, a0, js.WRITE_OBJ_REFERENCE)?
     let head = std.bytes.Bytes.new()
     head.push_u32_le(b.len().to_u32())
     st.with { mut h =>
@@ -210,7 +210,7 @@ fn handle_posted_message(mut cx: js.Rt, st: std.sync.Mutex<CliState>) -> bool ne
     true
 }
 priv fn call_onmessage(mut cx: js.Rt, func: js.Val, b: std.bytes.Bytes) needs { js.Host } fails { js.Throw } {
-    let data = js.js_read_object(mut cx, b.clone())?
+    let data = js.js_read_object(mut cx, b.view_of(), js.READ_OBJ_REFERENCE)?
     let o = js.js_new_object(mut cx)
     define(mut cx, o, "data", data)
     let _ = js.js_call(mut cx, func, js.UNDEFINED, [o])?
