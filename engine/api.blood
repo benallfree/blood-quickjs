@@ -15,7 +15,7 @@ pub struct Limits {
     pub frames: u32 = 20000
     /// Nested calls through built-in functions, getters, host functions and the parser. Each uses
     /// the stack of the host's thread: the default needs 8 MB.
-    pub depth: u32 = 400
+    pub depth: u32 = 1200
 }
 /// A runtime with one realm, ready to run code.
 pub fn js_new_engine(limits: Limits) -> Rt {

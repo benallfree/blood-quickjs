@@ -178,8 +178,13 @@ pub fn js_source_text(mut cx: Rt, v: Val) -> std.bytes.Bytes {
 /// `eval(val)`: a value that is not a string is returned as it is.
 pub fn js_eval_object(mut cx: Rt, this: Val, val: Val, flags: u32, scope_idx: i32) -> Val needs { Host } fails { Throw } {
     if !val.is_str() { return val }
+    // One level more than the call: it takes the native stack of two.
+    if cx.depth >= cx.max_depth { fail cx.stack_overflow() }
     let t = js_source_text(mut cx, val)
-    js_eval_internal(mut cx, this, t.view_of(), "<input>", flags, scope_idx)?
+    cx.depth += 1
+    let r = try js_eval_internal(mut cx, this, t.view_of(), "<input>", flags, scope_idx)
+    cx.depth -= 1
+    r?
 }
 pub fn js_eval_this(mut cx: Rt, this: Val, src: str, filename: str, flags: u32) -> Val needs { Host } fails { Throw } {
     let b = std.bytes.of_str(src)

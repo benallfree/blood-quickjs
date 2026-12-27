@@ -353,7 +353,7 @@ pub struct Rt {
     pub iter_done: u8 = 0
     /// Nested native calls and parser recursion.
     pub depth: u32 = 0
-    pub max_depth: u32 = 400
+    pub max_depth: u32 = 1200
     pub max_stack: u32 = 1000000
     pub max_frames: u32 = 20000
 

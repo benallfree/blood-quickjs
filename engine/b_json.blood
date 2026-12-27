@@ -2,7 +2,7 @@ namespace js
 
 // Nested values. `JSON_LEVELS` of them use about as much native stack as one nested call, and
 // count as one in `cx.depth`.
-const JSON_LEVELS: u32 = 8
+const JSON_LEVELS: u32 = 3
 
 /// Entry to nesting level `level`; the caller sets `cx.depth` back when the outermost one is done.
 @inline(always)
