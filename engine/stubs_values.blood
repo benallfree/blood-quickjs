@@ -2,7 +2,6 @@ namespace js
 
 // Functions other files will own. Whoever adds the real one deletes the stub.
 
-pub fn js_is_regexp(mut _cx: Rt, _v: Val) -> bool needs { Host } fails { Throw } { false }
 /// Only string iterators.
 pub fn js_create_array_iterator(mut cx: Rt, this: Val, _args: Args) -> Val needs { Host } fails { Throw } {
     let v = js_to_string_check_object(mut cx, this)?
