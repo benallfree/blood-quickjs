@@ -310,5 +310,9 @@ test "expressions compile as in C" {
     check_expr(mut bad, "a\n(b)", "scope_get_var a,1 | line_num 3 | scope_get_var b,1 | line_num 2 | call 1")
     check_expr(mut bad, "a\n.b\n.c()", "scope_get_var a,1 | line_num 2 | get_field b | line_num 5 | get_field2 c | line_num 7 | call_method 0")
     check_expr(mut bad, "-a ** b", "SyntaxError: unparenthesized unary expression can't appear on the left-hand side of '**'")
+    check_expr(mut bad, "/a/", "push_const 0: \"a\" | push_const 1: \"\\u0000\\u0000\\u0001\\u0000\\u0013\\u0000\\u0000\\u0000\\u000f\\u0006\\u0000\\u0000\\u0000\\u0006\\u000eõÿÿÿ\\u0014\\u0000\\u0001a\\u0000\\u0015\\u0000\\u0011\" | regexp")
+    check_expr(mut bad, "/ab+c/gi.test(d)", "push_const 0: \"ab+c\" | push_const 1: \"\\u0003\\u0000\\u0001\\u0000\\u001e\\u0000\\u0000\\u0000\\u000f\\u0006\\u0000\\u0000\\u0000\\u0006\\u000eõÿÿÿ\\u0014\\u0000\\u0002A\\u0000\\u0002B\\u0000\\u000føÿÿÿ\\u0002C\\u0000\\u0015\\u0000\\u0011\" | regexp | line_num 8 | get_field2 test | line_num 14 | scope_get_var d,1 | line_num 13 | call_method 1")
+    check_expr(mut bad, "/b/g", "push_const 0: \"b\" | push_const 1: \"\\u0001\\u0000\\u0001\\u0000\\u0013\\u0000\\u0000\\u0000\\u000f\\u0006\\u0000\\u0000\\u0000\\u0006\\u000eõÿÿÿ\\u0014\\u0000\\u0001b\\u0000\\u0015\\u0000\\u0011\" | regexp")
+    check_expr(mut bad, "/a/\n", "push_const 0: \"a\" | push_const 1: \"\\u0000\\u0000\\u0001\\u0000\\u0013\\u0000\\u0000\\u0000\\u000f\\u0006\\u0000\\u0000\\u0000\\u0006\\u000eõÿÿÿ\\u0014\\u0000\\u0001a\\u0000\\u0015\\u0000\\u0011\" | regexp")
     assert bad == 0
 }

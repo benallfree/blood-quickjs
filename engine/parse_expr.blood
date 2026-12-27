@@ -634,7 +634,7 @@ pub fn js_parse_expr_paren(mut cx: Rt, mut s: Parser) fails { Throw } {
     js_parse_expect(mut cx, mut s, ')')?
 }
 pub fn js_unsupported_keyword(mut cx: Rt, mut s: Parser, atom: u32) -> Throw {
-    let n = cx.atom_text(atom)
+    let n = js_atom_get_str(mut cx, atom)
     js_parse_error(mut cx, mut s, "unsupported keyword: $n")
 }
 

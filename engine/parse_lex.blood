@@ -182,22 +182,13 @@ pub fn get_line_col_cached(mut s: Parser, ptr: u32) -> (u32, u32) {
 
 /// Sets the position properties of the pending exception from a source offset.
 pub fn parse_error_position(mut cx: Rt, s: Parser, ptr: u32) {
-    let e = cx.exc
-    if !e.is_obj() { return }
     let (line, col) = get_line_col(s.src, ptr)
-    let name = cx.atom_str(s.filename)
-    let flags = PF_WRITABLE | PF_CONFIGURABLE
-    let o = e.obj()
-    if find_own_property(cx, o, A_fileName) != NO_PROP { return }
-    add_property(mut cx, o, A_fileName, flags, name)
-    add_property(mut cx, o, A_lineNumber, flags, mk_u32(line + 1))
-    add_property(mut cx, o, A_columnNumber, flags, mk_u32(col + 1))
+    let name = cx.atom_text(s.filename)
+    build_backtrace_at(mut cx, cx.exc, name, line.to_i32() + 1, col.to_i32() + 1, 0)
 }
 /// A syntax error at a source offset: `fail js_parse_error_pos(..)`.
 pub fn js_parse_error_pos(mut cx: Rt, mut s: Parser, ptr: u32, msg: str) -> Throw {
-    // C formats messages into a buffer of 256 bytes.
-    let n = if msg.len() > 255 { msg.floor_char_boundary(255) } else { msg.len() }
-    let t = cx.syntax_error(msg[0..n])
+    let t = cx.throw_error2(ERR_SYNTAX_ERROR, msg, false)
     parse_error_position(mut cx, s, ptr)
     t
 }
@@ -247,7 +238,7 @@ pub fn js_parse_expect_semi(mut cx: Rt, mut s: Parser) fails { Throw } {
     next_token(mut cx, mut s)?
 }
 pub fn js_parse_error_reserved_identifier(mut cx: Rt, mut s: Parser) -> Throw {
-    let n = cx.atom_text(s.token.atom)
+    let n = js_atom_get_str(mut cx, s.token.atom)
     js_parse_error(mut cx, mut s, "'$n' is a reserved identifier")
 }
 
