@@ -843,12 +843,14 @@ fn js_array_join(mut cx: Rt, this: Val, args: Args) -> Val needs { Host } fails 
     let n = js_get_length64(mut cx, obj)?
     let sep = UNDEFINED
     if args.magic == 0 && !cx.arg(args, 0).is_undef() { sep = js_to_string(mut cx, cx.arg(args, 0))? }
+    // The separator's only code unit, if it has one.
+    let unit = if sep.is_undef() { 44 } else if cx.str_len(sep) == 1 { cx.sv(sep).at(0) } else { std.u32.MAX }
     let b = StrBuf {}
     let m = cx.mark()
     let i: i64 = 0
     while i < n {
         if i > 0 {
-            if sep.is_undef() { b.put16(44) } else { b.put_str(mut cx, sep) }
+            if unit != std.u32.MAX { b.put16(unit) } else { b.put_str(mut cx, sep) }
         }
         js_poll_strbuf(mut cx, b)?
         let el = js_get_property_int64(mut cx, obj, i)?
@@ -861,7 +863,12 @@ fn js_array_join(mut cx: Rt, this: Val, args: Args) -> Val needs { Host } fails 
         if !el.is_nullish() {
             if args.magic == 1 { el = js_to_locale_string(mut cx, el, [])? }
             if args.magic == 2 { el = js_to_locale_string(mut cx, el, [cx.arg(args, 0), cx.arg(args, 1)])? }
-            b.put_val(mut cx, el)?
+            if el.is_str() {
+                b.put_str(mut cx, el)
+                b.check(mut cx)?
+            } else {
+                b.put_val(mut cx, el)?
+            }
         }
         cx.release(m)
         i += 1

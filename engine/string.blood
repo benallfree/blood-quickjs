@@ -17,10 +17,12 @@ pub fn SV.at(s: SV, i: u64) -> u32 {
 /// The text of a flat string value. Trap: a rope; call `cx.flat(v)` first.
 @inline(always)
 pub fn Rt.sv(cx: Rt, v: Val) -> SV {
-    let s = cx.strs[v.payload()]
-    assert s.depth == 0
-    let at = s.b.to_u64()
-    SV { b: cx.texts[s.a].b.view_range(at, at + str_bytes(s)), wide: s.wide }
+    let h = v.payload()
+    assert cx.strs[h].depth == 0
+    let at = cx.strs[h].b.to_u64()
+    let n = cx.strs[h].len.to_u64()
+    let wide = cx.strs[h].wide
+    SV { b: cx.texts[cx.strs[h].a].b.view_of()[at..at + if wide { 2 * n } else { n }], wide }
 }
 @inline(always)
 pub fn Rt.str_len(cx: Rt, v: Val) -> u32 { cx.strs[v.payload()].len }
@@ -101,6 +103,7 @@ pub fn Rt.str_of(mut cx: Rt, b: [u8], wide: bool) -> Val {
 fn str_from(mut cx: Rt, move b: std.bytes.Bytes, wide: bool) -> Val {
     let n = b.len()
     if n <= TEXT_LONG { return cx.str_of(b.view_of(), wide) }
+    if n < 1048576 && b.cap() > n + n / 4 { return cx.str_of(b.view_of(), wide) }
     cx.alloc += n
     let a = text_add(mut cx, Text { b: move b, own: true })
     cx.new_str(Str { a, len: (if wide { n / 2 } else { n }).to_u32(), wide })

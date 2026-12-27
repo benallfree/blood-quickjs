@@ -34,7 +34,7 @@ pub struct Text {
 }
 /// Less than 64 KB with the allocator's guard bytes.
 pub const TEXT_BLOCK: u64 = 65528
-pub const TEXT_LONG: u64 = 4096
+pub const TEXT_LONG: u64 = 8192
 
 pub const ATOM_FREE: u8 = 0
 pub const ATOM_STRING: u8 = 1

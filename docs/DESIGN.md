@@ -71,7 +71,9 @@ Weak references: the value of a WeakMap entry is marked when the entry's map and
 
 `cx.gc_stress = true` collects at every safepoint. Tests of anything that calls back into JavaScript run with it.
 
-Strings: `js_concat_str` copies short strings and makes a rope (`left`, `right`) of long ones. When `a` was itself made by concatenation, a short `b` is written behind it in the same buffer. The buffer then belongs to the result, and `a` becomes a prefix of it: `depth` is `STR_PREFIX`, `left` the holder. Read text with `cx.flat(v)` and then `cx.sv(v)`, which knows prefixes, never from `Str.bytes`. A prefix does not keep its holder alive: `gc_settle_prefixes` gives it its own text when the holder dies.
+Strings: a `Str` is 24 bytes. Its text is a run of bytes in a block of `cx.texts`: short texts share blocks of 64 KB, one longer than `TEXT_LONG` has a block of its own. Text is only added at the end of a block and never changed, so strings can overlap: a substring of a short text is a part of the same bytes, and `a + b` writes `b` behind `a` when `a` is the last text in its block. `js_concat_str` makes a rope (`a`, `b` are its halves) of long strings. Read text with `cx.flat(v)` and then `cx.sv(v)`. After marking, `gc_sweep_texts` frees or reuses blocks without live strings, cuts dead text off long ones, and moves the strings out of shared blocks that are mostly dead. So a block number and offset are good only until the next safepoint; an `SV` cannot outlive one, because it borrows `cx`.
+
+Pools (`objs`, `strs`, `slots`) grow with `pool_grow`: eight times the size at once when they are big. Untouched memory costs nothing, and each move to a larger block would leave the old one behind.
 
 A freed BigInt entry keeps its buffer when it is small, and `big_buf` hands it to the next result.
 

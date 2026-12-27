@@ -403,9 +403,9 @@ pub fn js_to_string(mut cx: Rt, v: Val) -> Val needs { Host } fails { Throw } {
 pub fn js_int_to_str(mut cx: Rt, i: i32) -> Val {
     if i >= 0 && i < 10 { return cx.str_char(48 + i.to_u32()) }
     let n = int_digits(i)
-    let b = Vec.filled<u8>(n, '-')
-    put_digits(mut b, n, i)
-    cx.str8(move b)
+    let d: [u8; 11] = ['-'; 11]
+    put_digits(mut d, 11, i)
+    cx.str_of(d[11 - n..11], false)
 }
 /// The length of `i` in decimal, with its sign.
 fn int_digits(i: i32) -> u64 {
