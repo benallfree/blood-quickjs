@@ -220,6 +220,8 @@ pub const FR_SUSPENDABLE: u16 = 8
 pub const FR_BARRIER: u16 = 16
 /// The caller returns this frame's result as its own.
 pub const FR_TAIL: u16 = 32
+/// Not in stack traces: C calls these functions without a stack frame.
+pub const FR_HIDDEN: u16 = 64
 
 /// A call in progress.
 @derive(Copy)

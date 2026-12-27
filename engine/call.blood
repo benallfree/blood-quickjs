@@ -194,7 +194,7 @@ fn js_call_native(mut cx: Rt, f: Val, this: Val, nt: Val, n: u32, raw: bool) -> 
     let this2 = this
     if nat.kind == CF_CTOR || nat.kind == CF_CTOR_OR_FUNC || !nt.is_undef() { this2 = nt }
     let realm = cx.realm
-    cx.frames.push(Frame { func: f, this: this2, nt, ap: cx.sp - n, sp: cx.sp, argc: n, tmp, realm, flags: FR_NATIVE })
+    cx.frames.push(Frame { func: f, this: this2, nt, ap: cx.sp - n, sp: cx.sp, argc: n, tmp, realm, flags: if raw { FR_NATIVE | FR_HIDDEN } else { FR_NATIVE } })
     // A function with data runs in the realm of its caller.
     if cx.objs[f.payload()].class == CL_C_FUNCTION { cx.realm = nat.realm }
     if nat.kind == CF_CTOR && nt.is_undef() {
