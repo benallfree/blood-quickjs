@@ -132,7 +132,7 @@ fn intl_mv_parse(mut cx: js.Rt, s: str) -> IntlMV fails { js.Throw } {
 fn strip_leading_zeros(move d: Vec<u8>) -> Vec<u8> {
     let i: u64 = 0
     while i < d.len() && d[i] == '0' { i += 1 }
-    if i == 0 { d } else { d.slice(i, d.len() - i) }
+    if i == 0 { d } else { d.slice(i, d.len()) }
 }
 /// ToIntlMathematicalValue.
 pub fn intl_mv_init_from_value(mut cx: js.Rt, val: js.Val) -> IntlMV needs { js.Host } fails { js.Throw } {
@@ -557,7 +557,7 @@ fn js_numberformat_constructor(mut cx: js.Rt, this: js.Val, args: js.Args) -> js
     nf_store(mut cx, obj.payload(), s)
     if !is_new && js.js_ordinary_is_instance_of(mut cx, this, js_get_context_value(cx, JS_INTL_CTOR_NUMBERFORMAT))? {
         let atom = js.js_value_to_atom(mut cx, js_get_context_value(cx, JS_INTL_FALLBACK_SYMBOL))?
-        let _ = js.js_define_property_value(mut cx, this, atom, obj, 0)?
+        if (try js.js_define_property_value(mut cx, this, atom, obj, 0)).is_err() { let _ = cx.take_exc() }
         return this
     }
     obj
@@ -675,13 +675,13 @@ struct NfOut {
     types: Vec<str> = []
     values: Vec<str> = []
 }
-fn nf_add_part(mut out: NfOut, type: str, value: str) {
+fn nf_add_part(mut out: NfOut, type: str, value: view str) {
     if !out.want { return }
     out.types.push(type.clone())
-    out.values.push(value.clone())
+    out.values.push(value.to_owned())
 }
 /// Appends text that is a part.
-fn nf_put(mut out: NfOut, type: str, value: str) {
+fn nf_put(mut out: NfOut, type: str, value: view str) {
     out.s.push(value)
     nf_add_part(mut out, type, value)
 }
@@ -727,7 +727,7 @@ fn intl_mv_format_standard(mut out: NfOut, mv: IntlMV, s: NumberFormatData, ld: 
     } else if int_part > 0 {
         let n = int_part.to_u64()
         int.push_bytes(mv.digits.view_of()[0..n])
-        frac = mv.digits.slice(n, mv.digits.len() - n)
+        frac = mv.digits.slice(n, mv.digits.len())
     } else {
         int.push_byte('0')
         for _ in 0..-int_part { frac.push('0') }
@@ -833,7 +833,7 @@ fn intl_mv_format_scientific(mut out: NfOut, mv: IntlMV, s: NumberFormatData, ld
     nf_put_sign(mut out, nf_sign(s, mv.negative, mv.is_zero()), ld)
     let int = mv.digits.clone()
     while int.len() < digits_before { int.push('0') }
-    let frac = int.slice(digits_before, int.len() - digits_before)
+    let frac = int.slice(digits_before, int.len())
     int.truncate(digits_before)
     nf_put(mut out, "integer", digits_str(int))
     while frac.len().to_i32() > s.minimum_fraction_digits && frac[frac.len() - 1] == '0' { frac.truncate(frac.len() - 1) }
@@ -994,11 +994,10 @@ fn js_numberformat_get_format(mut cx: js.Rt, this: js.Val) -> js.Val needs { js.
     let nf = js.mk_obj(js_numberformat_unwrap(mut cx, this)?)
     let _ = cx.keep(nf)
     // C keeps the function in a visible property
-    let bound = js.js_get_property_str(mut cx, nf, "__boundFormat__")?
-    if js.js_is_function(cx, bound) { return bound }
-    bound = js.js_new_cfunction_data(mut cx, ID_NUMBERFORMAT | 7, 1, 0, [nf])
+    if (try js.js_get_property_str(mut cx, nf, "__boundFormat__")) is .Ok(f) { if js.js_is_function(cx, f) { return f } } else { let _ = cx.take_exc() }
+    let bound = js.js_new_cfunction_data(mut cx, ID_NUMBERFORMAT | 7, 1, 0, [nf])
     let _ = cx.keep(bound)
-    let _ = js.js_set_property_str(mut cx, nf, "__boundFormat__", bound)?
+    if (try js.js_set_property_str(mut cx, nf, "__boundFormat__", bound)).is_err() { let _ = cx.take_exc() }
     bound
 }
 /// Appends an object with properties `type` and `value`, and `source` unless it is "".
