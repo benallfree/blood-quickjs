@@ -315,3 +315,6 @@ pub fn native_dispatch(mut cx: Rt, id: u32, this: Val, args: Args) -> Val needs 
         _ => { fail cx.internal_error("unknown native function $id") },
     }
 }
+
+/// For an index that is not in the table of a built-in file.
+fn no_function(mut cx: Rt, i: u32) -> Throw { cx.internal_error("unknown native function $i") }
