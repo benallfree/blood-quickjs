@@ -1,4 +1,4 @@
 Workspace {
-    members: ["engine", "ext", "cli", "test262", "bcdump", "embed"]
+    members: ["engine", "ext", "cli", "test262", "bcdump", "embed", "fuzz"]
     toolchain: "0.0.25"
 }

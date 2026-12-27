@@ -267,12 +267,14 @@ fn gc_sweep(mut cx: Rt) {
     cx.live_bytes = live
 }
 
-/// Captured variables, accessor pairs, atoms and shapes.
+/// Captured variables, accessor pairs, atoms, shapes and temporary roots.
 fn gc_table_bytes(cx: Rt) -> u64 {
     let n = (cx.vrefs.len() - cx.vrefs_free.len()) * 16 + (cx.getsets.len() - cx.getsets_free.len()) * 24
     n += (cx.atoms.len() - cx.atoms_free.len()) * 20
-    for i in 1..cx.shapes.len() { n += cx.shapes[i].props.len() * 12 }
-    n
+    for i in 1..cx.shapes.len() {
+        if cx.shapes[i].live { n += 80 + cx.shapes[i].props.len() * 12 + cx.shapes[i].table.len() * 4 }
+    }
+    n + cx.tmp.len() * 8
 }
 fn gc_free_obj(mut cx: Rt, h: u32) {
     let class = cx.objs[h].class

@@ -882,6 +882,7 @@ pub fn js_set_property_internal(mut cx: Rt, obj: Val, atom: u32, v: Val, this: V
         }
         if cx.objs[p].class == CL_GLOBAL_OBJECT { return js_create_property(mut cx, p, atom, v, UNDEFINED, UNDEFINED, create)? }
         if (cx.objs[p].flags & OF_EXTENSIBLE) == 0 { return js_throw_type_error_or_false(mut cx, flags, "object is not extensible")? }
+        js_check_growth(mut cx, p)?
         add_property(mut cx, p, atom, PF_C_W_E, v)
         return true
     }
@@ -993,6 +994,7 @@ pub fn js_create_property(mut cx: Rt, p: u32, atom: u32, v: Val, getter: Val, se
         }
     }
     if (cx.objs[p].flags & OF_EXTENSIBLE) == 0 { return js_throw_type_error_or_false(mut cx, flags, "object is not extensible")? }
+    js_check_growth(mut cx, p)?
     if accessor {
         let g = if (flags & PF_HAS_GET) != 0 && js_is_function(cx, getter) { getter } else { UNDEFINED }
         let s = if (flags & PF_HAS_SET) != 0 && js_is_function(cx, setter) { setter } else { UNDEFINED }

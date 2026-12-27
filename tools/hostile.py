@@ -16,7 +16,7 @@ def rss(pid):
 def run(n):
     src = lines[n - 1]
     t = time.time()
-    p = subprocess.Popen([qjs, "--script", "--no-unhandled-rejection", "--memory-limit", "64M", "--time-limit", "1500", "-e", src],
+    p = subprocess.Popen([qjs, "--script", "--experimental", "--no-unhandled-rejection", "--memory-limit", "64M", "--time-limit", "1500", "-e", src],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     err = []
     rd = threading.Thread(target=lambda: err.append(p.stderr.read()))
@@ -31,7 +31,7 @@ def run(n):
     text = err[0].decode("utf-8", "replace")
     if not why and (p.returncode not in (0, 1) or "trap" in text): why = f"CRASH {p.returncode}"
     if not why and time.time() - t > 4: why = "slow"
-    if not why and peak > 400: why = "memory"
+    if not why and peak > 200: why = "memory"
     return n, why, peak, time.time() - t, src, text
 with ThreadPoolExecutor(3) as ex:
     for n, why, peak, secs, src, text in ex.map(run, range(lo, hi + 1)):

@@ -26,6 +26,8 @@ Read `docs/DESIGN.md` first, then the kernel files it names. Load the `blood` sk
 - test262: `tools/compare262.sh test262/test/built-ins/Array` builds our runner, runs the C one and ours on that directory of `ref/quickjs`, and prints both result lines, the most frequent messages and the tests that only ours fails. All of them: `logs/compare262/only_ours.txt`. Every test: `nohup tools/compare262.sh -t 1500 >logs/compare262.log 2>&1 </dev/null &`.
 - One test with its output: `cd ref/quickjs && ../../out/run-test262 -c test262.conf -v -f test262/test/built-ins/Array/length.js` (in a worktree, use the full path of `out/run-test262`: `ref` is a link).
 - A script: `blood build --dev qjs.main -o out/qjs`, then `out/qjs FILE`.
+- Random programs: `tools/fuzz/run.py KIND --seeds 1:101` compares `out/qjs` with C; KIND is `prog` (whole programs), `builtin` (calls of every built-in), `regexp`, `text` (numbers, dates, JSON, strings), `syntax` or `mutate` (changed test262 files). `--one SEED:INDEX` shows one program. With `--stress`, `out/fuzz` (`blood build fuzz.main -o out/fuzz`) collects at every step. `out/fuzz --limits FILE` runs the programs of a generated file (`logs/tmp/fuzz/`) with small limits and checks that the runtime works afterwards; `out/fuzz --repeat 1000 FILE` shows what a runtime holds.
+- Hostile scripts: `python3 tools/hostile.py out/qjs tools/hostile.txt`, and `tools/hostile_ext.txt` for Temporal and Intl. It prints those that trap, hang or use much memory.
 - A Blood bug or limit: a minimal reproduction in `repros/<name>/` with a README line, then a workaround.
 
 ## Never get stuck

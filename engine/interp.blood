@@ -95,6 +95,7 @@ fn js_define_field(mut cx: Rt, obj: Val, atom: u32, v: Val) needs { Host } fails
     let h = obj.obj()
     if h != 0 && cx.objs[h].class == CL_OBJECT && (cx.objs[h].flags & (OF_EXTENSIBLE | OF_EXOTIC)) == OF_EXTENSIBLE
         && find_own_property(cx, h, atom) == NO_PROP {
+        js_check_growth(mut cx, h)?
         add_property(mut cx, h, atom, PF_C_W_E, v)
         return
     }

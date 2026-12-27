@@ -125,11 +125,21 @@ pub fn Rt.syntax_error(mut cx: Rt, msg: str) -> Throw { cx.throw_error(ERR_SYNTA
 pub fn Rt.reference_error(mut cx: Rt, msg: str) -> Throw { cx.throw_error(ERR_REFERENCE_ERROR, msg) }
 pub fn Rt.internal_error(mut cx: Rt, msg: str) -> Throw { cx.throw_error(ERR_INTERNAL_ERROR, msg) }
 
-/// The text of an atom for a message; long text that is not ASCII is cut (JS_AtomGetStr).
+/// The text of an atom for a message: it ends at a NUL, and long text that is not ASCII is cut
+/// (JS_AtomGetStr).
 pub fn js_atom_get_str(mut cx: Rt, atom: u32) -> str {
     if atom == 0 { return "<null>" }
     let t = cx.atom_text(atom)
-    if t.len() < 64 { return t }
+    if t.len() > 58 {
+        let v = cx.atom_str(atom)
+        if t.len() != cx.str_len(v).to_u64() {
+            let n: u64 = 58
+            while !t.is_char_boundary(n) { n += 1 }
+            t = t[0..n].clone()
+        }
+    }
+    until_nul(t)
+}
     let v = cx.atom_str(atom)
     if t.len() == cx.str_len(v).to_u64() { return t }
     t[0..t.floor_char_boundary(60)].clone()

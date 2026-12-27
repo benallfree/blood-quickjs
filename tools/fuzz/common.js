@@ -83,6 +83,11 @@ function F() { if (++__fuel > 3000) throw new Fuel("fuel"); return true; }
 var geval = eval;
 /// Runs COUNT programs that `gen(i)` makes: source text, or a function to call.
 async function main(kind, gen) {
+    // Set by fuzz/main.blood, which runs the programs itself.
+    if ("one" in G) {
+        one = i => { srand(SEED * 1000 + i); var src = gen(i); __fuel = 0; __lines = 0; __depth = 0; __out = []; return typeof src === "string" ? () => geval(src) : src; };
+        return;
+    }
     for (var i = START; i < COUNT; i++) {
         if (ONLY >= 0 && i !== ONLY) continue;
         srand(SEED * 1000 + i);

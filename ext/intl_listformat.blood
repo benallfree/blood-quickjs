@@ -42,8 +42,8 @@ fn cstring_val(mut cx: js.Rt, v: js.Val) -> js.Val {
 fn string_list_from_iterable(mut cx: js.Rt, iterable: js.Val) -> Vec<js.Val> needs { js.Host } fails { js.Throw } {
     let list: Vec<js.Val> = []
     if iterable.is_undef() { return list }
-    let iter = js.js_get_iterator(mut cx, iterable, false)?
-    let next_method = js.js_get_property_str(mut cx, iter, "next")?
+    let iter = cx.keep(js.js_get_iterator(mut cx, iterable, false)?)
+    let next_method = cx.keep(js.js_get_property_str(mut cx, iter, "next")?)
     loop {
         let r = js.js_iterator_next(mut cx, iter, next_method)?
         if r.1 { break }
@@ -53,7 +53,9 @@ fn string_list_from_iterable(mut cx: js.Rt, iterable: js.Val) -> Vec<js.Val> nee
             fail e
         }
         let _ = cx.keep(r.0)
-        list.push(cstring_val(mut cx, r.0))
+        let item = cstring_val(mut cx, r.0)
+        list.push(cx.keep(item))
+        js.js_poll_native(mut cx, list.len() * 32)?
     }
     list
 }

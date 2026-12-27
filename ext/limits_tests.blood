@@ -7,6 +7,7 @@ priv fn stopped(src: str) -> str {
     provide { TemporalTestHost } {
         try {
             add_intrinsic(mut cx)?
+            intl.add_intrinsic(mut cx)?
             cx.interrupted = true
             let v = js.js_eval(mut cx, src, "<test>", js.EVAL_TYPE_GLOBAL)?
             let s = js.js_to_string(mut cx, v)?
@@ -32,4 +33,8 @@ test "long date additions stop when asked to" {
 test "months between distant dates" {
     // The number of months is counted one by one, not from the start each time.
     assert stopped("var a = new Temporal.PlainDate(-200000, 2, 3, 'hebrew'), b = new Temporal.PlainDate(200000, 2, 3, 'hebrew'); String(a.until(b, {largestUnit: 'months'}))") == "P4947309M27D"
+}
+test "lists of locales and strings stop when asked to" {
+    assert stopped("Intl.getCanonicalLocales({length: 1e15})") == "InternalError: interrupted"
+    assert stopped("new Intl.ListFormat('en').format({[Symbol.iterator]() { return {next: () => ({done: false, value: 'a'})} }})") == "InternalError: interrupted"
 }

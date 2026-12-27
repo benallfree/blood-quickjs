@@ -125,6 +125,20 @@ fn gc_sweep_shapes(mut cx: Rt) {
         if cx.shapes[i].live && cx.shapes[i].refs == 0 { shape_release(mut cx, i.to_u32()) }
     }
 }
+/// Properties of an object from which on doubling its storage is checked against the memory limit.
+const BIG_OBJECT: u64 = 4096
+/// Before a property is added to object `o`: is there room, if its storage has to double? Can
+/// collect.
+@inline(always)
+fn js_check_growth(mut cx: Rt, o: u32) fails { Throw } {
+    let n = cx.shapes[cx.objs[o].shape].props.len()
+    if n > 1 && (n & (n - 1)) == 0 { js_check_growth2(mut cx, n)? }
+}
+@inline(never)
+fn js_check_growth2(mut cx: Rt, n: u64) fails { Throw } {
+    if cx.gc_stress && n == 4 { js_run_gc(mut cx) }
+    if n >= BIG_OBJECT { js_check_memory(mut cx, n * 48)? }
+}
 fn shape_release(mut cx: Rt, s: u32) {
     if cx.shapes[s].hashed { shape_unlink(mut cx, s) }
     cx.shapes[s] = Shape { live: false }
@@ -191,7 +205,8 @@ fn shape_push(mut cx: Rt, s: u32, atom: u32, flags: u32) {
             }
         }
         cx.shapes[s].table = move t
-        cx.alloc += size * 4
+        // The table, and the room of `props`, which doubles too.
+        cx.alloc += size * 16
     }
     let b = atom.to_u64() & (cx.shapes[s].table.len() - 1)
     let next = cx.shapes[s].table[b]

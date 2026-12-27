@@ -1,0 +1,179 @@
+namespace fuzz
+
+const USAGE: str = "usage: fuzz [--script] [--stress | --limits | --repeat N] [--experimental] FILE\n"
+const F_PRINT: u32 = 1
+const F_STRESS: u32 = 2
+
+struct State {
+    out: std.bytes.Bytes
+    /// `Host.interrupted` says yes after this many questions; 0: never.
+    polls: u64 = 0
+}
+layer FuzzHost(st: view std.sync.Mutex<State>): js.Host needs { std.sys.Stdio } {
+    fn write(s: [u8]) { st.with { mut a => a.out.push_bytes(s) } }
+    fn now_ms() -> f64 { 0.0 }
+    fn now_ns() -> u64 { 0 }
+    fn interrupted() -> bool {
+        st.with { mut a =>
+            if a.polls > 1 { a.polls -= 1 }
+            a.polls == 1
+        }
+    }
+    fn tz_offset(_ms: f64) -> i32 { 0 }
+    fn random_seed() -> u64 { 1 }
+    fn time_zone() -> str { "UTC" }
+    fn call(mut cx: js.Rt, id: u32, _this: js.Val, args: js.Args) -> js.Val fails { js.Throw } {
+        let a0 = cx.arg(args, 0)
+        if id == F_STRESS {
+            cx.gc_stress = js.js_to_bool(cx, a0)
+            return js.UNDEFINED
+        }
+        let s = provide { FuzzHost(st) } { js.js_to_text(mut cx, a0)? }
+        st.with { mut a =>
+            a.out.push_str(s)
+            a.out.push_byte('\n')
+        }
+        flush(st)
+        js.UNDEFINED
+    }
+    fn extension(mut cx: js.Rt, id: u32, this: js.Val, args: js.Args) -> js.Val fails { js.Throw } {
+        provide { FuzzHost(st) } { intl.extension_call(mut cx, id, this, args)? }
+    }
+    fn module_name(_base: str, name: str) -> str fails { js.NoModule } { name.clone() }
+    fn module_source(_name: str) -> str fails { js.NoModule } { fail js.NoModule {} }
+    fn sleep_ns(_ns: u64) {}
+}
+fn flush(st: std.sync.Mutex<State>) needs { std.sys.Stdio } {
+    let b = st.with { mut a => std.mem.replace(mut a.out, std.bytes.Bytes.new()) }
+    let _ = try std.sys.Stdio.write_out(b.view_of())
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let stress = false
+        let limits = false
+        let ext = false
+        let repeat: u64 = 0
+        let file = ""
+        let args = std.os.args()
+        let i: u64 = 0
+        while i < args.len() {
+            match args[i] {
+                "--script" => {},
+                "--stress" => stress = true,
+                "--limits" => limits = true,
+                "--experimental" => ext = true,
+                "--repeat" => {
+                    i += 1
+                    if i < args.len() { repeat = std.num.parse_u64(args[i]) ?? 0 }
+                },
+                _ => file = args[i].clone(),
+            }
+            i += 1
+        }
+        let src = std.sys.Fs.read_text(file) catch {
+            _ => {
+                std.sys.Stdio.eprintln(USAGE)
+                return 2
+            }
+        }
+        let st = std.sync.Mutex.new(State { out: std.bytes.Bytes.new() })
+        let cx = js.js_new_engine(js.Limits {})
+        let ok = provide { FuzzHost(st) } {
+            let r = try run(mut cx, st, src, file, stress, limits, ext, repeat)
+            if r.is_err() { report(mut cx) }
+            r.is_ok()
+        }
+        flush(st)
+        let _ = std.sync.Mutex.into_inner(move st)
+        if ok { 0 } else { 1 }
+    }
+}
+fn report(mut cx: js.Rt) needs { js.Host, std.sys.Stdio } {
+    let e = js.js_take_error(mut cx)
+    std.sys.Stdio.eprintln(js.js_error_text(mut cx, e))
+}
+fn define(mut cx: js.Rt, id: u32, name: str) needs { js.Host } fails { js.Throw } {
+    let f = js.js_new_host_function(mut cx, id, name, 1)
+    let _ = js.js_set_property_str(mut cx, js.js_get_global_object(cx), name, f)?
+}
+fn run(mut cx: js.Rt, st: std.sync.Mutex<State>, src: str, file: str, stress: bool, limits: bool, ext: bool, repeat: u64) needs { js.Host, std.sys.Stdio } fails { js.Throw } {
+    if ext {
+        temporal.add_intrinsic(mut cx)?
+        intl.add_intrinsic(mut cx)?
+    }
+    define(mut cx, F_PRINT, "print")?
+    if stress { define(mut cx, F_STRESS, "stress")? }
+    if limits { let _ = js.js_eval(mut cx, "var one;", "fuzz.js", js.EVAL_TYPE_GLOBAL)? }
+    if repeat > 0 { return run_again(mut cx, st, src, repeat)? }
+    let _ = js.js_eval(mut cx, src, file, js.EVAL_TYPE_GLOBAL)?
+    js.js_run_jobs(mut cx)?
+    if limits { run_limited(mut cx, st, stress)? }
+    if !works(mut cx) { std.sys.Stdio.eprintln("the runtime no longer works") }
+}
+
+/// The program sets `one`, which gives program `i` as a function. Each runs with small limits;
+/// what it prints and throws does not count, only that the runtime works afterwards.
+fn run_limited(mut cx: js.Rt, st: std.sync.Mutex<State>, stress: bool) needs { js.Host, std.sys.Stdio } fails { js.Throw } {
+    let global = js.js_get_global_object(cx)
+    let first = js.js_to_uint32(mut cx, js.js_get_property_str(mut cx, global, "START")?)?
+    let count = js.js_to_uint32(mut cx, js.js_get_property_str(mut cx, global, "COUNT")?)?
+    let one = js.js_new_handle(mut cx, js.js_get_property_str(mut cx, global, "one")?)
+    cx.release(0)
+    for i in first..count {
+        let f = js.js_call(mut cx, js.js_handle_value(cx, one), js.UNDEFINED, [js.mk_u32(i)])?
+        let f = cx.keep(f)
+        js.js_run_gc(mut cx)
+        // Programs change the built-in objects, so what is live grows a little.
+        let l = js.Limits {}
+        match i % 6 {
+            0 => l.memory = cx.live_bytes + 20000,
+            1 => l.memory = cx.live_bytes + 300000,
+            2 => l.frames = 12,
+            3 => l.depth = 9,
+            4 => l.stack = 900,
+            _ => st.with { mut a => a.polls = 2 + (i / 6 * 7 % 50).to_u64() },
+        }
+        js.js_set_limits(mut cx, l)
+        cx.gc_stress = stress
+        let ended = (try js.js_call(mut cx, f, js.UNDEFINED, [])).is_ok()
+        if !ended { let _ = js.js_take_error(mut cx) }
+        let jobs: u64 = 0
+        while js.js_is_job_pending(cx) {
+            jobs += 1
+            if jobs > 5000 {
+                // Its promises go on for ever.
+                let _ = try std.sys.Stdio.write_out("stopped at program $i\n")
+                return
+            }
+            if (try js.js_run_job(mut cx)).is_err() { let _ = js.js_take_error(mut cx) }
+        }
+        cx.gc_stress = false
+        st.with { mut a => a.polls = 0 }
+        js.js_set_limits(mut cx, js.Limits {})
+        cx.release(0)
+        if !works(mut cx) {
+            std.sys.Stdio.eprintln("the runtime no longer works after program $i")
+            report(mut cx)
+        }
+    }
+}
+const PROBE: str = "(function () { let o = { n: 0 }; for (let i = 0; i < 50; i++) { try { if (i & 1) throw { i }; o = { n: o.n + i, o }; } catch (e) { o.n += e.i; } } return o.n; })()"
+fn works(mut cx: js.Rt) -> bool needs { js.Host } {
+    let r = try js.js_eval(mut cx, PROBE, "probe.js", js.EVAL_TYPE_GLOBAL)
+    cx.release(0)
+    if r is .Ok(v) { v == js.mk_int(1225) } else { false }
+}
+
+/// Runs a script `n` times and shows ten times what the runtime holds after a collection.
+fn run_again(mut cx: js.Rt, st: std.sync.Mutex<State>, src: str, n: u64) needs { js.Host, std.sys.Stdio } fails { js.Throw } {
+    for i in 1..=n {
+        let _ = js.js_eval(mut cx, src, "fuzz.js", js.EVAL_TYPE_GLOBAL)?
+        js.js_run_jobs(mut cx)?
+        cx.release(0)
+        if i % std.num.max(n / 10, 1) != 0 { continue }
+        js.js_run_gc(mut cx)
+        flush(st)
+        let _ = try std.sys.Stdio.write_out("$i: live ${cx.live_bytes} objs ${cx.objs.len()} strs ${cx.strs.len()} slots ${cx.slots.len()} shapes ${cx.shapes.len()} atoms ${cx.atoms.len()} funcs ${cx.funcs.len()} vrefs ${cx.vrefs.len()} code ${cx.code.len()} tmp ${cx.tmp.len()}\n")
+    }
+}

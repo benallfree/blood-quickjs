@@ -158,6 +158,7 @@ fn js_segments_containing(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val 
     let len = cx.str_len(str_val).to_u64()
     if pos1 < 0 || pos1.to_u64() >= len { return js.UNDEFINED }
     let pos = pos1.to_u64()
+    js.js_poll_work(mut cx, pos1.to_u32() / 8)?
     if granularity == GRANULARITY_SENTENCE { return create_segment_data(mut cx, str_val, 0, len, false, false)? }
     if granularity == GRANULARITY_GRAPHEME {
         let start: u64 = 0

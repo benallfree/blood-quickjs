@@ -751,6 +751,9 @@ pub fn js_canonicalize_locale_list_c(mut cx: js.Rt, locales: js.Val) -> Vec<str>
         // C truncates the index to 32 bits
         let idx = (k & 0xffffffff).to_u32()
         k += 1
+        // `arr` is searched for each locale.
+        js.js_poll_work(mut cx, 4 + (arr.len() / 4).to_u32())?
+        js.js_check_memory(mut cx, arr.len() * 48)?
         let prop = cx.atom_u32(idx)
         if !js.js_has_property(mut cx, o, prop)? { continue }
         let val = js.js_get_property_uint32(mut cx, o, idx)?

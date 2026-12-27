@@ -2,6 +2,7 @@
 
 - Nesting: the parser reports "stack overflow" at 1,200 levels (`cx.max_depth`). C goes to about 700 nested brackets and about 13,000 unary operators. A chain of more than 1,200 `a ? b : c ? d : ..` branches compiles in C and fails here. To do: raise the limit, or count only what uses the native stack.
 - Math: `sin`, `tan`, `acosh` and others differ from the macOS C library by at most 2 units in the last place.
+- Error messages with a property name that has a lone surrogate show `U+FFFD` for it.
 - `expecting '..'` syntax errors for keyword tokens print a broken byte in C (marked unfinished there) and `U+FFFD` here.
 - Locale callbacks (`JS_SetLocaleCallbacks`) are not ported.
 - A module that cannot be read gives "could not load module filename '..'", the message of the C `qjs` loader; the C engine without a loader says "could not load module '..'".
