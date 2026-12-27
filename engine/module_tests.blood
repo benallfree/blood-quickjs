@@ -20,6 +20,14 @@ priv layer Files: Host needs { Host } {
             "bad" => "export {".clone(),
             "ns" => "export * as n from 'ab'; export { a as c } from 'ab'".clone(),
             "self" => "import * as s from 'self'; export var q = 1; export { s }".clone(),
+            "r_a" => "log('r_a'); export let a = 1; export function inc() { a++ } export default 'def'".clone(),
+            "r_b" => "import * as self from 'r_b'; log('r_b'); export { self }; export const k = 5; export default class {}".clone(),
+            "r_t1" => "log('t1'); await 1; log('t1 end')".clone(),
+            "r_t2" => "import 'r_t1'; log('t2'); export let v = await new Promise(r => Promise.resolve(3).then(r)); log('t2 end')".clone(),
+            "r_c1" => "import { c2, early } from 'r_c2'; export function c1() { return 'c1' + c2 } log('c1', early)".clone(),
+            "r_c2" => "import { c1 } from 'r_c1'; export let c2 = 'c2', early = c1.name; log('c2')".clone(),
+            "r_rej" => "log('rej'); await 0; throw new Error('late')".clone(),
+            "r_syn" => "let a; let a".clone(),
             _ => { fail NoModule {} },
         }
     }
@@ -90,5 +98,28 @@ test "a module that fails to load can be imported again" {
         }
         js_run_gc(mut cx)
         assert((try link(mut cx, "import 'ab'")).is_ok())
+    }
+}
+
+priv fn run(stress: bool) -> str needs { Host } fails { Throw } {
+    let cx = js_new_runtime()
+    let _ = js_new_context(mut cx)
+    cx.gc_stress = stress
+    let log = "var out=''; function log(...a){ for (var i=0;i<a.length;i++) out+=(i?' ':'')+a[i]; out+=';' }"
+    let _ = js_eval(mut cx, log, "h.js", EVAL_TYPE_GLOBAL)?
+    let main = "import def, { a, inc } from 'r_a'; import * as ns from 'r_b'; import 'r_t2'; import { c1 } from 'r_c1'; log(def, a); inc(); log(a, ns.k, typeof ns.self.default, c1()); try { ns.k = 1 } catch (e) { log(e.message) } try { a = 1 } catch (e) { log(e.message) } log(typeof import.meta); import('r_t2').then(m => log('dyn', m.v)); import('r_rej').catch(e => log(e.message)).then(() => import('r_rej')).catch(e => log('again', e.message)); import('r_syn').catch(e => log(e.name)); import({ toString() { throw 1 } }).catch(e => log('ts', e)); await 0; log('end')"
+    let _ = js_eval(mut cx, main, "main", EVAL_TYPE_MODULE)?
+    while js_execute_pending_job(mut cx)? { cx.release(0) }
+    let out = js_eval(mut cx, "out", "out.js", EVAL_TYPE_GLOBAL)?
+    cx.text(out)
+}
+
+test "evaluation order, cycles, top-level await and dynamic import" {
+    let want = "r_a;r_b;t1;c2;c1 c1;t1 end;t2;t2 end;def 1;2 5 function c1c2;'k' is read-only;'a' is read-only;object;rej;ts 1;end;SyntaxError;dyn 3;late;again late;"
+    provide { Host.Null, Files } {
+        for stress in [false, true] {
+            let got = run(stress) catch { Throw {} => "exception" }
+            std.testing.assert_eq(got, got, want)
+        }
     }
 }
