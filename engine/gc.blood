@@ -194,7 +194,7 @@ pub fn js_run_gc(mut cx: Rt) {
 }
 
 /// Bytes that are allocated before the first collection, and at least before each other one.
-pub const GC_FIRST: u64 = 1048576
+pub const GC_FIRST: u64 = 2097152
 
 /// Bytes to allocate before another collection is worth its time.
 pub fn gc_step(cx: Rt) -> u64 { 65536 + cx.live_bytes / 8 }

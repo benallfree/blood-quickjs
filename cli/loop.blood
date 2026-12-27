@@ -24,9 +24,9 @@ priv fn js_std_dump_error1(mut cx: js.Rt, st: std.sync.Mutex<CliState>, e: js.Va
     put(st, 2, b)
 }
 /// Ends the program when its time is up.
-priv fn check_limit(st: std.sync.Mutex<CliState>) needs { std.sys.Clock, std.os.FdAtSys, std.sys.ProcSys, Main } {
+priv fn check_limit(st: std.sync.Mutex<CliState>, link: ThreadLink) needs { std.sys.Clock, std.os.FdAtSys, std.sys.ProcSys } {
     let limit = st.with { mut h => h.limit }
-    if limit != 0 && std.sys.Clock.now() >= limit { exit_process(st, 1) }
+    if limit != 0 && std.sys.Clock.now() >= limit { exit_process(st, link, 1) }
 }
 
 priv fn call_handler(mut cx: js.Rt, st: std.sync.Mutex<CliState>, func: js.Val) needs { js.Host, std.os.FdAtSys } {
@@ -36,9 +36,9 @@ priv fn call_handler(mut cx: js.Rt, st: std.sync.Mutex<CliState>, func: js.Val) 
 }
 
 /// Runs one handler, or waits for an event. False: there is nothing to wait for.
-fn js_os_poll(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink) -> bool needs { js.Host, Main, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
-    check_limit(st)
-    poll_signals(st)
+fn js_os_poll(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink) -> bool needs { js.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
+    check_limit(st, link)
+    poll_signals(st, link)
     let arrived = st.with { mut h =>
         let func: Option<u32> = .None
         for x in h.signals {
@@ -94,7 +94,6 @@ fn js_os_poll(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink) -> 
         list
     }
     let fds: Vec<std.os.PollFd> = [
-        std.os.PollFd { fd: Main.signal_fd(), events: std.os.POLLIN, revents: 0 },
         std.os.PollFd { fd: link.wake_fd(), events: std.os.POLLIN, revents: 0 },
     ]
     let first = fds.len()
@@ -124,7 +123,7 @@ fn js_os_poll(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink) -> 
 }
 
 /// Reports rejected promises that nothing handles, and ends the program.
-priv fn js_std_promise_rejection_check(mut cx: js.Rt, st: std.sync.Mutex<CliState>) needs { js.Host, std.os.FdAtSys, std.sys.ProcSys, Main } {
+priv fn js_std_promise_rejection_check(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink) needs { js.Host, std.os.FdAtSys, std.sys.ProcSys } {
     let n = cx.ext.rejection.list.len()
     if n == 0 { return }
     for i in 0..n {
@@ -132,7 +131,7 @@ priv fn js_std_promise_rejection_check(mut cx: js.Rt, st: std.sync.Mutex<CliStat
         let e = cx.rooted(cx.ext.rejection.list[i].reason)
         js_std_dump_error1(mut cx, st, e)
     }
-    exit_process(st, 1)
+    exit_process(st, link, 1)
 }
 
 /// Runs a pending job. False: there was none.
@@ -152,17 +151,17 @@ priv fn run_job(mut cx: js.Rt, st: std.sync.Mutex<CliState>) -> bool needs { js.
 }
 
 /// Runs jobs and handlers until there are none.
-fn js_std_loop(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink) needs { js.Host, Main, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
+fn js_std_loop(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink) needs { js.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
     loop {
-        while run_job(mut cx, st) { check_limit(st) }
-        js_std_promise_rejection_check(mut cx, st)
+        while run_job(mut cx, st) { check_limit(st, link) }
+        js_std_promise_rejection_check(mut cx, st, link)
         if !js_os_poll(mut cx, st, link) { return }
     }
 }
 
 /// Waits for a promise: its value, or its reason as an exception. Other values are returned as
 /// they are.
-fn js_std_await(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink, v: js.Val) -> js.Val needs { js.Host, Main, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } fails { js.Throw } {
+fn js_std_await(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink, v: js.Val) -> js.Val needs { js.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } fails { js.Throw } {
     let id = cx.root(v)
     loop {
         let p = cx.rooted(id)
@@ -175,9 +174,9 @@ fn js_std_await(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink, v
             if state == js.PROMISE_REJECTED { fail cx.throw(r) }
             return r
         }
-        check_limit(st)
+        check_limit(st, link)
         if run_job(mut cx, st) { continue }
-        js_std_promise_rejection_check(mut cx, st)
+        js_std_promise_rejection_check(mut cx, st, link)
         let _ = js_os_poll(mut cx, st, link)
     }
 }

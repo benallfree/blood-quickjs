@@ -1,12 +1,12 @@
 namespace qjs
 
 /// The engine's host.
-layer CliHost(st: view std.sync.Mutex<CliState>, link: view ThreadLink): js.Host needs { Main, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys, std.sys.FsSys } {
+layer CliHost(st: view std.sync.Mutex<CliState>, link: view ThreadLink): js.Host needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys, std.sys.FsSys } {
     fn write(s: [u8]) { put(st, 1, s) }
     fn now_ms() -> f64 { (std.sys.Clock.wall().ns / 1_000_000).to_f64() }
     fn now_ns() -> u64 {
         // the engine asks for the time to see if it must stop: SIGINT stops evalScript
-        poll_signals(st)
+        poll_signals(st, link)
         if st.with({ mut h => h.eval_recurse > 0 && (h.pending >> SIGINT.to_u64()) & 1 != 0 }) { return std.u64.MAX }
         std.sys.Clock.now()
     }
@@ -50,13 +50,13 @@ fn time_zone_name(tz: str) -> str needs { std.sys.Fs, std.sys.FsSys, std.sys.Clo
 }
 
 /// Moves arrived signals to `pending`.
-fn poll_signals(st: std.sync.Mutex<CliState>) needs { Main } {
-    let got = Main.take_signals()
+fn poll_signals(st: std.sync.Mutex<CliState>, link: ThreadLink) {
+    let got = link.take_signals()
     if got != 0 { st.with { mut h => h.pending |= got } }
 }
 
-fn host_call(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink, id: u32, this: js.Val, args: js.Args) -> js.Val needs { js.Host, Main, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys, std.sys.FsSys } fails { js.Throw } {
-    if id >= O_FN_OPEN { return os_call(mut cx, st, id, args)? }
+fn host_call(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink, id: u32, this: js.Val, args: js.Args) -> js.Val needs { js.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys, std.sys.FsSys } fails { js.Throw } {
+    if id >= O_FN_OPEN { return os_call(mut cx, st, link, id, args)? }
     if id == F_CLOSE { return js_std_file_close(mut cx, st, this)? }
     if id > F_CLOSE {
         let i = js_std_file_get(mut cx, st, this)?
@@ -74,7 +74,7 @@ fn host_call(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink, id: 
         S_EXIT => {
             let a0 = cx.arg(args, 0)
             let status = js.js_to_int32(mut cx, a0) catch { js.Throw {} => -1 }
-            exit_process(st, status)
+            exit_process(st, link, status)
             js.UNDEFINED
         },
         S_GC => {
@@ -159,7 +159,7 @@ fn host_call(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink, id: 
     }
 }
 /// A method of the file at entry `i` of the file table.
-priv fn file_call(mut cx: js.Rt, st: std.sync.Mutex<CliState>, id: u32, i: u64, args: js.Args) -> js.Val needs { js.Host, Main, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys, std.sys.FsSys } fails { js.Throw } {
+priv fn file_call(mut cx: js.Rt, st: std.sync.Mutex<CliState>, id: u32, i: u64, args: js.Args) -> js.Val needs { js.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys, std.sys.FsSys } fails { js.Throw } {
     match id {
         F_PUTS => js_std_file_puts(mut cx, st, i, args)?,
         F_PRINTF => {
@@ -209,7 +209,7 @@ priv fn file_call(mut cx: js.Rt, st: std.sync.Mutex<CliState>, id: u32, i: u64, 
         _ => js.UNDEFINED,
     }
 }
-priv fn os_call(mut cx: js.Rt, st: std.sync.Mutex<CliState>, id: u32, args: js.Args) -> js.Val needs { js.Host, Main, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys, std.sys.FsSys } fails { js.Throw } {
+priv fn os_call(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink, id: u32, args: js.Args) -> js.Val needs { js.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys, std.sys.FsSys } fails { js.Throw } {
     match id {
         O_FN_OPEN => js_os_open(mut cx, st, args)?,
         O_FN_CLOSE => js_os_close(mut cx, args)?,
@@ -220,8 +220,8 @@ priv fn os_call(mut cx: js.Rt, st: std.sync.Mutex<CliState>, id: u32, args: js.A
             let fd = js.js_to_int32(mut cx, a0)?
             js.mk_bool(std.sys.Stdio.is_tty(fd))
         },
-        O_FN_TTY_GET_WIN_SIZE => js_os_ttygetwinsize(mut cx, args)?,
-        O_FN_TTY_SET_RAW => js_os_ttysetraw(mut cx, st, args)?,
+        O_FN_TTY_GET_WIN_SIZE => js_os_ttygetwinsize(mut cx, link, args)?,
+        O_FN_TTY_SET_RAW => js_os_ttysetraw(mut cx, st, link, args)?,
         O_FN_REMOVE => js_os_remove(mut cx, st, args)?,
         O_FN_RENAME => js_os_rename(mut cx, st, args)?,
         O_FN_SET_READ_HANDLER => js_os_setreadhandler(mut cx, st, args)?,
@@ -244,7 +244,7 @@ priv fn os_call(mut cx: js.Rt, st: std.sync.Mutex<CliState>, id: u32, args: js.A
         O_FN_GETPID => js.mk_int(std.sys.FsSys.getpid()),
         O_FN_WAITPID => js_os_waitpid(mut cx, args)?,
         O_FN_PIPE => js_os_pipe(mut cx),
-        O_FN_KILL => js_os_kill(mut cx, args)?,
+        O_FN_KILL => js_os_kill(mut cx, link, args)?,
         O_FN_DUP => js_os_dup(mut cx, args)?,
         O_FN_DUP2 => js_os_dup2(mut cx, args)?,
         _ => js.UNDEFINED,

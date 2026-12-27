@@ -22,42 +22,64 @@ priv fn run_main() -> u8 needs { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.
     // opening the watcher makes the process ignore the signals: back to the default until
     // os.signal is called
     for s in all { let _ = std.sys.ProcSys.signal(s.number(), SIG_DFL) }
-    let h = new_state(environment())
-    if o.time_limit != 0 { h.limit = std.sys.Clock.now() + o.time_limit * 1_000_000 }
-    let st = std.sync.Mutex.new(h)
-    let link = ThreadLink.new()
-    let requests = std.sync.Channel.unbounded<WorkerArg>()
-    let sink = requests.sink()
+    let p = std.sys.PipePair { read: -1, write: -1 }
+    let _ = try std.sys.ProcSys.pipe(mut p)
+    let requests = std.sync.Channel.unbounded<MainRequest>()
+    let mail = std.sync.Shared.new_mutex(Mail {})
+    let link = ThreadLink { memory: js.SharedMemory.new(), mail: mail.share(), main: .Some(MainLink { requests: requests.sink(), wake: p.write }) }
+    let limit = if o.time_limit != 0 { std.sys.Clock.now() + o.time_limit * 1_000_000 } else { 0 }
     let ok = false
-    match std.sys.Thread.spawn(move requests, std.sys.Thread.Options { name: .Some("starter"), stack_bytes: .Some(1 << 20) }, { move r => starter_main(move r) }) {
-        .Ok(starter) => {
-            provide { MainThread(sig, sink), CliHost(st, link) } {
-                ok = run(o, st, link)
-                flush_all(st)
-                restore_tty(st)
-                // the end of the program ends its workers
-                if st.with({ mut h => h.has_workers }) { std.sys.ProcSys._exit(if ok { 0 } else { 1 }) }
-            }
-            sink.release()
-            std.sys.Thread.join(move starter)
+    match std.sys.Thread.spawn(ScriptArg { link: move link, o, env: environment(), limit }, std.sys.Thread.Options { name: .Some("script"), stack_bytes: .Some(WORKER_STACK) }, { move a => script_func(move a) }) {
+        .Ok(t) => {
+            serve_main(sig, move requests, p.read, mail)
+            ok = std.sys.Thread.join(move t)
         }
         .Err(e) => {
             let std.sys.Thread.SpawnError { arg, .. } = move e
-            arg.close_drain { move w => free_worker_arg(move w) }
-            sink.release()
+            let ScriptArg { link, .. } = move arg
+            free_link(move link)
+            requests.close_drain { move r => free_request(move r) }
             std.sys.Stdio.eprintln("qjs: cannot start a thread")
         }
     }
-    free_link(move link)
+    std.sync.Shared.release_mutex(move mail)
     let _ = try std.sys.Signals.close(move sig)
-    let _ = std.sync.Mutex.into_inner(move st)
     if ok { 0 } else { 1 }
+}
+
+/// What the thread of the program's script gets.
+linear struct ScriptArg {
+    link: ThreadLink
+    o: CmdLine
+    env: Vec<EnvVar>
+    limit: u64
+}
+/// The body of that thread. False: the program failed.
+fn script_func(move a: ScriptArg) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, std.sys.FsSys, PollSys } {
+    let ScriptArg { link, o, env, limit } = move a
+    link.open_waker()
+    let h = new_state(move env)
+    h.limit = limit
+    let st = std.sync.Mutex.new(h)
+    let ok = false
+    provide { CliHost(st, link) } { ok = run(o, st, link) }
+    flush_all(st)
+    restore_tty(st, link)
+    // the end of the program ends its workers
+    if st.with({ mut h => h.has_workers }) { std.sys.ProcSys._exit(if ok { 0 } else { 1 }) }
+    let _ = std.sync.Mutex.into_inner(move st)
+    let wake = if link.main is .Some(m) { m.wake } else { -1 }
+    link.close_waker()
+    free_link(move link)
+    // the main thread sees that its requests are closed
+    let _ = try std.os.FdAtSys.write(wake, [0])
+    ok
 }
 
 const DEFAULT_STACK: u64 = 1048576
 
 /// Runs what the command line asks for. False: it failed.
-priv fn run(o: CmdLine, st: std.sync.Mutex<CliState>, link: ThreadLink) -> bool needs { js.Host, Main, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
+priv fn run(o: CmdLine, st: std.sync.Mutex<CliState>, link: ThreadLink) -> bool needs { js.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
     let cx = js.js_new_runtime()
     cx.mem_limit = o.memory_limit
     cx.deadline = st.with { mut h => h.limit }
@@ -84,7 +106,7 @@ priv fn run(o: CmdLine, st: std.sync.Mutex<CliState>, link: ThreadLink) -> bool 
 }
 
 /// Runs module `name`, named by script `base`, as a worker.
-fn run_worker(base: str, name: str, st: std.sync.Mutex<CliState>, link: ThreadLink) needs { js.Host, Main, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
+fn run_worker(base: str, name: str, st: std.sync.Mutex<CliState>, link: ThreadLink) needs { js.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
     let cx = js.js_new_runtime()
     js.js_set_can_block(mut cx, true)
     let _ = js.js_new_context(mut cx)
@@ -95,14 +117,14 @@ fn run_worker(base: str, name: str, st: std.sync.Mutex<CliState>, link: ThreadLi
     cx.release(0)
     js_std_loop(mut cx, st, link)
 }
-priv fn load_worker(mut cx: js.Rt, base: str, name: str, st: std.sync.Mutex<CliState>, link: ThreadLink) needs { js.Host, Main, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } fails { js.Throw } {
+priv fn load_worker(mut cx: js.Rt, base: str, name: str, st: std.sync.Mutex<CliState>, link: ThreadLink) needs { js.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } fails { js.Throw } {
     let p = js.js_load_module(mut cx, base, name)?
     let _ = js_std_await(mut cx, st, link, p)?
 }
 
 const STD_PRELUDE: str = "import * as std from 'std';\nimport * as os from 'os';\nglobalThis.std = std;\nglobalThis.os = os;\n"
 
-priv fn run_files(mut cx: js.Rt, o: CmdLine, st: std.sync.Mutex<CliState>, link: ThreadLink) -> bool needs { js.Host, Main, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
+priv fn run_files(mut cx: js.Rt, o: CmdLine, st: std.sync.Mutex<CliState>, link: ThreadLink) -> bool needs { js.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
     let r = try js_init_modules(mut cx)
     if r.is_err() {
         js_std_dump_error(mut cx, st)
@@ -132,13 +154,13 @@ priv fn run_files(mut cx: js.Rt, o: CmdLine, st: std.sync.Mutex<CliState>, link:
 }
 
 /// Runs source text; a module is awaited. False: it threw, and the error was printed.
-priv fn eval_buf(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink, src: [u8], filename: str, flags: u32) -> bool needs { js.Host, Main, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
+priv fn eval_buf(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink, src: [u8], filename: str, flags: u32) -> bool needs { js.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
     let r = try eval_wait(mut cx, st, link, src, filename, flags)
     if r.is_err() { js_std_dump_error(mut cx, st) }
     cx.release(0)
     r.is_ok()
 }
-priv fn eval_wait(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink, src: [u8], filename: str, flags: u32) needs { js.Host, Main, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } fails { js.Throw } {
+priv fn eval_wait(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink, src: [u8], filename: str, flags: u32) needs { js.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } fails { js.Throw } {
     if (flags & js.EVAL_TYPE_MASK) != js.EVAL_TYPE_MODULE {
         let _ = eval_bytes(mut cx, src, filename, flags)?
         return
@@ -150,7 +172,7 @@ priv fn eval_wait(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink,
 }
 
 /// Runs a file. `module`: `.None` to decide from the name and the source.
-priv fn eval_file(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink, filename: str, module: Option<bool>, strict: bool) -> bool needs { js.Host, Main, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
+priv fn eval_file(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink, filename: str, module: Option<bool>, strict: bool) -> bool needs { js.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
     match js_load_file(st, filename) {
         .Err(code) => {
             put(st, 2, std.bytes.of_str("$filename: ${std.os.Errno { code }.message()}\n"))

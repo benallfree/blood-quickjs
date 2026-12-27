@@ -112,16 +112,14 @@ fn flush_all(st: std.sync.Mutex<CliState>) needs { std.os.FdAtSys } {
     }
 }
 /// Ends the process as C's `exit`.
-fn exit_process(st: std.sync.Mutex<CliState>, status: i32) needs { std.os.FdAtSys, std.sys.ProcSys, Main } {
+fn exit_process(st: std.sync.Mutex<CliState>, link: ThreadLink, status: i32) needs { std.os.FdAtSys, std.sys.ProcSys } {
     flush_all(st)
-    restore_tty(st)
+    restore_tty(st, link)
     std.sys.ProcSys._exit(status & 255)
 }
-fn restore_tty(st: std.sync.Mutex<CliState>) needs { Main } {
+fn restore_tty(st: std.sync.Mutex<CliState>, link: ThreadLink) needs { std.os.FdAtSys } {
     let (mode, raw) = st.with { mut h => (h.old_tty, h.tty_fd) }
     if mode is .Some(m) {
-        let fd = std.os.from_raw(raw)
-        Main.restore_mode(fd, m)
-        let _ = std.os.into_raw(move fd)
+        let _ = link.ask(ASK_RESTORE, raw, .Some(m))
     }
 }

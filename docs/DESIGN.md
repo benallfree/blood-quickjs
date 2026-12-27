@@ -206,9 +206,14 @@ Each thread has its own `Rt`. The memory of SharedArrayBuffers that several thre
 
 `$262.agent` of the test262 runner (`test262/agent.blood`) starts each agent as a thread with its own `Rt`. A trap or an endless loop in an agent ends the worker process, which counts as a failure of that test only.
 
-`os.Worker` of `qjs` (`cli/worker.blood`) is a thread too, with its own `Rt` and `CliState`. Messages are the bytes of `js_write_object`, in mailboxes that all threads share (`Mail`); a pipe for each thread ends its `poll` when a message or an `Atomics.notify` for it arrives. The service `Main` has what only the main thread can do: signals, the terminal, and starting threads.
+`os.Worker` of `qjs` (`cli/worker.blood`) is a thread too, with its own `Rt` and `CliState`. Messages are the bytes of `js_write_object`, in mailboxes that all threads share (`Mail`); a pipe for each thread ends its `poll` when a message or an `Atomics.notify` for it arrives.
 
-Blood does not let code below a layer with state start a thread, and all native functions run below the `js.Host` layer. So a thread made at the start of the program receives requests from a `Channel` and starts the agents and workers (`starter_main`; `repros/thread_below_layer`).
+The script of `qjs` itself runs on a thread that is made the same way (`script_func`), and the main thread serves both (`serve_main`): it waits for signals and puts them in `Mail`, starts the workers, and answers `ThreadLink.ask` for the terminal. Two reasons:
+
+- Blood compiles a function once for each set of layers that it runs below. When the main thread and the workers had different layers, the whole engine was in the program twice (1.1 MB). So everything that runs JavaScript in one program should run below the same layers.
+- Blood does not let code below a layer with state start a thread, and all native functions run below the `js.Host` layer (`repros/thread_below_layer`). `Signals` and `Tty` cannot go to another thread at all.
+
+In the test262 runner a thread made at the start of the program receives requests from a `Channel` and starts the agents.
 
 ## Serialization
 

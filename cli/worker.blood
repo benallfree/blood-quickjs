@@ -33,6 +33,8 @@ struct Waker {
 }
 struct Mail {
     boxes: Vec<Mailbox> = []
+    /// Bit n: signal n arrived. For the thread that runs the program's script.
+    signals: u64 = 0
     /// By thread number.
     wakers: Vec<Waker> = []
 }
@@ -40,11 +42,13 @@ struct Mail {
 linear struct ThreadLink {
     memory: js.SharedMemory
     mail: std.sync.Shared<std.sync.Mutex<Mail>>
+    /// The way to the main thread; `.None` in a worker.
+    main: Option<MainLink>
 }
-fn ThreadLink.new() -> ThreadLink { ThreadLink { memory: js.SharedMemory.new(), mail: std.sync.Shared.new_mutex(Mail {}) } }
 fn free_link(move l: ThreadLink) {
-    let ThreadLink { memory, mail } = move l
+    let ThreadLink { memory, mail, main } = move l
     memory.release()
+    if move main is .Some(m) { free_main_link(move m) }
     std.sync.Shared.release_mutex(move mail)
 }
 /// Gives this thread its waker, if it has none.
@@ -97,46 +101,79 @@ fn ThreadLink.request(l: ThreadLink, r: js.SharedRequest) -> u64 needs { std.os.
     x
 }
 
-/// What only the main thread can do: see signals, set up the terminal, start threads.
-service Main {
-    /// Bit n: signal n arrived since the last call.
-    fn take_signals() -> u64
-    /// Readable when a signal arrived; -1: none.
-    fn signal_fd() -> i32
-    fn winsize(fd: std.os.Fd) -> Option<(u32, u32)>
-    fn raw_mode(fd: std.os.Fd) -> Option<std.sys.TtyMode>
-    fn restore_mode(fd: std.os.Fd, mode: std.sys.TtyMode)
-    fn start(move w: WorkerArg) -> bool
+/// Work for the main thread. The program's script runs on a thread of its own, made in the same way
+/// as a worker: with services that only it has, the engine would be in the program twice. So the
+/// main thread keeps those, waits for signals, starts workers and sets up the terminal.
+linear struct MainRequest {
+    /// `ASK_*`
+    what: u8
+    fd: i32
+    mode: Option<std.sys.TtyMode>
+    worker: Option<WorkerArg>
+    answer: std.sync.Sink<MainAnswer>
 }
-/// Threads are started by the thread of `starter_main`, which `requests` leads to: Blood refuses to
-/// start one in code that runs below a layer with state, and `CliHost` is one.
-layer MainThread(sig: view std.sys.SignalWatcher, requests: view std.sync.Sink<WorkerArg>): Main needs { std.sys.Signals, std.sys.Tty } {
-    fn take_signals() -> u64 {
-        let r: u64 = 0
-        loop {
-            let got = std.sys.Signals.try_recv(sig) catch { std.sys.IoError { .. } => .None }
-            let .Some(s) = got else { return r }
-            r |= 1u64 << s.number().to_u64()
+@derive(Copy)
+struct MainAnswer {
+    ok: bool = false
+    cols: u32 = 0
+    rows: u32 = 0
+    mode: Option<std.sys.TtyMode> = .None
+}
+/// Nothing: the answer comes when the signals that arrived before are in `Mail.signals`.
+const ASK_SYNC: u8 = 0
+const ASK_START: u8 = 1
+const ASK_WINSIZE: u8 = 2
+const ASK_RAW: u8 = 3
+const ASK_RESTORE: u8 = 4
+
+linear struct MainLink {
+    requests: std.sync.Sink<MainRequest>
+    /// Writing to this pipe wakes the main thread.
+    wake: i32
+}
+fn free_main_link(move m: MainLink) {
+    let MainLink { requests, .. } = move m
+    requests.release()
+}
+fn free_request(move r: MainRequest) {
+    let MainRequest { worker, answer, .. } = move r
+    if move worker is .Some(w) { free_worker_arg(move w) }
+    answer.release()
+}
+/// Asks the main thread and waits. In a worker nothing happens.
+fn ThreadLink.ask(l: ThreadLink, what: u8, fd: i32 = -1, mode: Option<std.sys.TtyMode> = .None, move worker: Option<WorkerArg> = .None) -> MainAnswer needs { std.os.FdAtSys } {
+    match l.main {
+        .None => {
+            if move worker is .Some(w) { free_worker_arg(move w) }
+            MainAnswer {}
+        }
+        .Some(m) => {
+            let answers = std.sync.Channel.new<MainAnswer>(1)
+            let r = MainRequest { what, fd, mode, worker: move worker, answer: answers.sink() }
+            let sent = false
+            match m.requests.send(move r) {
+                .Ok(_) => sent = true
+                .Err(e) => {
+                    match move e {
+                        .Full { item } => free_request(move item)
+                        .Closed { item } => free_request(move item)
+                    }
+                }
+            }
+            let a = MainAnswer {}
+            if sent {
+                let _ = try std.os.FdAtSys.write(m.wake, [0])
+                if (try answers.recv()) is .Ok(x) { a = x }
+            }
+            answers.release()
+            a
         }
     }
-    fn signal_fd() -> i32 { if std.sys.Signals.poll_fd(sig) is .Some(b) { b.raw_fd() } else { -1 } }
-    fn winsize(fd: std.os.Fd) -> Option<(u32, u32)> {
-        if (try std.sys.Tty.winsize(fd)) is .Ok(ws) { .Some((ws.cols.to_u32(), ws.rows.to_u32())) } else { .None }
-    }
-    fn raw_mode(fd: std.os.Fd) -> Option<std.sys.TtyMode> { (try std.sys.Tty.raw_mode(fd)).ok() }
-    fn restore_mode(fd: std.os.Fd, mode: std.sys.TtyMode) { let _ = try std.sys.Tty.restore(fd, mode) }
-    fn start(move w: WorkerArg) -> bool { send_request(requests, move w) }
 }
-layer WorkerThread: Main {
-    fn take_signals() -> u64 { 0 }
-    fn signal_fd() -> i32 { -1 }
-    fn winsize(_fd: std.os.Fd) -> Option<(u32, u32)> { .None }
-    fn raw_mode(_fd: std.os.Fd) -> Option<std.sys.TtyMode> { .None }
-    fn restore_mode(_fd: std.os.Fd, _mode: std.sys.TtyMode) {}
-    fn start(move w: WorkerArg) -> bool {
-        free_worker_arg(move w)
-        false
-    }
+/// The signals that arrived since the last call.
+fn ThreadLink.take_signals(l: ThreadLink) -> u64 {
+    if l.main.is_none() { return 0 }
+    l.mail.with_mutex { mut m => std.mem.replace(mut m.signals, 0) }
 }
 
 /// What a worker's thread gets.
@@ -149,57 +186,78 @@ linear struct WorkerArg {
     env: Vec<EnvVar>
     cwd: str
     limit: u64
-    /// Gets whether the thread started.
-    answer: std.sync.Sink<bool>
 }
 fn free_worker_arg(move w: WorkerArg) {
-    let WorkerArg { link, answer, .. } = move w
+    let WorkerArg { link, .. } = move w
     free_link(move link)
-    answer.release()
 }
-priv fn send_request(requests: std.sync.Sink<WorkerArg>, move w: WorkerArg) -> bool {
-    match requests.send(move w) {
-        .Ok(_) => true
-        .Err(e) => {
-            match move e {
-                .Full { item } => free_worker_arg(move item)
-                .Closed { item } => free_worker_arg(move item)
-            }
-            false
-        }
-    }
-}
-/// The body of the thread that starts the workers, until `requests` closes.
-fn starter_main(move requests: std.sync.Channel<WorkerArg>) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, std.sys.FsSys, PollSys } {
+/// What the main thread does until `requests` closes: `wake` is readable when there is one.
+fn serve_main(sig: std.sys.SignalWatcher, move requests: std.sync.Channel<MainRequest>, wake: i32, mail: std.sync.Shared<std.sync.Mutex<Mail>>) needs { std.sys.Signals, std.sys.Tty, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, std.sys.FsSys, PollSys } {
     let threads = Vec.new_linear<std.sys.Thread<()>>()
-    loop {
-        match try requests.recv() {
-            .Ok(w) => {
-                let answer = w.answer.share()
-                let ok = false
-                match std.sys.Thread.spawn(move w, std.sys.Thread.Options { name: .Some("worker"), stack_bytes: .Some(WORKER_STACK) }, { move w => worker_func(move w) }) {
-                    .Ok(t) => {
-                        threads.push_linear(move t)
-                        ok = true
-                    }
-                    .Err(e) => {
-                        let std.sys.Thread.SpawnError { arg, .. } = move e
-                        free_worker_arg(move arg)
-                    }
-                }
-                let _ = answer.send(ok)
-                answer.release()
+    let sig_fd = if std.sys.Signals.poll_fd(sig) is .Some(b) { b.raw_fd() } else { -1 }
+    let done = false
+    while !done {
+        let fds: Vec<std.os.PollFd> = [
+            std.os.PollFd { fd: sig_fd, events: std.os.POLLIN, revents: 0 },
+            std.os.PollFd { fd: wake, events: std.os.POLLIN, revents: 0 },
+        ]
+        poll_fds(mut fds, -1)
+        // the byte goes before its request, so that none waits without one
+        if fds[1].revents != 0 { let _ = read_fd(wake, 64) }
+        let got: u64 = 0
+        while (try std.sys.Signals.try_recv(sig)) is .Ok(x) && x is .Some(s) { got |= 1u64 << s.number().to_u64() }
+        if got != 0 {
+            mail.with_mutex { mut m =>
+                m.signals |= got
+                m.wake(0)
             }
-            .Err(_) => break
+        }
+        loop {
+            match requests.try_recv() {
+                .Ok(r) => {
+                    let MainRequest { what, fd: raw, mode, worker, answer } = move r
+                    let a = MainAnswer { ok: true }
+                    let fd = std.os.from_raw(raw)
+                    if what == ASK_WINSIZE {
+                        match try std.sys.Tty.winsize(fd) {
+                            .Ok(ws) => {
+                                a.cols = ws.cols.to_u32()
+                                a.rows = ws.rows.to_u32()
+                            }
+                            .Err(_) => a.ok = false
+                        }
+                    } else if what == ASK_RAW {
+                        a.mode = (try std.sys.Tty.raw_mode(fd)).ok()
+                    } else if what == ASK_RESTORE && mode is .Some(old) {
+                        let _ = try std.sys.Tty.restore(fd, old)
+                    }
+                    let _ = std.os.into_raw(move fd)
+                    if move worker is .Some(w) {
+                        match std.sys.Thread.spawn(move w, std.sys.Thread.Options { name: .Some("worker"), stack_bytes: .Some(WORKER_STACK) }, { move w => worker_func(move w) }) {
+                            .Ok(t) => threads.push_linear(move t)
+                            .Err(e) => {
+                                let std.sys.Thread.SpawnError { arg, .. } = move e
+                                free_worker_arg(move arg)
+                                a.ok = false
+                            }
+                        }
+                    }
+                    let _ = answer.send(a)
+                    answer.release()
+                }
+                .Err(e) => {
+                    done = e == .Closed
+                    break
+                }
+            }
         }
     }
-    requests.close_drain { move w => free_worker_arg(move w) }
+    requests.close_drain { move r => free_request(move r) }
     threads.drain_with { move t => std.sys.Thread.join(move t) }
 }
 /// The body of a worker's thread.
 fn worker_func(move w: WorkerArg) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, std.sys.FsSys, PollSys } {
-    let WorkerArg { link, base, name, port, env, cwd, limit, answer } = move w
-    answer.release()
+    let WorkerArg { link, base, name, port, env, cwd, limit } = move w
     link.open_waker()
     let h = new_state(move env)
     h.is_worker = true
@@ -209,7 +267,7 @@ fn worker_func(move w: WorkerArg) needs { std.sys.Fs, std.sys.Clock, std.sys.Std
     h.limit = limit
     h.ports.push(move port)
     let st = std.sync.Mutex.new(h)
-    provide { WorkerThread, CliHost(st, link) } { run_worker(base, name, st, link) }
+    provide { CliHost(st, link) } { run_worker(base, name, st, link) }
     flush_all(st)
     let _ = std.sync.Mutex.into_inner(move st)
     link.close_waker()
@@ -241,7 +299,7 @@ fn js_worker_init(mut cx: js.Rt, st: std.sync.Mutex<CliState>) -> js.Val needs {
 }
 
 /// `new Worker(module_name)`.
-fn js_worker_ctor(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink, this: js.Val, args: js.Args) -> js.Val needs { js.Host, Main, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } fails { js.Throw } {
+fn js_worker_ctor(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink, this: js.Val, args: js.Args) -> js.Val needs { js.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } fails { js.Throw } {
     // workers inside workers are not supported
     if st.with({ mut h => h.is_worker }) { fail cx.type_error("cannot create a worker inside a worker") }
     let base = js.js_get_script_or_module_name(cx, 1)
@@ -253,7 +311,7 @@ fn js_worker_ctor(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink,
     new_worker_object(mut cx, st, this, i.to_u64())?
 }
 /// The worker's index in `ports`, or -1.
-priv fn start_worker(st: std.sync.Mutex<CliState>, link: ThreadLink, base: str, name: str) -> i64 needs { Main, std.os.FdAtSys, std.sys.ProcSys } {
+priv fn start_worker(st: std.sync.Mutex<CliState>, link: ThreadLink, base: str, name: str) -> i64 needs { std.os.FdAtSys, std.sys.ProcSys } {
     link.open_waker()
     match move link.memory.share() {
         .None => -1
@@ -265,18 +323,14 @@ priv fn start_worker(st: std.sync.Mutex<CliState>, link: ThreadLink, base: str, 
                 m.boxes.push(Mailbox { reader: worker })
                 m.boxes.len()
             }
-            let answers = std.sync.Channel.new<bool>(1)
-            let answer = answers.sink()
             // what was printed before comes before what the worker prints
             let (env, cwd, limit) = st.with { mut h =>
                 let _ = h.files[1].flush()
                 h.has_workers = true
                 (h.env.clone(), h.cwd.clone(), h.limit)
             }
-            let w = WorkerArg { link: ThreadLink { memory: move memory, mail: link.mail.share() }, base: base.clone(), name: name.clone(), port: Port { inbox: n - 1, outbox: n - 2 }, env, cwd, limit, answer: move answer }
-            let ok = Main.start(move w) && (try answers.recv()) is .Ok(true)
-            answers.release()
-            if !ok { return -1 }
+            let w = WorkerArg { link: ThreadLink { memory: move memory, mail: link.mail.share(), main: .None }, base: base.clone(), name: name.clone(), port: Port { inbox: n - 1, outbox: n - 2 }, env, cwd, limit }
+            if !link.ask(ASK_START, -1, .None, .Some(move w)).ok { return -1 }
             st.with { mut h =>
                 h.ports.push(Port { inbox: n - 2, outbox: n - 1 })
                 h.ports.len().to_i64() - 1
