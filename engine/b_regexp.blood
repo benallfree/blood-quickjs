@@ -18,6 +18,11 @@ pub fn js_mem_left(cx: Rt) -> u64 {
 fn sv_to_utf8(s: SV, cesu8: bool) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.with_capacity(s.len())
     let i: u64 = 0
+    if !s.wide {
+        // The part that is the same in both.
+        while i < s.len() && s.b[i] < 128 { i += 1 }
+        b.push_bytes(s.b[0..i])
+    }
     while i < s.len() {
         let c = if cesu8 { s.at(i) } else { s.getc(mut i) }
         if cesu8 { i += 1 }
