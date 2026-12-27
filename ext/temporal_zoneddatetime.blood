@@ -82,7 +82,7 @@ pub fn ti_create_zoneddatetime_from_fields(mut cx: js.Rt, mut fields: TIPrepared
 }
 
 /// The offset of a zone at an instant, in seconds. None for a zone that is not known and not an offset.
-fn zone_offset_sec(time_zone: str, epoch_sec: i64) -> Option<i64> {
+fn zone_offset_at(time_zone: str, epoch_sec: i64) -> Option<i64> {
     let tz_id = ti_tz_find_id(time_zone)
     if tz_id >= 0 { return .Some(ti_tz_offset_at_sec(tz_id, epoch_sec).to_i64()) }
     let .Some(ns) = ti_parse_temporal_timezone_string(time_zone) else { return .None }
@@ -90,7 +90,7 @@ fn zone_offset_sec(time_zone: str, epoch_sec: i64) -> Option<i64> {
 }
 /// The local date and time in a zone; the calendar is ISO.
 pub fn ti_zoneddatetime_to_local(time_zone: str, epoch_sec: i64, epoch_nsec: i32) -> PlainDateTimeData {
-    let d = ti_epoch_sec_to_date(epoch_sec + (zone_offset_sec(time_zone, epoch_sec) ?? 0))
+    let d = ti_epoch_sec_to_date(epoch_sec + (zone_offset_at(time_zone, epoch_sec) ?? 0))
     set_subsecond(mut d, epoch_nsec)
     d
 }
@@ -140,7 +140,7 @@ fn js_zoneddatetime_get_field(mut cx: js.Rt, this: js.Val, magic: i32) -> js.Val
         ZG_EPOCH_MILLISECONDS => js.mk_num((s.ts.secs * 1000 + (s.ts.nsecs / 1000000).to_i64()).to_f64())
         ZG_TIME_ZONE_ID => cx.str(s.time_zone)
         ZG_OFFSET => {
-            let sec = zone_offset_sec(s.time_zone, s.ts.secs) ?? 0
+            let sec = zone_offset_at(s.time_zone, s.ts.secs) ?? 0
             let out = ""
             push_offset(mut out, sec)
             if sec % 60 != 0 {
@@ -149,7 +149,7 @@ fn js_zoneddatetime_get_field(mut cx: js.Rt, this: js.Val, magic: i32) -> js.Val
             }
             cx.str(out)
         }
-        ZG_OFFSET_NANOSECONDS => js.mk_num(((zone_offset_sec(s.time_zone, s.ts.secs) ?? 0) * 1000000000).to_f64())
+        ZG_OFFSET_NANOSECONDS => js.mk_num(((zone_offset_at(s.time_zone, s.ts.secs) ?? 0) * 1000000000).to_f64())
         ZG_HOURS_IN_DAY => zoned_hours_in_day(mut cx, s)?
         _ => {
             let d = zoned_local(s)
@@ -166,7 +166,7 @@ fn zone_start_of_day(time_zone: str, day: i64, offset_sec: i64) -> i64 {
 }
 fn is_valid_epoch_sec(sec: i64) -> bool { is_valid_epoch_timespec(TimeSpec { secs: sec }) }
 fn zoned_hours_in_day(mut cx: js.Rt, s: ZonedDateTimeData) -> js.Val fails { js.Throw } {
-    let .Some(offset_sec) = zone_offset_sec(s.time_zone, s.ts.secs) else { fail cx.range_error("invalid time zone") }
+    let .Some(offset_sec) = zone_offset_at(s.time_zone, s.ts.secs) else { fail cx.range_error("invalid time zone") }
     let day = floor_div64(s.ts.secs + offset_sec, 86400)
     let today = zone_start_of_day(s.time_zone, day, offset_sec)
     let tomorrow = zone_start_of_day(s.time_zone, day + 1, offset_sec)
@@ -192,7 +192,7 @@ fn js_zoneddatetime_with_calendar(mut cx: js.Rt, this: js.Val, args: js.Args) ->
 }
 fn js_zoneddatetime_start_of_day(mut cx: js.Rt, this: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
     let s = this_zoneddatetime(mut cx, this)?
-    let offset_sec = zone_offset_sec(s.time_zone, s.ts.secs) ?? 0
+    let offset_sec = zone_offset_at(s.time_zone, s.ts.secs) ?? 0
     let sec = zone_start_of_day(s.time_zone, floor_div64(s.ts.secs + offset_sec, 86400), offset_sec)
     if sec == std.i64.MIN { fail cx.range_error("multiple instants found") }
     js_create_zoneddatetime(mut cx, TimeSpec { secs: sec }, s.time_zone, s.calendar)?
@@ -333,7 +333,7 @@ fn js_zoneddatetime_round(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val 
     let rounded = ns
     if unit == TI_UNIT_DAY {
         check_increment(mut cx, increment, 1, 1)?
-        let .Some(offset_sec) = zone_offset_sec(s.time_zone, s.ts.secs) else { fail cx.range_error("unsupported time zone") }
+        let .Some(offset_sec) = zone_offset_at(s.time_zone, s.ts.secs) else { fail cx.range_error("unsupported time zone") }
         let day = floor_div64(s.ts.secs + offset_sec, 86400)
         let today = zone_start_of_day(s.time_zone, day, offset_sec)
         let tomorrow = zone_start_of_day(s.time_zone, day + 1, offset_sec)
@@ -414,7 +414,7 @@ fn named_local_to_utc_offset(mut cx: js.Rt, tz_id: i32, local_sec: i64, offset_n
 fn js_zoneddatetime_with(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
     let s = this_zoneddatetime(mut cx, this)?
     let cal = s.calendar
-    let .Some(original_offset) = zone_offset_sec(s.time_zone, s.ts.secs) else { fail cx.range_error("invalid timeZone") }
+    let .Some(original_offset) = zone_offset_at(s.time_zone, s.ts.secs) else { fail cx.range_error("invalid timeZone") }
     let local = zoned_local(s)
     let val = cx.arg(args, 0)
     let _ = ti_is_partial_temporal_object(mut cx, val)?
@@ -470,7 +470,7 @@ fn js_zoneddatetime_with(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val n
 
 fn js_zoneddatetime_with_plain_time(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
     let s = this_zoneddatetime(mut cx, this)?
-    let .Some(offset_sec) = zone_offset_sec(s.time_zone, s.ts.secs) else { fail cx.range_error("invalid timeZone") }
+    let .Some(offset_sec) = zone_offset_at(s.time_zone, s.ts.secs) else { fail cx.range_error("invalid timeZone") }
     let has_time = !cx.arg(args, 0).is_undef()
     let t = if has_time { to_plaintime(mut cx, cx.arg(args, 0))? } else { PlainTimeData {} }
     if !has_time {
@@ -507,7 +507,7 @@ fn js_zoneddatetime_to_string(mut cx: js.Rt, this: js.Val, options: js.Val) -> j
         }
     }
     let ts = ti_ns_to_timespec(ti_round_to_increment_as_if_positive128(ti_timespec_to_ns(s.ts), i128(precision_increment(po.precision)), po.mode))
-    let .Some(offset_sec) = zone_offset_sec(s.time_zone, ts.secs) else { fail cx.range_error("unsupported time zone") }
+    let .Some(offset_sec) = zone_offset_at(s.time_zone, ts.secs) else { fail cx.range_error("unsupported time zone") }
     let d = ti_epoch_sec_to_date(ts.secs + offset_sec)
     let out = ""
     push_date(mut out, d.year, d.month, d.day)

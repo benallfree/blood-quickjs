@@ -1,4 +1,0 @@
-namespace temporal
-
-// Stubs of functions of files that are not ported yet. Delete a group when its file lands.
-fn todo(mut cx: js.Rt) -> js.Throw { cx.internal_error("not implemented") }
