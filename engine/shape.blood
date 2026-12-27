@@ -127,17 +127,12 @@ fn gc_sweep_shapes(mut cx: Rt) {
 }
 /// Properties of an object from which on doubling its storage is checked against the memory limit.
 const BIG_OBJECT: u64 = 4096
-/// Before a property is added to object `o`: is there room, if its storage has to double? Can
-/// collect.
+/// Before a property is added to object `o`: is there room, if its storage has to double? Never
+/// collects: `o` is alive, so its own size decides.
 @inline(always)
 fn js_check_growth(mut cx: Rt, o: u32) fails { Throw } {
     let n = cx.shapes[cx.objs[o].shape].props.len()
-    if n > 1 && (n & (n - 1)) == 0 { js_check_growth2(mut cx, n)? }
-}
-@inline(never)
-fn js_check_growth2(mut cx: Rt, n: u64) fails { Throw } {
-    if cx.gc_stress && n == 4 { js_run_gc(mut cx) }
-    if n >= BIG_OBJECT { js_check_memory(mut cx, n * 48)? }
+    if n >= BIG_OBJECT && (n & (n - 1)) == 0 && cx.mem_limit != 0 && n * 72 > cx.mem_limit { fail cx.out_of_memory() }
 }
 fn shape_release(mut cx: Rt, s: u32) {
     if cx.shapes[s].hashed { shape_unlink(mut cx, s) }
