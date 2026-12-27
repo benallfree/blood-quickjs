@@ -28,6 +28,9 @@ layer CliHost(st: view std.sync.Mutex<CliState>, link: view ThreadLink): js.Host
     fn module_source(name: str) -> str fails { js.NoModule } {
         if js_load_file(st, name) is .Ok(b) { std.text.from_utf8_lossy(b) } else { fail js.NoModule {} }
     }
+    fn module_bytes(name: str) -> Vec<u8> fails { js.NoModule } {
+        if js_load_file(st, name) is .Ok(b) { std.bytes.Bytes.into_vec(move b) } else { fail js.NoModule {} }
+    }
     fn module_url(name: str) -> str {
         if name.contains(":") { return name.clone() }
         if real_path(full_path(st, name)) is .Ok(p) { "file://$p" } else { "file://$name" }

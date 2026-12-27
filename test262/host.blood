@@ -50,6 +50,9 @@ layer TestHost(st: view std.sync.Mutex<HostState>, agents: view Agents): js.Host
         let b = std.sys.Fs.read(name) catch { std.sys.IoError { .. } => fail js.NoModule {} }
         std.text.from_utf8_lossy(b)
     }
+    fn module_bytes(name: str) -> Vec<u8> fails { js.NoModule } {
+        std.sys.Fs.read(name) catch { std.sys.IoError { .. } => fail js.NoModule {} }
+    }
     fn sleep_ns(ns: u64) { std.sys.Clock.sleep(std.time.nanos(ns)) }
     fn shared(r: js.SharedRequest) -> u64 { agents.memory.request(r) }
     fn shared_load(slot: u32, at: u64, n: u64) -> Vec<u8> { agents.memory.load(slot, at, n) }

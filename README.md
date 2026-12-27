@@ -2,10 +2,18 @@
 
 A JavaScript engine written in [Blood](https://github.com/anomalyco/blood). It is a port of [QuickJS](https://github.com/bellard/quickjs) by Fabrice Bellard and Charlie Gordon, not a binding: no C code is linked in.
 
-Status: in progress. `docs/DESIGN.md` describes the engine.
+It runs the whole language QuickJS runs, with its built-ins, Temporal and Intl. `docs/RESULTS.md` has the test and speed results next to the C build, `docs/GAPS.md` the known differences, `docs/DESIGN.md` the design, and `docs/EMBEDDING.md` the API for programs that embed the engine.
+
+    blood build qjs.main -o out/qjs
+    out/qjs file.js        # run a file
+    out/qjs -e 'print(1)'  # run an expression
+    out/qjs                # REPL
+    out/qjs --help
 
 - `engine/`: the engine, a Blood package named `quickjs` with no host access of its own.
-- `cli/`: the `qjs` command.
+- `ext/`: Temporal and Intl, an optional package. `qjs --experimental` turns them on, as in C.
+- `cli/`: the `qjs` command, with the `std` and `os` modules.
+- `embed/`: an example of a program that embeds the engine.
 - `test262/`: the test262 runner.
 - `tools/`: table generators and scripts.
 

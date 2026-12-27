@@ -124,6 +124,11 @@ priv fn js_module_loader(mut cx: Rt, cname: str, attributes: Val) -> u32 needs {
             fail cx.type_error("unsupported module type: '$type'")
         }
     }
+    if type == "bytes" {
+        let b = Host.module_bytes(cname) catch { NoModule {} => { fail cx.reference_error("could not load module filename '$cname'") } }
+        let v = js_new_uint8_array_copy2(mut cx, b, true)?
+        return data_module(mut cx, cname, v)?
+    }
     let src = Host.module_source(cname) catch { NoModule {} => { fail cx.reference_error("could not load module filename '$cname'") } }
     if type == "" && !cname.ends_with(".json") {
         let v = js_eval(mut cx, src, cname, EVAL_TYPE_MODULE | EVAL_COMPILE_ONLY)?
@@ -131,8 +136,12 @@ priv fn js_module_loader(mut cx: Rt, cname: str, attributes: Val) -> u32 needs {
         js_module_set_import_meta(mut cx, m, false)
         return m
     }
-    let val = if type == "bytes" { js_new_uint8_array_copy2(mut cx, std.bytes.of_str(src), true)? } else if type == "text" { cx.str(src) } else { js_parse_json2(mut cx, src, cname, type == "json5")? }
-    // only the "default" symbol is exported
+    let val = if type == "text" { cx.str(src) } else { js_parse_json2(mut cx, src, cname, type == "json5")? }
+    data_module(mut cx, cname, val)?
+}
+
+/// A module that exports `val` as "default".
+priv fn data_module(mut cx: Rt, cname: str, val: Val) -> u32 needs { Host } fails { Throw } {
     let m = js_new_cmodule(mut cx, cname, native_module_id(NM_DATA_MODULE_INIT))
     js_add_module_export(mut cx, m, "default")?
     cx.modules[m].private_value = val

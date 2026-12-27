@@ -8,6 +8,9 @@ test262 at the revision QuickJS pins, `test262.conf` of QuickJS, strict and non-
 | 2026-12-27 03:29 | 146872a or older | 11,696 | 33 | 53,409 |
 | 2026-12-27 03:31 | efbe4d2 | 7,832 | 33 | 53,409 |
 | 2026-12-27 03:50 | 9384803 | 146 | 33 | 53,409 |
+| 2026-12-27 04:05 | 5f659a9 | 34 | 33 | 53,409 |
+
+At 5f659a9, the 33 tests that fail in C fail here too, and one more: `import-bytes/bytes-from-png.js`.
 
 At 9384803, every test that fails in C fails here too (33), and 113 more: 112 Atomics tests that need several threads (`$262.agent`), and `import-bytes/bytes-from-png.js` (a module that is not UTF-8). Both counts leave out the same 45 excluded and 654 skipped tests.
 
