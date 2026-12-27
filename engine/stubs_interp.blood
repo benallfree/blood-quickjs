@@ -2,3 +2,27 @@ namespace js
 
 // Functions other files will own. Whoever adds the real one deletes the stub.
 
+pub fn js_create_async_from_sync_iterator(mut cx: Rt, _iter: Val) -> Val needs { Host } fails { Throw } {
+    fail cx.internal_error("js_create_async_from_sync_iterator is not implemented")
+}
+/// PromiseResolve, or PromiseReject.
+pub fn js_promise_resolve(mut cx: Rt, _ctor: Val, _v: Val, _is_reject: bool) -> Val needs { Host } fails { Throw } {
+    fail cx.internal_error("js_promise_resolve is not implemented")
+}
+/// PerformPromiseThen: `cap` has the resolving functions of the result promise, or undefined.
+pub fn perform_promise_then(mut cx: Rt, _promise: Val, _resolve_reject: [Val], _cap: [Val]) needs { Host } fails { Throw } {
+    fail cx.internal_error("perform_promise_then is not implemented")
+}
+/// Calls a resolving function of a promise.
+pub fn js_promise_resolve_func_call(mut cx: Rt, _f: Val, _this: Val, _args: [Val]) -> Val needs { Host } fails { Throw } {
+    fail cx.internal_error("js_promise_resolve_func_call is not implemented")
+}
+/// [[Call]] of a proxy, or [[Construct]] with new.target `this`.
+pub fn js_proxy_call(mut cx: Rt, _f: Val, _this: Val, _args: [Val], _is_construct: bool) -> Val needs { Host } fails { Throw } {
+    fail cx.internal_error("js_proxy_call is not implemented")
+}
+/// A SuppressedError with properties `error` and `suppressed`.
+pub fn js_new_suppressed_error(mut cx: Rt, error: Val, _suppressed: Val) -> Val { cx.keep(error) }
+pub const NF_CREATE_ARRAY_ITERATOR: u32 = 0xffff_0001
+pub const NF_ARRAY_ITERATOR_NEXT: u32 = 0xffff_0002
+pub const JS_ITERATOR_KIND_VALUE: i32 = 1

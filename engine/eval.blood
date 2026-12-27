@@ -5,7 +5,7 @@ namespace js
 pub fn js_eval_function_internal(mut cx: Rt, fun_obj: Val, this: Val) -> Val needs { Host } fails { Throw } {
     let kind = fun_obj.cell_kind()
     if kind == CELL_FUNCB {
-        let f = js_closure(mut cx, fun_obj)
+        let f = js_closure(mut cx, fun_obj, true)?
         return js_call(mut cx, f, this, [])?
     }
     if kind == CELL_MODULE {

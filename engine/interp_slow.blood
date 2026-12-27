@@ -54,7 +54,7 @@ fn js_run_slow(mut cx: Rt, op: u8) needs { Host } fails { Throw } {
             cx.push(v)
         },
         OP_special_object => {
-            let arg = cx.next_u8()
+            let arg = cx.next_u8().to_u8()
             let v = js_special_object(mut cx, fr, arg)?
             cx.push(v)
         },
@@ -141,7 +141,7 @@ fn js_run_slow(mut cx: Rt, op: u8) needs { Host } fails { Throw } {
         },
         OP_throw_error => {
             let atom = cx.next_u32()
-            let type = cx.next_u8()
+            let type = cx.next_u8().to_u8()
             js_throw_error_op(mut cx, atom, type)?
         },
         OP_eval => {
@@ -476,17 +476,10 @@ fn js_op_apply(mut cx: Rt, magic: u32) needs { Host } fails { Throw } {
     }
 }
 
-pub const JS_THROW_VAR_RO: u32 = 0
-pub const JS_THROW_VAR_REDECL: u32 = 1
-pub const JS_THROW_VAR_UNINITIALIZED: u32 = 2
-pub const JS_THROW_ERROR_DELETE_SUPER: u32 = 3
-pub const JS_THROW_ERROR_ITERATOR_THROW: u32 = 4
-pub const JS_THROW_ERROR_INVALID_LVALUE_CALL: u32 = 5
-
-fn js_throw_error_op(mut cx: Rt, atom: u32, type: u32) fails { Throw } {
+fn js_throw_error_op(mut cx: Rt, atom: u32, type: u8) fails { Throw } {
     match type {
         JS_THROW_VAR_RO => { let _ = js_throw_read_only(mut cx, PF_THROW, atom)? },
-        JS_THROW_VAR_REDECL => { fail js_throw_syntax_error_var_redeclaration(mut cx, atom) },
+        JS_THROW_VAR_REDECL => { fail redeclaration_error(mut cx, atom) },
         JS_THROW_VAR_UNINITIALIZED => { fail cx.uninitialized_error(atom) },
         JS_THROW_ERROR_DELETE_SUPER => { fail cx.reference_error("unsupported reference to 'super'") },
         JS_THROW_ERROR_ITERATOR_THROW => { fail cx.type_error("iterator does not have a throw method") },
@@ -495,16 +488,7 @@ fn js_throw_error_op(mut cx: Rt, atom: u32, type: u32) fails { Throw } {
     }
 }
 
-/// OP_special_object arguments.
-pub const OP_SPECIAL_OBJECT_ARGUMENTS: u32 = 0
-pub const OP_SPECIAL_OBJECT_MAPPED_ARGUMENTS: u32 = 1
-pub const OP_SPECIAL_OBJECT_THIS_FUNC: u32 = 2
-pub const OP_SPECIAL_OBJECT_NEW_TARGET: u32 = 3
-pub const OP_SPECIAL_OBJECT_HOME_OBJECT: u32 = 4
-pub const OP_SPECIAL_OBJECT_VAR_OBJECT: u32 = 5
-pub const OP_SPECIAL_OBJECT_IMPORT_META: u32 = 6
-
-fn js_special_object(mut cx: Rt, fr: Frame, arg: u32) -> Val needs { Host } fails { Throw } {
+fn js_special_object(mut cx: Rt, fr: Frame, arg: u8) -> Val needs { Host } fails { Throw } {
     match arg {
         OP_SPECIAL_OBJECT_ARGUMENTS => js_build_arguments(mut cx, fr),
         OP_SPECIAL_OBJECT_MAPPED_ARGUMENTS => js_build_mapped_arguments(mut cx, fr),

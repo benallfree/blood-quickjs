@@ -38,100 +38,6 @@ pub fn js_method_set_properties(mut cx: Rt, func_obj: Val, name: u32, flags: u32
     js_method_set_home_object(mut cx, func_obj, home_obj)
 }
 
-/// The object that holds the variables of global object `g` which code refers to and which do not exist yet.
-fn js_uninitialized_vars(mut cx: Rt, g: u32) -> u32 {
-    if cx.objs[g].vals.len() == 0 {
-        let o = js_new_object_proto(mut cx, NULL)
-        cx.objs[g].vals.push(o)
-    }
-    cx.objs[g].vals[0].payload()
-}
-fn js_global_object_get_uninitialized_var(mut cx: Rt, g: u32, atom: u32) -> Val {
-    let p = js_uninitialized_vars(mut cx, g)
-    let i = find_own_property(cx, p, atom)
-    if i != NO_PROP { return prop_value(cx, p, i) }
-    let v = mk_cell(CELL_VREF, cx.new_vref(UNINIT))
-    add_property(mut cx, p, atom, PF_C_W_E | PF_VARREF, v)
-    v
-}
-/// A variable reference for a new global: the one code already refers to, or a new one.
-fn js_global_object_find_uninitialized_var(mut cx: Rt, g: u32, atom: u32, is_lexical: bool) -> Val needs { Host } fails { Throw } {
-    let p = js_uninitialized_vars(mut cx, g)
-    let i = find_own_property(cx, p, atom)
-    if i == NO_PROP { return mk_cell(CELL_VREF, cx.new_vref(if is_lexical { UNINIT } else { UNDEFINED })) }
-    let v = prop_value(cx, p, i)
-    let _ = js_delete_property(mut cx, mk_obj(p), atom, 0)?
-    if !is_lexical { cx.vrefs[v.payload()].v = UNDEFINED }
-    v
-}
-fn js_closure_define_global_var(mut cx: Rt, cv: ClosureVar, is_direct_or_indirect_eval: bool) -> Val needs { Host } fails { Throw } {
-    let g = cx.realms[cx.realm].global_obj.obj()
-    let p = g
-    let flags = PF_ENUMERABLE | PF_WRITABLE
-    let r = UNINIT
-    if cv.is_lexical {
-        p = cx.realms[cx.realm].global_var_obj.obj()
-        flags = PF_ENUMERABLE | PF_CONFIGURABLE | (if cv.is_const { 0 } else { PF_WRITABLE })
-        let i = find_own_property(cx, p, cv.name)
-        if i != NO_PROP { return prop_value(cx, p, i) }
-        // Take over the reference of a global property with that name, which gets a new one.
-        let j = find_own_property(cx, g, cv.name)
-        if j != NO_PROP && (prop_flags(cx, g, j) & PF_TMASK) == PF_VARREF {
-            r = prop_value(cx, g, j)
-            let n = cx.new_vref(cx.vrefs[r.payload()].v)
-            cx.vrefs[r.payload()].v = UNINIT
-            set_prop_value(mut cx, g, j, mk_cell(CELL_VREF, n))
-        }
-    } else {
-        if is_direct_or_indirect_eval { flags |= PF_CONFIGURABLE }
-        let i = find_own_property(cx, p, cv.name)
-        if i != NO_PROP && (prop_flags(cx, p, i) & PF_TMASK) == PF_AUTOINIT {
-            js_auto_init_property(mut cx, p, i)?
-            i = find_own_property(cx, p, cv.name)
-        }
-        if i != NO_PROP {
-            let pf = prop_flags(cx, p, i)
-            r = if (pf & PF_TMASK) == PF_VARREF { prop_value(cx, p, i) } else { js_global_object_get_uninitialized_var(mut cx, p, cv.name) }
-            if cv.kind == VK_GLOBAL_FUNCTION_DECL && (pf & PF_CONFIGURABLE) != 0 {
-                // Declaring a global function updates the property's flags.
-                js_shape_prepare_update(mut cx, p)
-                let s = cx.objs[p].shape
-                if (pf & PF_TMASK) == PF_VARREF {
-                    cx.shapes[s].props[i].flags = (pf & ~PF_C_W_E) | flags
-                } else {
-                    cx.shapes[s].props[i].flags = flags | PF_VARREF
-                    set_prop_value(mut cx, p, i, r)
-                }
-                cx.vrefs[r.payload()].is_const = false
-            }
-            return r
-        }
-        if (cx.objs[p].flags & OF_EXTENSIBLE) == 0 { return js_global_object_get_uninitialized_var(mut cx, p, cv.name) }
-    }
-    if r.is_uninit() { r = js_global_object_find_uninitialized_var(mut cx, g, cv.name, cv.is_lexical)? }
-    if cv.is_lexical {
-        cx.vrefs[r.payload()].is_lexical = true
-        cx.vrefs[r.payload()].is_const = cv.is_const
-    }
-    add_property(mut cx, p, cv.name, flags | PF_VARREF, r)
-    r
-}
-fn js_closure_global_var(mut cx: Rt, cv: ClosureVar) -> Val needs { Host } fails { Throw } {
-    let p = cx.realms[cx.realm].global_var_obj.obj()
-    if p != 0 {
-        let i = find_own_property(cx, p, cv.name)
-        if i != NO_PROP { return prop_value(cx, p, i) }
-    }
-    let g = cx.realms[cx.realm].global_obj.obj()
-    let i = find_own_property(cx, g, cv.name)
-    if i != NO_PROP && (prop_flags(cx, g, i) & PF_TMASK) == PF_AUTOINIT {
-        js_auto_init_property(mut cx, g, i)?
-        i = find_own_property(cx, g, cv.name)
-    }
-    if i != NO_PROP && (prop_flags(cx, g, i) & PF_TMASK) == PF_VARREF { return prop_value(cx, g, i) }
-    js_global_object_get_uninitialized_var(mut cx, g, cv.name)
-}
-
 /// Gives function object `func_obj` the code `fb` and its variable references, from the running
 /// frame where the code asks for that. Imported variables are left UNINIT for the linker.
 pub fn js_closure2(mut cx: Rt, func_obj: Val, fb: u32, is_eval: bool) needs { Host } fails { Throw } {
@@ -159,8 +65,8 @@ pub fn js_closure2(mut cx: Rt, func_obj: Val, fb: u32, is_eval: bool) needs { Ho
             CV_LOCAL => cx.stack[cx.frames[top - 1].bp + idx],
             CV_ARG => cx.stack[cx.frames[top - 1].ap + idx],
             CV_REF | CV_GLOBAL_REF => cx.objs[cx.frames[top - 1].func.payload()].vals[idx],
-            CV_GLOBAL_DECL => js_closure_define_global_var(mut cx, cv, cx.funcs[fb].is_eval)?,
-            CV_GLOBAL => js_closure_global_var(mut cx, cv)?,
+            CV_GLOBAL_DECL => js_closure_define_global_var(mut cx, cv, cx.funcs[fb].is_eval),
+            CV_GLOBAL => js_closure_global_var(mut cx, cv),
             CV_MODULE_DECL => mk_cell(CELL_VREF, cx.new_vref(if cv.is_lexical { UNINIT } else { UNDEFINED })),
             _ => UNINIT,
         }

@@ -29,16 +29,7 @@ fn js_safepoint(mut cx: Rt) needs { Host } fails { Throw } {
     js_poll_interrupts(mut cx)?
     if cx.mem_limit != 0 && cx.live_bytes + cx.alloc > cx.mem_limit {
         js_run_gc(mut cx)
-        if cx.live_bytes > cx.mem_limit { fail cx.internal_error("out of memory") }
-    }
-}
-/// The time limit and interrupts, for native loops that run no bytecode.
-pub fn js_poll_interrupts(mut cx: Rt) needs { Host } fails { Throw } {
-    cx.ticks = INTERRUPT_TICKS
-    if cx.interrupted || (cx.deadline != 0 && Host.now_ns() >= cx.deadline) {
-        let t = cx.internal_error("interrupted")
-        cx.exc_uncatchable = true
-        fail t
+        if cx.live_bytes > cx.mem_limit { fail cx.out_of_memory() }
     }
 }
 /// Returns the new pc.
@@ -106,18 +97,6 @@ fn put_el_fast(mut cx: Rt, o: Val, k: Val, v: Val) -> bool {
     false
 }
 
-/// The variable `idx` of the closure (`is_ref`) or of the frame is not initialized.
-@cold
-fn js_throw_uninitialized2(mut cx: Rt, idx: u32, is_ref: bool) -> Throw {
-    let fb = cx.frames[cx.frames.len() - 1].fb
-    let atom: u32 = 0
-    if is_ref {
-        atom = cx.funcs[fb].closure[idx].name
-    } else if cx.funcs[fb].vardefs.len() > 0 {
-        atom = cx.funcs[fb].vardefs[cx.funcs[fb].arg_count + idx].name
-    }
-    cx.uninitialized_error(atom)
-}
 @inline(never)
 fn js_get_field_slow(mut cx: Rt, obj: Val, atom: u32) -> Val needs { Host } fails { Throw } {
     js_get_property_internal(mut cx, obj, atom, obj, false)?
@@ -376,7 +355,7 @@ fn js_run(mut cx: Rt) -> Val needs { Host } fails { Throw } {
                 let v = cx.vrefs[cx.objs[fobj].vals[idx].payload()].v
                 if v.is_uninit() {
                     sync(mut cx, sp, pc)
-                    fail js_throw_uninitialized2(mut cx, idx, true)
+                    fail cx.uninitialized_error2(cx.objs[fobj].a, idx, true)
                 }
                 cx.stack[sp] = v
                 sp += 1
@@ -387,7 +366,7 @@ fn js_run(mut cx: Rt) -> Val needs { Host } fails { Throw } {
                 let r = cx.objs[fobj].vals[idx].payload()
                 if cx.vrefs[r].v.is_uninit() != (op == OP_put_var_ref_check_init) {
                     sync(mut cx, sp, pc)
-                    fail js_throw_uninitialized2(mut cx, idx, true)
+                    fail cx.uninitialized_error2(cx.objs[fobj].a, idx, true)
                 }
                 sp -= 1
                 cx.vrefs[r].v = cx.stack[sp]
@@ -407,7 +386,7 @@ fn js_run(mut cx: Rt) -> Val needs { Host } fails { Throw } {
                 let v = cx.stack[bp + idx]
                 if v.is_uninit() {
                     sync(mut cx, sp, pc)
-                    fail js_throw_uninitialized2(mut cx, idx, false)
+                    fail cx.uninitialized_error2(cx.objs[fobj].a, idx, false)
                 }
                 cx.stack[sp] = v
                 sp += 1
@@ -418,7 +397,7 @@ fn js_run(mut cx: Rt) -> Val needs { Host } fails { Throw } {
                 let v = cx.stack[bp + idx]
                 if v.is_uninit() {
                     sync(mut cx, sp, pc)
-                    fail js_throw_uninitialized2(mut cx, idx, false)
+                    fail cx.uninitialized_error2(cx.objs[fobj].a, idx, false)
                 }
                 sp -= 1
                 cx.stack[bp + idx] = cx.stack[sp]
@@ -429,7 +408,7 @@ fn js_run(mut cx: Rt) -> Val needs { Host } fails { Throw } {
                 let v = cx.stack[bp + idx]
                 if v.is_uninit() {
                     sync(mut cx, sp, pc)
-                    fail js_throw_uninitialized2(mut cx, idx, false)
+                    fail cx.uninitialized_error2(cx.objs[fobj].a, idx, false)
                 }
                 cx.stack[bp + idx] = cx.stack[sp - 1]
             },
@@ -449,7 +428,7 @@ fn js_run(mut cx: Rt) -> Val needs { Host } fails { Throw } {
                 let v = cx.vrefs[cx.stack[bp + idx].payload()].v
                 if v.is_uninit() {
                     sync(mut cx, sp, pc)
-                    fail js_throw_uninitialized2(mut cx, idx, false)
+                    fail cx.uninitialized_error2(cx.objs[fobj].a, idx, false)
                 }
                 cx.stack[sp] = v
                 sp += 1
@@ -460,7 +439,7 @@ fn js_run(mut cx: Rt) -> Val needs { Host } fails { Throw } {
                 let v = cx.vrefs[cx.stack[bp + idx].payload()].v
                 if v.is_uninit() {
                     sync(mut cx, sp, pc)
-                    fail js_throw_uninitialized2(mut cx, idx, false)
+                    fail cx.uninitialized_error2(cx.objs[fobj].a, idx, false)
                 }
                 sp -= 1
                 cx.vrefs[cx.stack[bp + idx].payload()].v = cx.stack[sp]
@@ -471,7 +450,7 @@ fn js_run(mut cx: Rt) -> Val needs { Host } fails { Throw } {
                 let v = cx.vrefs[cx.stack[bp + idx].payload()].v
                 if v.is_uninit() {
                     sync(mut cx, sp, pc)
-                    fail js_throw_uninitialized2(mut cx, idx, false)
+                    fail cx.uninitialized_error2(cx.objs[fobj].a, idx, false)
                 }
                 cx.vrefs[cx.stack[bp + idx].payload()].v = cx.stack[sp - 1]
             },

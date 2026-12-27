@@ -50,13 +50,25 @@ fn js_async_function_resolve_call(mut cx: Rt, f: Val, arg: Val) -> Val needs { H
     cx.release(m)
     UNDEFINED
 }
-fn js_async_function_call(mut cx: Rt, f: Val, this: Val, n: u32) -> Val needs { Host } fails { Throw } {
+fn js_async_function_call_at(mut cx: Rt, f: Val, this: Val, n: u32) -> Val needs { Host } fails { Throw } {
     let h = async_func_init(mut cx, f, this, n)
     let c = js_new_promise_capability(mut cx, UNDEFINED)?
     cx.ext.gen.states[h].resolve = c.1
     cx.ext.gen.states[h].reject = c.2
     js_async_function_resume(mut cx, h)?
     c.0
+}
+
+/// Starts async function `f`, which need not be a function JavaScript can see; its promise.
+pub fn js_async_function_call(mut cx: Rt, f: Val, this: Val, args: [Val]) -> Val needs { Host } fails { Throw } {
+    let sp = cx.sp
+    let n = push_args(mut cx, args)?
+    let r = try js_async_function_call_at(mut cx, f, this, n)
+    cx.sp = sp
+    match r {
+        .Ok(v) => cx.keep(v),
+        .Err(_) => { fail Throw {} },
+    }
 }
 
 // Async generator objects: `a` is the saved frame (0 when completed), `b` the state, `vals[0]` the

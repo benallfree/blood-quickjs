@@ -407,6 +407,6 @@ priv fn mini_eval(mut cx: Rt, src: str) -> Val needs { Host } fails { Throw } {
         try { mini_stmt(mut cx, mut m)? } catch { MiniError { pos } => { fail cx.syntax_error("at $pos") } }
     }
     let b = mini_finish(mut cx, mut m, "main")
-    let f = js_closure(mut cx, b)
+    let f = js_closure(mut cx, b, true)?
     js_call(mut cx, f, UNDEFINED, [])?
 }
