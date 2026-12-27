@@ -38,3 +38,38 @@ test "lists of locales and strings stop when asked to" {
     assert stopped("Intl.getCanonicalLocales({length: 1e15})") == "InternalError: interrupted"
     assert stopped("new Intl.ListFormat('en').format({[Symbol.iterator]() { return {next: () => ({done: false, value: 'a'})} }})") == "InternalError: interrupted"
 }
+priv fn result_of(src: str) -> str {
+    let cx = js.js_new_runtime()
+    let _ = js.js_new_context(mut cx)
+    provide { TemporalTestHost } {
+        try {
+            add_intrinsic(mut cx)?
+            intl.add_intrinsic(mut cx)?
+            let v = js.js_eval(mut cx, src, "<test>", js.EVAL_TYPE_GLOBAL)?
+            let s = js.js_to_string(mut cx, v)?
+            cx.text(s)
+        } catch {
+            js.Throw {} => {
+                let e = cx.take_exc()
+                let s = js.js_to_string(mut cx, e) ?? cx.empty()
+                cx.text(s)
+            }
+        }
+    }
+}
+test "months above 12 in strings" {
+    assert result_of("Temporal.ZonedDateTime.from('2034-13-14[UTC]')") == "2035-01-14T00:00:00+00:00[UTC]"
+    assert result_of("Temporal.ZonedDateTime.from('2034-14-14[UTC]')") == "RangeError: invalid ZonedDateTime string"
+    assert result_of("new Intl.DateTimeFormat('en', {month: 'long', day: 'numeric'}).format(Temporal.PlainMonthDay.from('2024-13-13T00:00'))") == "January 13"
+    // C reads past the table of month lengths here.
+    assert result_of("new Intl.DateTimeFormat('en', {month: 'long', day: 'numeric'}).format(Temporal.PlainMonthDay.from('2024-17-13T00:00'))") == "January 13"
+}
+test "days are added in UTC when the zone is not known" {
+    assert result_of("new Temporal.ZonedDateTime(0n, 'Etc/GMT+5').add({days: 1}).epochMilliseconds") == "86400000"
+}
+test "long numbers are rounded without overflow" {
+    let opts = "maximumFractionDigits: 14, notation: 'compact', useGrouping: false"
+    assert result_of("new Intl.NumberFormat('en', {$opts}).format('1e400').length") == "390"
+    assert result_of("new Intl.NumberFormat('en', {style: 'percent', minimumFractionDigits: 7, $opts}).format('1e400').length > 390") == "true"
+    assert result_of("new Intl.NumberFormat('en', {maximumSignificantDigits: 21, useGrouping: false}).format('987654321098765432109876543210')") == "987654321098765432110000000000"
+}

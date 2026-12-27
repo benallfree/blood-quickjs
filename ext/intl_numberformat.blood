@@ -158,10 +158,28 @@ pub fn intl_mv_from_f64(mut cx: js.Rt, d: f64) -> IntlMV fails { js.Throw } {
     intl_mv_parse(mut cx, s)?
 }
 
+/// Quotient and remainder of `rem * 10 + digit` by `m`, for `rem < m`. The product can be too large
+/// for an i64.
+fn next_digit(rem: i64, digit: u8, m: i64) -> (i64, i64) {
+    if m < std.i64.MAX / 20 {
+        let x = rem * 10 + (digit - '0').to_i64()
+        return (x / m, x % m)
+    }
+    let q: i64 = 0
+    let r: u64 = 0
+    for i in 0..11 {
+        r += if i < 10 { rem.to_u64() } else { (digit - '0').to_u64() }
+        if r >= m.to_u64() {
+            r -= m.to_u64()
+            q += 1
+        }
+    }
+    (q, r.to_i64())
+}
 /// The digits modulo `m`.
 fn intl_mv_mod_string(d: [u8], m: i64) -> i64 {
     let rem: i64 = 0
-    for i in 0..d.len() { rem = (rem * 10 + (d[i] - '0').to_i64()) % m }
+    for i in 0..d.len() { rem = next_digit(rem, d[i], m).1 }
     rem
 }
 /// Adds `v1` to the digits. False when they need one more digit.
@@ -220,9 +238,9 @@ fn string_quotient_parity(d: [u8], divisor: i64) -> bool {
     let rem: i64 = 0
     let odd = false
     for i in 0..d.len() {
-        rem = rem * 10 + (d[i] - '0').to_i64()
-        odd = rem / divisor % 2 == 1
-        rem = rem % divisor
+        let r = next_digit(rem, d[i], divisor)
+        odd = r.0 % 2 == 1
+        rem = r.1
     }
     odd
 }

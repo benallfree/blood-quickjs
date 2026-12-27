@@ -2,7 +2,7 @@
 """Runs random programs with the C engine and with ours, and saves those that differ.
 usage: tools/fuzz/run.py KIND [--seeds FROM:TO] [--count N] [--jobs N] [--timeout S] [--ours PROGRAM]
        tools/fuzz/run.py KIND --one SEED:INDEX    shows one program, its two outputs and their difference
-KIND is a file in tools/fuzz: prog, builtin, regexp, text, syntax, mutate."""
+KIND is a file in tools/fuzz: prog, builtin, regexp, text, syntax, mutate, ext (Temporal and Intl)."""
 import argparse, collections, concurrent.futures, difflib, json, os, random, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__)); TOP = os.path.dirname(os.path.dirname(HERE))
 a = argparse.ArgumentParser()
@@ -11,8 +11,10 @@ a.add_argument("--jobs", type=int, default=3); a.add_argument("--timeout", type=
 a.add_argument("--ours", default=f"{TOP}/out/qjs"); a.add_argument("--one"); a.add_argument("--max", type=int, default=15)
 a.add_argument("--show", type=int, default=6)
 a.add_argument("--dirs", default="test262/test/language,test262/test/built-ins,tests", help="for mutate: directories of ref/quickjs")
+a.add_argument("--experimental", action="store_true", help="with Temporal and Intl")
 a.add_argument("--stress", action="store_true", help="collect at every step: uses out/fuzz (blood build fuzz.main -o out/fuzz)")
 o = a.parse_args()
+if o.kind == "ext": o.experimental = True
 if o.stress: o.ours = f"{TOP}/out/fuzz --stress"; os.environ["TZ"] = "UTC"
 C = f"{TOP}/ref/quickjs/qjs"
 TMP = f"{TOP}/logs/tmp/fuzz"; os.makedirs(TMP, exist_ok=True)
@@ -47,7 +49,7 @@ def script(seed, only=-1, dump=False, start=0):
 
 def execute(engine, path):
     try:
-        r = subprocess.run(engine.split() + ["--script", path], capture_output=True, stdin=subprocess.DEVNULL, timeout=o.timeout)
+        r = subprocess.run(engine.split() + (["--experimental"] if o.experimental else []) + ["--script", path], capture_output=True, stdin=subprocess.DEVNULL, timeout=o.timeout)
         return r.stdout.decode("utf8", "replace"), r.stderr.decode("utf8", "replace"), r.returncode
     except subprocess.TimeoutExpired as e:
         return (e.stdout or b"").decode("utf8", "replace"), "", "timeout"

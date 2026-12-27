@@ -1126,7 +1126,8 @@ const DTF_MDAYS: [i64; 13] = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 fn dtf_iso_to_epoch_ms(year: i32, month: i32, day: i32, hour: i32, minute: i32, second: i32, ms: i32) -> f64 {
     let y = year.to_i64() - 1
     let days = y * 365 + temporal.floor_div64(y, 4) - temporal.floor_div64(y, 100) + temporal.floor_div64(y, 400)
-    for i in 1..month { days += DTF_MDAYS[i.to_u64()] }
+    // A PlainMonthDay can hold a month above 12.
+    for i in 1..std.num.min(month, 13) { days += DTF_MDAYS[i.to_u64()] }
     if month > 2 && ((year % 4 == 0 && year % 100 != 0) || year % 400 == 0) { days += 1 }
     days += day.to_i64() - 1
     ((days - 719162) * 86400000 + hour.to_i64() * 3600000 + minute.to_i64() * 60000 + second.to_i64() * 1000 + ms.to_i64()).to_f64()
