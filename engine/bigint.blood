@@ -507,7 +507,7 @@ pub fn js_bigint_from_string(mut cx: Rt, s: [u8], radix: i32) -> Val fails { Thr
     big_val(mut cx, big_signed(move r, neg))
 }
 
-priv const BIG_DIGITS: [u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz"
+const BIG_DIGITS: [u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz"
 
 /// `v` in base `radix` (2 to 36).
 pub fn js_bigint_to_string(mut cx: Rt, v: Val, radix: i32) -> Val {
