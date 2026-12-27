@@ -27,7 +27,7 @@ fn serve(st: std.sync.Mutex<App>) -> bool needs { js.Host, std.sys.Stdio } {
 }
 fn serve_requests(mut cx: js.Rt, st: std.sync.Mutex<App>) needs { js.Host, std.sys.Stdio } fails { js.Throw } {
     let _ = js.js_eval(mut cx, HANDLERS, "handlers.js", 0)?
-    let global = cx.realms[cx.realm].global_obj
+    let global = js.js_get_global_object(cx)
     let handle = js.js_new_handle(mut cx, js.js_get_property_str(mut cx, global, "handle")?)
     cx.release(0)
     for name in ["ann", "robert", "ann"] {

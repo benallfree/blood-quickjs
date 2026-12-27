@@ -381,7 +381,7 @@ test "values both ways" {
     defer close_app(move st)
     provide { AppHost(st) } {
         let cx = new_engine(st, js.Limits {})?
-        let global = cx.realms[cx.realm].global_obj
+        let global = js.js_get_global_object(cx)
         let s = cx.str("a\0b é 😀")
         let _ = js.js_set_property_str(mut cx, global, "s", s)?
         assert eval_text(mut cx, "s.length + ':' + s.charCodeAt(1) + ':' + (s === 'a\\0b é \\u{1f600}')") == "8:0:true"
@@ -418,5 +418,25 @@ test "values both ways" {
         let r = try js.js_parse_json(mut cx, "{bad", "data.json")
         assert r.is_err()
         assert failure(mut cx).starts_with("SyntaxError")
+    }
+}
+
+test "a module waits after an await" {
+    let st = std.sync.Mutex.new(App {})
+    defer close_app(move st)
+    provide { AppHost(st) } {
+        let cx = new_engine(st, js.Limits {})?
+        cx.gc_stress = true
+        let p = js.js_eval_module(mut cx, "await null; const x = wait(1); log('module ' + x)", "m.js")?
+        js.js_run_jobs(mut cx)?
+        assert js.js_promise_status(cx, p) is .Pending
+        assert resume_text(mut cx, st, js.mk_int(8)) == "undefined"
+        js.js_run_jobs(mut cx)?
+        assert js.js_promise_status(cx, p) is .Fulfilled(_)
+        assert take_log(st) == "module 8"
+        let q = js.js_eval_module(mut cx, "wait(1)", "m2.js")?
+        js.js_run_jobs(mut cx)?
+        let .Rejected(e) = js.js_promise_status(cx, q) else { assert false; return }
+        assert js.js_to_text(mut cx, e)?.starts_with("TypeError: cannot wait here")
     }
 }

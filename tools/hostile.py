@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run every line of a file as a script in a process of its own, with limits, and list those that
 trap, crash, hang or use too much memory.
-usage: tools/hostile.py QJS FILE [FIRST [LAST]]"""
+usage: tools/hostile.py out/qjs tools/hostile.txt [FIRST [LAST]]   (use a release build)"""
 import subprocess, sys, threading, time, os
 from concurrent.futures import ThreadPoolExecutor
 qjs, path = sys.argv[1:3]

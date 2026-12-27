@@ -52,6 +52,7 @@ What the object fields hold, by class (add a line when you add one):
 | DISPOSABLE_STACK, ASYNC_DISPOSABLE_STACK | 1: disposed | | value, method and hint of each resource |
 | ARRAY_BUFFER, SHARED_ARRAY_BUFFER | `ext.buf.bufs` index | | |
 | typed arrays, DATAVIEW | `ext.buf.views` index | buffer object handle | |
+| HOST_OBJECT | the host's handle | `ext.embed.classes` index | values the host stored |
 | GLOBAL_OBJECT | | | the object that holds the references to variables that are used but not defined |
 
 Array `length` is always property 0 of an array.
@@ -194,6 +195,19 @@ Damaged data gives an exception. Damaged bytecode is only checked as far as read
 The engine cannot reach the outside world. It asks the `Host` service (`engine/host.blood`), which the embedder provides. Embedder functions are made with `js_new_host_function(id, ..)` and arrive in `Host.call`.
 
 Limits are fields of `Rt`: `mem_limit`, `deadline`, `max_stack`, `max_frames`, `max_depth`, and `interrupted`.
+
+- The collector runs at function entry (calls from native code included), at loop back-edges, and in `js_poll_native`. Native code that calls JavaScript or polls keeps its values in `cx.tmp`.
+- `js_check_memory` compares `live_bytes + alloc` with `mem_limit`. After a failure the program gets a quarter more, so that a handler can run.
+- A native loop whose length JavaScript decides calls `js_poll_native`; one that appends to a `StrBuf` calls `js_poll_strbuf` or, for each unit, `js_poll_units`; the parser and compiler call `js_poll_work`. A native function that makes one large value calls `js_poll_native(mut cx, bytes)` before.
+- `max_depth` counts what uses the native stack. A new way to recurse in native code has to count there.
+
+### Host objects and waiting calls
+
+`engine/embed.blood` has the mechanism, `engine/api.blood` the functions for the embedder, `docs/EMBEDDING.md` the description, and the package `embed/` an example with tests.
+
+- CL_HOST_OBJECT is exotic: `object.blood` asks `Host.object_get`, `object_has`, `object_set`, `object_delete` and `object_keys` for a property that the object does not have itself. The collector puts the handle of a dead object in `ext.embed.freed`.
+- A host function that returns `SUSPENDED` leaves the interpreter loop as an exception does, with `ext.embed.leaving` set. `js_exec_from` then moves the frames from the entry on, and their part of the VM stack, into a `Continuation` (`js_detach`). `js_resume` puts them back at the present top of the stack and goes on. It works only when no `FR_NATIVE` or inner `FR_ENTRY` frame is in between, because those have Blood frames on the native stack.
+- The collector marks the continuations that wait.
 
 ## Extensions
 

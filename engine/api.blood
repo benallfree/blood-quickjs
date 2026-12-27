@@ -24,6 +24,8 @@ pub fn js_new_engine(limits: Limits) -> Rt {
     let _ = js_new_context(mut cx)
     cx
 }
+/// The global object of the current realm.
+pub fn js_get_global_object(cx: Rt) -> Val { cx.realms[cx.realm].global_obj }
 pub fn js_set_limits(mut cx: Rt, limits: Limits) {
     cx.mem_limit = limits.memory
     cx.max_stack = limits.stack

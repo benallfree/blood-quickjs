@@ -177,7 +177,7 @@ fn doc_class(st: std.sync.Mutex<App>) -> u32 { st.with { mut a => a.doc_class } 
 fn new_engine(st: std.sync.Mutex<App>, limits: js.Limits) -> js.Rt needs { js.Host } fails { js.Throw } {
     let cx = js.js_new_engine(limits)
     let scope = cx.mark()
-    let global = cx.realms[cx.realm].global_obj
+    let global = js.js_get_global_object(cx)
     let functions: [(str, u32, u8); 7] = [("log", F_LOG, 1), ("hostFail", F_FAIL, 1), ("wait", F_WAIT, 1),
         ("later", F_LATER, 0), ("callBack", F_CALL_BACK, 2), ("hostStack", F_STACK, 0), ("badWait", F_BAD_WAIT, 0)]
     for f in functions {

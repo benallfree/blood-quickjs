@@ -106,7 +106,9 @@ fn cont_new(mut cx: Rt) -> u32 fails { Throw } {
     if ok {
         let f = cx.frames[e - 1]
         let is_async = (f.flags & FR_SUSPENDABLE) != 0
-        ok = if is_async { cx.class_of(f.func) == CL_ASYNC_FUNCTION } else { !cx.ext.embed.entry_async }
+        // The body of a module is an ordinary function that runs as an async one.
+        let class = cx.class_of(f.func)
+        ok = if is_async { class == CL_ASYNC_FUNCTION || class == CL_BYTECODE_FUNCTION } else { !cx.ext.embed.entry_async }
         for i in e..n - 1 { if (cx.frames[i].flags & (FR_NATIVE | FR_ENTRY)) != 0 { ok = false } }
         if (f.flags & FR_NATIVE) != 0 { ok = false }
     }
