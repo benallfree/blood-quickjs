@@ -127,13 +127,22 @@ fn js_put_var(mut cx: Rt, idx: u32, r: u32, v: Val, is_init: bool) needs { Host 
     let _ = js_set_property_internal(mut cx, g, name, v, g, PF_THROW_STRICT)?
 }
 
-/// Operands in the loop, whose registers are 64 bits wide.
 @inline(always)
 fn op_u16(code: [u8], pc: u64) -> u64 { std.bytes.load_u16_le(code, pc).to_u64() }
 @inline(always)
 fn op_u32(code: [u8], pc: u64) -> u32 { std.bytes.load_u32_le(code, pc) }
 @inline(always)
 fn op_i8(code: [u8], pc: u64) -> i32 { code[pc].to_i8().to_i32() }
+
+/// Operands in the loop: `w` is the instruction with the bytes after it, `i` a byte offset.
+@inline(always)
+fn w_u8(w: u64, i: u64) -> u8 { (w >> (8 * i)).to_u8() }
+@inline(always)
+fn w_i8(w: u64, i: u64) -> i32 { (w >> (8 * i)).to_u8().to_i8().to_i32() }
+@inline(always)
+fn w_u16(w: u64, i: u64) -> u64 { (w >> (8 * i)) & 0xffff }
+@inline(always)
+fn w_u32(w: u64, i: u64) -> u32 { (w >> (8 * i)).to_u32() }
 
 /// Arithmetic of the superinstructions: UNINIT when the operands are not simple.
 @inline(always)
@@ -143,6 +152,18 @@ fn add_fast(a: Val, b: Val) -> Val {
 @inline(always)
 fn sub_fast(a: Val, b: Val) -> Val {
     if both_int(a, b) { mk_i64(a.as_int().to_i64() - b.as_int().to_i64()) } else if a.is_number() && b.is_number() { mk_f64(a.num() - b.num()) } else { UNINIT }
+}
+@inline(always)
+fn mul_fast(a: Val, b: Val) -> Val {
+    if both_int(a, b) {
+        let r = a.as_int().to_i64() * b.as_int().to_i64()
+        // A zero from a negative factor is -0.
+        if r == 0 && (a.as_int() | b.as_int()) < 0 { mk_f64(-0.0) } else { mk_i64(r) }
+    } else if a.is_number() && b.is_number() { mk_f64(a.num() * b.num()) } else { UNINIT }
+}
+@inline(always)
+fn sar_fast(a: Val, b: Val) -> Val {
+    if both_int(a, b) { mk_int(a.as_int() >> (b.as_int() & 31)) } else { UNINIT }
 }
 @inline(always)
 fn mod_fast(a: Val, b: Val) -> Val {
@@ -197,21 +218,23 @@ fn js_loop(mut cx: Rt) -> u8 {
             let below: u64 = 0
             let skip: u64 = 0
             while true {
-                op = code[pc]
+                // The instruction and what follows, to have one bounds check for all of it.
+                let w = std.bytes.load_u64_le(code, pc)
+                op = w.to_u8()
                 pc += 1
                 match op {
                     OP_push_i32 => {
-                        s[sp] = mk_int(op_u32(code, pc).to_i32())
+                        s[sp] = mk_int(w_u32(w, 1).to_i32())
                         pc += 4
                         sp += 1
                     },
                     OP_push_i16 => {
-                        s[sp] = mk_int(op_u16(code, pc).to_u16().to_i16().to_i32())
+                        s[sp] = mk_int(w_u16(w, 1).to_u16().to_i16().to_i32())
                         pc += 2
                         sp += 1
                     },
                     OP_push_i8 => {
-                        s[sp] = mk_int(op_i8(code, pc))
+                        s[sp] = mk_int(w_i8(w, 1))
                         pc += 1
                         sp += 1
                     },
@@ -220,12 +243,12 @@ fn js_loop(mut cx: Rt) -> u8 {
                         sp += 1
                     },
                     OP_push_const => {
-                        s[sp] = cx.funcs[cx.objs[fobj].a].cpool[op_u32(code, pc)]
+                        s[sp] = cx.funcs[cx.objs[fobj].a].cpool[w_u32(w, 1)]
                         pc += 4
                         sp += 1
                     },
                     OP_push_const8 => {
-                        s[sp] = cx.funcs[cx.objs[fobj].a].cpool[code[pc]]
+                        s[sp] = cx.funcs[cx.objs[fobj].a].cpool[w_u8(w, 1)]
                         pc += 1
                         sp += 1
                     },
@@ -290,73 +313,73 @@ fn js_loop(mut cx: Rt) -> u8 {
                         sp += 1
                     },
                     OP_get_loc => {
-                        s[sp] = s[bp + op_u16(code, pc)]
+                        s[sp] = s[bp + w_u16(w, 1)]
                         pc += 2
                         sp += 1
                     },
                     OP_put_loc => {
                         sp -= 1
-                        s[bp + op_u16(code, pc)] = s[sp]
+                        s[bp + w_u16(w, 1)] = s[sp]
                         pc += 2
                     },
                     OP_set_loc => {
-                        s[bp + op_u16(code, pc)] = s[sp - 1]
+                        s[bp + w_u16(w, 1)] = s[sp - 1]
                         pc += 2
                     },
                     OP_get_loc_ref => {
-                        s[sp] = cx.vrefs[s[bp + op_u16(code, pc)].payload()].v
+                        s[sp] = cx.vrefs[s[bp + w_u16(w, 1)].payload()].v
                         pc += 2
                         sp += 1
                     },
                     OP_put_loc_ref => {
                         sp -= 1
-                        cx.vrefs[s[bp + op_u16(code, pc)].payload()].v = s[sp]
+                        cx.vrefs[s[bp + w_u16(w, 1)].payload()].v = s[sp]
                         pc += 2
                     },
                     OP_set_loc_ref => {
-                        cx.vrefs[s[bp + op_u16(code, pc)].payload()].v = s[sp - 1]
+                        cx.vrefs[s[bp + w_u16(w, 1)].payload()].v = s[sp - 1]
                         pc += 2
                     },
                     OP_get_arg => {
-                        s[sp] = s[ap + op_u16(code, pc)]
+                        s[sp] = s[ap + w_u16(w, 1)]
                         pc += 2
                         sp += 1
                     },
                     OP_put_arg => {
                         sp -= 1
-                        s[ap + op_u16(code, pc)] = s[sp]
+                        s[ap + w_u16(w, 1)] = s[sp]
                         pc += 2
                     },
                     OP_set_arg => {
-                        s[ap + op_u16(code, pc)] = s[sp - 1]
+                        s[ap + w_u16(w, 1)] = s[sp - 1]
                         pc += 2
                     },
                     OP_get_arg_ref => {
-                        s[sp] = cx.vrefs[s[ap + op_u16(code, pc)].payload()].v
+                        s[sp] = cx.vrefs[s[ap + w_u16(w, 1)].payload()].v
                         pc += 2
                         sp += 1
                     },
                     OP_put_arg_ref => {
                         sp -= 1
-                        cx.vrefs[s[ap + op_u16(code, pc)].payload()].v = s[sp]
+                        cx.vrefs[s[ap + w_u16(w, 1)].payload()].v = s[sp]
                         pc += 2
                     },
                     OP_set_arg_ref => {
-                        cx.vrefs[s[ap + op_u16(code, pc)].payload()].v = s[sp - 1]
+                        cx.vrefs[s[ap + w_u16(w, 1)].payload()].v = s[sp - 1]
                         pc += 2
                     },
                     OP_get_loc8 => {
-                        s[sp] = s[bp + code[pc].to_u64()]
+                        s[sp] = s[bp + w_u8(w, 1).to_u64()]
                         pc += 1
                         sp += 1
                     },
                     OP_put_loc8 => {
                         sp -= 1
-                        s[bp + code[pc].to_u64()] = s[sp]
+                        s[bp + w_u8(w, 1).to_u64()] = s[sp]
                         pc += 1
                     },
                     OP_set_loc8 => {
-                        s[bp + code[pc].to_u64()] = s[sp - 1]
+                        s[bp + w_u8(w, 1).to_u64()] = s[sp - 1]
                         pc += 1
                     },
                     OP_get_loc0 => {
@@ -411,17 +434,17 @@ fn js_loop(mut cx: Rt) -> u8 {
                         sp += 1
                     },
                     OP_get_var_ref => {
-                        s[sp] = cx.vrefs[cx.objs[fobj].vals[op_u16(code, pc)].payload()].v
+                        s[sp] = cx.vrefs[cx.objs[fobj].vals[w_u16(w, 1)].payload()].v
                         pc += 2
                         sp += 1
                     },
                     OP_put_var_ref => {
                         sp -= 1
-                        cx.vrefs[cx.objs[fobj].vals[op_u16(code, pc)].payload()].v = s[sp]
+                        cx.vrefs[cx.objs[fobj].vals[w_u16(w, 1)].payload()].v = s[sp]
                         pc += 2
                     },
                     OP_set_var_ref => {
-                        cx.vrefs[cx.objs[fobj].vals[op_u16(code, pc)].payload()].v = s[sp - 1]
+                        cx.vrefs[cx.objs[fobj].vals[w_u16(w, 1)].payload()].v = s[sp - 1]
                         pc += 2
                     },
                     OP_get_var_ref0 | OP_get_var_ref1 | OP_get_var_ref2 | OP_get_var_ref3 => {
@@ -433,36 +456,36 @@ fn js_loop(mut cx: Rt) -> u8 {
                         cx.vrefs[cx.objs[fobj].vals[op - OP_put_var_ref0].payload()].v = s[sp]
                     },
                     OP_get_var_ref_check | OP_get_var | OP_get_var_undef => {
-                        let v = cx.vrefs[cx.objs[fobj].vals[op_u16(code, pc)].payload()].v
+                        let v = cx.vrefs[cx.objs[fobj].vals[w_u16(w, 1)].payload()].v
                         if v.is_uninit() { break }
                         pc += 2
                         s[sp] = v
                         sp += 1
                     },
                     OP_put_var_ref_check | OP_put_var_ref_check_init => {
-                        let r = cx.objs[fobj].vals[op_u16(code, pc)].payload()
+                        let r = cx.objs[fobj].vals[w_u16(w, 1)].payload()
                         if cx.vrefs[r].v.is_uninit() != (op == OP_put_var_ref_check_init) { break }
                         pc += 2
                         sp -= 1
                         cx.vrefs[r].v = s[sp]
                     },
                     OP_put_var | OP_put_var_init => {
-                        let r = cx.objs[fobj].vals[op_u16(code, pc)].payload()
+                        let r = cx.objs[fobj].vals[w_u16(w, 1)].payload()
                         if cx.vrefs[r].v.is_uninit() || cx.vrefs[r].is_const { break }
                         pc += 2
                         sp -= 1
                         cx.vrefs[r].v = s[sp]
                     },
                     OP_set_loc_uninitialized => {
-                        s[bp + op_u16(code, pc)] = UNINIT
+                        s[bp + w_u16(w, 1)] = UNINIT
                         pc += 2
                     },
                     OP_set_loc_uninitialized_ref => {
-                        cx.vrefs[s[bp + op_u16(code, pc)].payload()].v = UNINIT
+                        cx.vrefs[s[bp + w_u16(w, 1)].payload()].v = UNINIT
                         pc += 2
                     },
                     OP_get_loc_check | OP_get_loc_checkthis => {
-                        let at = bp + op_u16(code, pc)
+                        let at = bp + w_u16(w, 1)
                         let v = s[at]
                         if v.is_uninit() { break }
                         pc += 2
@@ -470,27 +493,27 @@ fn js_loop(mut cx: Rt) -> u8 {
                         sp += 1
                     },
                     OP_put_loc_check => {
-                        let at = bp + op_u16(code, pc)
+                        let at = bp + w_u16(w, 1)
                         if s[at].is_uninit() { break }
                         pc += 2
                         sp -= 1
                         s[at] = s[sp]
                     },
                     OP_set_loc_check => {
-                        let at = bp + op_u16(code, pc)
+                        let at = bp + w_u16(w, 1)
                         if s[at].is_uninit() { break }
                         pc += 2
                         s[at] = s[sp - 1]
                     },
                     OP_put_loc_check_init => {
-                        let at = bp + op_u16(code, pc)
+                        let at = bp + w_u16(w, 1)
                         if !s[at].is_uninit() { break }
                         pc += 2
                         sp -= 1
                         s[at] = s[sp]
                     },
                     OP_get_loc_check_ref | OP_get_loc_checkthis_ref => {
-                        let at = s[bp + op_u16(code, pc)].payload()
+                        let at = s[bp + w_u16(w, 1)].payload()
                         let v = cx.vrefs[at].v
                         if v.is_uninit() { break }
                         pc += 2
@@ -498,27 +521,27 @@ fn js_loop(mut cx: Rt) -> u8 {
                         sp += 1
                     },
                     OP_put_loc_check_ref => {
-                        let at = s[bp + op_u16(code, pc)].payload()
+                        let at = s[bp + w_u16(w, 1)].payload()
                         if cx.vrefs[at].v.is_uninit() { break }
                         pc += 2
                         sp -= 1
                         cx.vrefs[at].v = s[sp]
                     },
                     OP_set_loc_check_ref => {
-                        let at = s[bp + op_u16(code, pc)].payload()
+                        let at = s[bp + w_u16(w, 1)].payload()
                         if cx.vrefs[at].v.is_uninit() { break }
                         pc += 2
                         cx.vrefs[at].v = s[sp - 1]
                     },
                     OP_put_loc_check_init_ref => {
-                        let at = s[bp + op_u16(code, pc)].payload()
+                        let at = s[bp + w_u16(w, 1)].payload()
                         if !cx.vrefs[at].v.is_uninit() { break }
                         pc += 2
                         sp -= 1
                         cx.vrefs[at].v = s[sp]
                     },
                     OP_close_loc => {
-                        let at = bp + op_u16(code, pc)
+                        let at = bp + w_u16(w, 1)
                         pc += 2
                         let v = cx.vrefs[s[at].payload()].v
                         s[at] = mk_cell(CELL_VREF, cx.new_vref(v))
@@ -528,7 +551,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                         }
                     },
                     OP_goto => {
-                        let d = op_u32(code, pc).to_i32()
+                        let d = w_u32(w, 1).to_i32()
                         pc += d.to_i64().to_u64()
                         if d < 0 {
                             cx.ticks -= 1
@@ -539,7 +562,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                         }
                     },
                     OP_goto8 => {
-                        let d = op_i8(code, pc)
+                        let d = w_i8(w, 1)
                         pc += d.to_i64().to_u64()
                         if d < 0 {
                             cx.ticks -= 1
@@ -550,7 +573,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                         }
                     },
                     OP_goto16 => {
-                        let d = op_u16(code, pc).to_u16().to_i16().to_i32()
+                        let d = w_u16(w, 1).to_u16().to_i16().to_i32()
                         pc += d.to_i64().to_u64()
                         if d < 0 {
                             cx.ticks -= 1
@@ -565,7 +588,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                         let v = s[sp]
                         let t = if v.is_bool() { v == TRUE } else { js_to_bool(cx, v) }
                         if !t {
-                            let d = op_u32(code, pc).to_i32()
+                            let d = w_u32(w, 1).to_i32()
                             pc += d.to_i64().to_u64()
                             if d < 0 {
                                 cx.ticks -= 1
@@ -583,7 +606,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                         let v = s[sp]
                         let t = if v.is_bool() { v == TRUE } else { js_to_bool(cx, v) }
                         if t {
-                            let d = op_u32(code, pc).to_i32()
+                            let d = w_u32(w, 1).to_i32()
                             pc += d.to_i64().to_u64()
                             if d < 0 {
                                 cx.ticks -= 1
@@ -601,7 +624,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                         let v = s[sp]
                         let t = if v.is_bool() { v == TRUE } else { js_to_bool(cx, v) }
                         if !t {
-                            let d = op_i8(code, pc)
+                            let d = w_i8(w, 1)
                             pc += d.to_i64().to_u64()
                             if d < 0 {
                                 cx.ticks -= 1
@@ -619,7 +642,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                         let v = s[sp]
                         let t = if v.is_bool() { v == TRUE } else { js_to_bool(cx, v) }
                         if t {
-                            let d = op_i8(code, pc)
+                            let d = w_i8(w, 1)
                             pc += d.to_i64().to_u64()
                             if d < 0 {
                                 cx.ticks -= 1
@@ -702,9 +725,9 @@ fn js_loop(mut cx: Rt) -> u8 {
                             break
                         }
                         // Most comparisons are followed by a jump.
-                        if code[pc] == OP_if_false8 && (t || code[pc + 1] < 128) {
+                        if w_u8(w, 1) == OP_if_false8 && (t || w_u8(w, 2) < 128) {
                             sp -= 2
-                            pc += if t { 2 } else { 1 + code[pc + 1].to_u64() }
+                            pc += if t { 2 } else { 1 + w_u8(w, 2).to_u64() }
                         } else {
                             s[sp - 2] = mk_bool(t)
                             sp -= 1
@@ -722,9 +745,9 @@ fn js_loop(mut cx: Rt) -> u8 {
                             break
                         }
                         // Most comparisons are followed by a jump.
-                        if code[pc] == OP_if_false8 && (t || code[pc + 1] < 128) {
+                        if w_u8(w, 1) == OP_if_false8 && (t || w_u8(w, 2) < 128) {
                             sp -= 2
-                            pc += if t { 2 } else { 1 + code[pc + 1].to_u64() }
+                            pc += if t { 2 } else { 1 + w_u8(w, 2).to_u64() }
                         } else {
                             s[sp - 2] = mk_bool(t)
                             sp -= 1
@@ -742,9 +765,9 @@ fn js_loop(mut cx: Rt) -> u8 {
                             break
                         }
                         // Most comparisons are followed by a jump.
-                        if code[pc] == OP_if_false8 && (t || code[pc + 1] < 128) {
+                        if w_u8(w, 1) == OP_if_false8 && (t || w_u8(w, 2) < 128) {
                             sp -= 2
-                            pc += if t { 2 } else { 1 + code[pc + 1].to_u64() }
+                            pc += if t { 2 } else { 1 + w_u8(w, 2).to_u64() }
                         } else {
                             s[sp - 2] = mk_bool(t)
                             sp -= 1
@@ -762,9 +785,9 @@ fn js_loop(mut cx: Rt) -> u8 {
                             break
                         }
                         // Most comparisons are followed by a jump.
-                        if code[pc] == OP_if_false8 && (t || code[pc + 1] < 128) {
+                        if w_u8(w, 1) == OP_if_false8 && (t || w_u8(w, 2) < 128) {
                             sp -= 2
-                            pc += if t { 2 } else { 1 + code[pc + 1].to_u64() }
+                            pc += if t { 2 } else { 1 + w_u8(w, 2).to_u64() }
                         } else {
                             s[sp - 2] = mk_bool(t)
                             sp -= 1
@@ -782,9 +805,9 @@ fn js_loop(mut cx: Rt) -> u8 {
                             t = (a == b || js_strict_eq(mut cx, a, b)) == true
                         }
                         // Most comparisons are followed by a jump.
-                        if code[pc] == OP_if_false8 && (t || code[pc + 1] < 128) {
+                        if w_u8(w, 1) == OP_if_false8 && (t || w_u8(w, 2) < 128) {
                             sp -= 2
-                            pc += if t { 2 } else { 1 + code[pc + 1].to_u64() }
+                            pc += if t { 2 } else { 1 + w_u8(w, 2).to_u64() }
                         } else {
                             s[sp - 2] = mk_bool(t)
                             sp -= 1
@@ -802,9 +825,9 @@ fn js_loop(mut cx: Rt) -> u8 {
                             t = (a == b || js_strict_eq(mut cx, a, b)) != true
                         }
                         // Most comparisons are followed by a jump.
-                        if code[pc] == OP_if_false8 && (t || code[pc + 1] < 128) {
+                        if w_u8(w, 1) == OP_if_false8 && (t || w_u8(w, 2) < 128) {
                             sp -= 2
-                            pc += if t { 2 } else { 1 + code[pc + 1].to_u64() }
+                            pc += if t { 2 } else { 1 + w_u8(w, 2).to_u64() }
                         } else {
                             s[sp - 2] = mk_bool(t)
                             sp -= 1
@@ -822,9 +845,9 @@ fn js_loop(mut cx: Rt) -> u8 {
                             break
                         }
                         // Most comparisons are followed by a jump.
-                        if code[pc] == OP_if_false8 && (t || code[pc + 1] < 128) {
+                        if w_u8(w, 1) == OP_if_false8 && (t || w_u8(w, 2) < 128) {
                             sp -= 2
-                            pc += if t { 2 } else { 1 + code[pc + 1].to_u64() }
+                            pc += if t { 2 } else { 1 + w_u8(w, 2).to_u64() }
                         } else {
                             s[sp - 2] = mk_bool(t)
                             sp -= 1
@@ -842,9 +865,9 @@ fn js_loop(mut cx: Rt) -> u8 {
                             break
                         }
                         // Most comparisons are followed by a jump.
-                        if code[pc] == OP_if_false8 && (t || code[pc + 1] < 128) {
+                        if w_u8(w, 1) == OP_if_false8 && (t || w_u8(w, 2) < 128) {
                             sp -= 2
-                            pc += if t { 2 } else { 1 + code[pc + 1].to_u64() }
+                            pc += if t { 2 } else { 1 + w_u8(w, 2).to_u64() }
                         } else {
                             s[sp - 2] = mk_bool(t)
                             sp -= 1
@@ -922,14 +945,14 @@ fn js_loop(mut cx: Rt) -> u8 {
                         sp += 1
                     },
                     OP_inc_loc => {
-                        let at = bp + code[pc].to_u64()
+                        let at = bp + w_u8(w, 1).to_u64()
                         let a = s[at]
                         if !a.is_int() || a.as_int() == 2147483647 { break }
                         s[at] = mk_int(a.as_int() + 1)
                         pc += 1
                         // The end of most loops.
-                        if code[pc] == OP_goto8 {
-                            let d = op_i8(code, pc + 1)
+                        if w_u8(w, 2) == OP_goto8 {
+                            let d = w_i8(w, 3)
                             pc += 1 + d.to_i64().to_u64()
                             if d < 0 {
                                 cx.ticks -= 1
@@ -952,14 +975,14 @@ fn js_loop(mut cx: Rt) -> u8 {
                         sp += 1
                     },
                     OP_dec_loc => {
-                        let at = bp + code[pc].to_u64()
+                        let at = bp + w_u8(w, 1).to_u64()
                         let a = s[at]
                         if !a.is_int() || a.as_int() == -2147483648 { break }
                         s[at] = mk_int(a.as_int() - 1)
                         pc += 1
                         // The end of most loops.
-                        if code[pc] == OP_goto8 {
-                            let d = op_i8(code, pc + 1)
+                        if w_u8(w, 2) == OP_goto8 {
+                            let d = w_i8(w, 3)
                             pc += 1 + d.to_i64().to_u64()
                             if d < 0 {
                                 cx.ticks -= 1
@@ -971,7 +994,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                         }
                     },
                     OP_add_loc => {
-                        let at = bp + code[pc].to_u64()
+                        let at = bp + w_u8(w, 1).to_u64()
                         let a = s[at]
                         let b = s[sp - 1]
                         if both_int(a, b) {
@@ -1022,7 +1045,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                         s[sp - 1] = mk_bool(js_operator_typeof(cx, s[sp - 1]) == A_function)
                     },
                     OP_get_field => {
-                        let k = op_u32(code, pc)
+                        let k = w_u32(w, 1)
                         let o = s[sp - 1]
                         let v = ic_get(cx, k, o)
                         if v.is_uninit() {
@@ -1033,7 +1056,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                         s[sp - 1] = v
                     },
                     OP_get_field2 => {
-                        let k = op_u32(code, pc)
+                        let k = w_u32(w, 1)
                         let o = s[sp - 1]
                         let v = ic_get(cx, k, o)
                         if v.is_uninit() {
@@ -1055,13 +1078,13 @@ fn js_loop(mut cx: Rt) -> u8 {
                         }
                     },
                     OP_put_field => {
-                        let k = op_u32(code, pc)
+                        let k = w_u32(w, 1)
                         if !ic_put(mut cx, k, s[sp - 2], s[sp - 1]) && !ic_put_miss(mut cx, k, s[sp - 2], s[sp - 1]) { break }
                         pc += 4
                         sp -= 2
                     },
                     OP_define_field => {
-                        if !ic_define(mut cx, op_u32(code, pc), s[sp - 2], s[sp - 1]) { break }
+                        if !ic_define(mut cx, w_u32(w, 1), s[sp - 2], s[sp - 1]) { break }
                         pc += 4
                         sp -= 1
                     },
@@ -1086,110 +1109,63 @@ fn js_loop(mut cx: Rt) -> u8 {
                         break
                     },
                     OP_call => {
-                        n = op_u16(code, pc)
+                        n = w_u16(w, 1)
                         below = 1
                         skip = 2
                         break
                     },
                     OP_call_method => {
-                        n = op_u16(code, pc)
+                        n = w_u16(w, 1)
                         below = 2
                         skip = 2
                         break
                     },
                     OP_return | OP_return_undef => { break },
                     XOP_v_v => {
-                        let b = code[pc].to_u64()
+                        let b = w_u8(w, 1).to_u64()
                         s[sp] = s[(if (b & 4) == 0 { bp } else { ap }) + (b & 3)]
                         s[sp + 1] = s[(if (b & 32) == 0 { bp } else { ap }) + (b >> 3 & 3)]
                         pc += 1
                         sp += 2
                     },
-                    XOP_v_v_1 => {
-                        s[sp] = s[x_var(ap, bp, code[pc])]
-                        s[sp + 1] = s[x_var(ap, bp, code[pc + 1])]
-                        pc += 2
-                        sp += 2
-                    },
-                    XOP_v_v_2 => {
-                        s[sp] = s[x_var(ap, bp, code[pc])]
-                        s[sp + 1] = s[x_var(ap, bp, code[pc + 1])]
-                        pc += 3
-                        sp += 2
-                    },
                     XOP_v_field => {
-                        let o = s[x_var(ap, bp, code[pc])]
-                        pc += 1
-                        let k = op_u32(code, pc)
+                        let o = s[x_var(ap, bp, w_u8(w, 1))]
+                        let k = w_u32(w, 2)
+                        pc += 5
                         let v = ic_get(cx, k, o)
                         if v.is_uninit() {
                             v = ic_get_miss(mut cx, k, o)
                             if v.is_uninit() {
                                 s[sp] = o
                                 sp += 1
+                                pc -= 4
                                 break
                             }
                         }
-                        pc += 4
-                        s[sp] = v
-                        sp += 1
-                    },
-                    XOP_v_field_1 => {
-                        let o = s[x_var(ap, bp, code[pc])]
-                        pc += 2
-                        let k = op_u32(code, pc)
-                        let v = ic_get(cx, k, o)
-                        if v.is_uninit() {
-                            v = ic_get_miss(mut cx, k, o)
-                            if v.is_uninit() {
-                                s[sp] = o
-                                sp += 1
-                                break
-                            }
-                        }
-                        pc += 4
                         s[sp] = v
                         sp += 1
                     },
                     XOP_v_field2 => {
-                        let o = s[x_var(ap, bp, code[pc])]
-                        pc += 1
-                        let k = op_u32(code, pc)
+                        let o = s[x_var(ap, bp, w_u8(w, 1))]
+                        let k = w_u32(w, 2)
+                        pc += 5
                         let v = ic_get(cx, k, o)
                         if v.is_uninit() {
                             v = ic_get_miss(mut cx, k, o)
                             if v.is_uninit() {
                                 s[sp] = o
                                 sp += 1
+                                pc -= 4
                                 break
                             }
                         }
-                        pc += 4
-                        s[sp] = o
-                        s[sp + 1] = v
-                        sp += 2
-                    },
-                    XOP_v_field2_1 => {
-                        let o = s[x_var(ap, bp, code[pc])]
-                        pc += 2
-                        let k = op_u32(code, pc)
-                        let v = ic_get(cx, k, o)
-                        if v.is_uninit() {
-                            v = ic_get_miss(mut cx, k, o)
-                            if v.is_uninit() {
-                                s[sp] = o
-                                sp += 1
-                                break
-                            }
-                        }
-                        pc += 4
                         s[sp] = o
                         s[sp + 1] = v
                         sp += 2
                     },
                     XOP_v_lt => {
                         let a = s[sp - 1]
-                        let b = s[x_var(ap, bp, code[pc])]
+                        let b = s[x_var(ap, bp, w_u8(w, 1))]
                         pc += 1
                         let t = lt_fast(a, b)
                         if t == 2 {
@@ -1198,26 +1174,8 @@ fn js_loop(mut cx: Rt) -> u8 {
                             break
                         }
                         sp -= 1
-                        if code[pc] == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
-                            pc += if t == 1 { 2 } else { 1 + code[pc + 1].to_u64() }
-                        } else {
-                            s[sp] = mk_bool(t == 1)
-                            sp += 1
-                        }
-                    },
-                    XOP_v_lt_1 => {
-                        let a = s[sp - 1]
-                        let b = s[x_var(ap, bp, code[pc])]
-                        pc += 2
-                        let t = lt_fast(a, b)
-                        if t == 2 {
-                            s[sp] = b
-                            sp += 1
-                            break
-                        }
-                        sp -= 1
-                        if code[pc] == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
-                            pc += if t == 1 { 2 } else { 1 + code[pc + 1].to_u64() }
+                        if w_u8(w, 2) == OP_if_false8 && (t == 1 || w_u8(w, 3) < 128) {
+                            pc += if t == 1 { 2 } else { 1 + w_u8(w, 3).to_u64() }
                         } else {
                             s[sp] = mk_bool(t == 1)
                             sp += 1
@@ -1225,20 +1183,8 @@ fn js_loop(mut cx: Rt) -> u8 {
                     },
                     XOP_v_add => {
                         let a = s[sp - 1]
-                        let b = s[x_var(ap, bp, code[pc])]
+                        let b = s[x_var(ap, bp, w_u8(w, 1))]
                         pc += 1
-                        let r = add_fast(a, b)
-                        if r.is_uninit() {
-                            s[sp] = b
-                            sp += 1
-                            break
-                        }
-                        s[sp - 1] = r
-                    },
-                    XOP_v_add_1 => {
-                        let a = s[sp - 1]
-                        let b = s[x_var(ap, bp, code[pc])]
-                        pc += 2
                         let r = add_fast(a, b)
                         if r.is_uninit() {
                             s[sp] = b
@@ -1249,7 +1195,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                     },
                     XOP_v_sub => {
                         let a = s[sp - 1]
-                        let b = s[x_var(ap, bp, code[pc])]
+                        let b = s[x_var(ap, bp, w_u8(w, 1))]
                         pc += 1
                         let r = sub_fast(a, b)
                         if r.is_uninit() {
@@ -1259,11 +1205,11 @@ fn js_loop(mut cx: Rt) -> u8 {
                         }
                         s[sp - 1] = r
                     },
-                    XOP_v_sub_1 => {
+                    XOP_v_mul => {
                         let a = s[sp - 1]
-                        let b = s[x_var(ap, bp, code[pc])]
-                        pc += 2
-                        let r = sub_fast(a, b)
+                        let b = s[x_var(ap, bp, w_u8(w, 1))]
+                        pc += 1
+                        let r = mul_fast(a, b)
                         if r.is_uninit() {
                             s[sp] = b
                             sp += 1
@@ -1272,37 +1218,9 @@ fn js_loop(mut cx: Rt) -> u8 {
                         s[sp - 1] = r
                     },
                     XOP_v_v_el => {
-                        let a = s[x_var(ap, bp, code[pc])]
-                        let b = s[x_var(ap, bp, code[pc + 1])]
+                        let a = s[x_var(ap, bp, w_u8(w, 1))]
+                        let b = s[x_var(ap, bp, w_u8(w, 2))]
                         pc += 2
-                        let v = get_el_fast(cx, a, b)
-                        if v.is_uninit() {
-                            s[sp] = a
-                            s[sp + 1] = b
-                            sp += 2
-                            break
-                        }
-                        s[sp] = v
-                        sp += 1
-                    },
-                    XOP_v_v_el_1 => {
-                        let a = s[x_var(ap, bp, code[pc])]
-                        let b = s[x_var(ap, bp, code[pc + 1])]
-                        pc += 3
-                        let v = get_el_fast(cx, a, b)
-                        if v.is_uninit() {
-                            s[sp] = a
-                            s[sp + 1] = b
-                            sp += 2
-                            break
-                        }
-                        s[sp] = v
-                        sp += 1
-                    },
-                    XOP_v_v_el_2 => {
-                        let a = s[x_var(ap, bp, code[pc])]
-                        let b = s[x_var(ap, bp, code[pc + 1])]
-                        pc += 4
                         let v = get_el_fast(cx, a, b)
                         if v.is_uninit() {
                             s[sp] = a
@@ -1314,8 +1232,8 @@ fn js_loop(mut cx: Rt) -> u8 {
                         sp += 1
                     },
                     XOP_v_v_lt => {
-                        let a = s[x_var(ap, bp, code[pc])]
-                        let b = s[x_var(ap, bp, code[pc + 1])]
+                        let a = s[x_var(ap, bp, w_u8(w, 1))]
+                        let b = s[x_var(ap, bp, w_u8(w, 2))]
                         pc += 2
                         let t = lt_fast(a, b)
                         if t == 2 {
@@ -1324,52 +1242,16 @@ fn js_loop(mut cx: Rt) -> u8 {
                             sp += 2
                             break
                         }
-                        if code[pc] == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
-                            pc += if t == 1 { 2 } else { 1 + code[pc + 1].to_u64() }
-                        } else {
-                            s[sp] = mk_bool(t == 1)
-                            sp += 1
-                        }
-                    },
-                    XOP_v_v_lt_1 => {
-                        let a = s[x_var(ap, bp, code[pc])]
-                        let b = s[x_var(ap, bp, code[pc + 1])]
-                        pc += 3
-                        let t = lt_fast(a, b)
-                        if t == 2 {
-                            s[sp] = a
-                            s[sp + 1] = b
-                            sp += 2
-                            break
-                        }
-                        if code[pc] == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
-                            pc += if t == 1 { 2 } else { 1 + code[pc + 1].to_u64() }
-                        } else {
-                            s[sp] = mk_bool(t == 1)
-                            sp += 1
-                        }
-                    },
-                    XOP_v_v_lt_2 => {
-                        let a = s[x_var(ap, bp, code[pc])]
-                        let b = s[x_var(ap, bp, code[pc + 1])]
-                        pc += 4
-                        let t = lt_fast(a, b)
-                        if t == 2 {
-                            s[sp] = a
-                            s[sp + 1] = b
-                            sp += 2
-                            break
-                        }
-                        if code[pc] == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
-                            pc += if t == 1 { 2 } else { 1 + code[pc + 1].to_u64() }
+                        if w_u8(w, 3) == OP_if_false8 && (t == 1 || w_u8(w, 4) < 128) {
+                            pc += if t == 1 { 2 } else { 1 + w_u8(w, 4).to_u64() }
                         } else {
                             s[sp] = mk_bool(t == 1)
                             sp += 1
                         }
                     },
                     XOP_v_k_lt => {
-                        let a = s[x_var(ap, bp, code[pc])]
-                        let b = mk_int(op_i8(code, pc + 1))
+                        let a = s[x_var(ap, bp, w_u8(w, 1))]
+                        let b = mk_int(w_i8(w, 2))
                         pc += 2
                         let t = lt_fast(a, b)
                         if t == 2 {
@@ -1378,88 +1260,16 @@ fn js_loop(mut cx: Rt) -> u8 {
                             sp += 2
                             break
                         }
-                        if code[pc] == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
-                            pc += if t == 1 { 2 } else { 1 + code[pc + 1].to_u64() }
-                        } else {
-                            s[sp] = mk_bool(t == 1)
-                            sp += 1
-                        }
-                    },
-                    XOP_v_k_lt_1 => {
-                        let a = s[x_var(ap, bp, code[pc])]
-                        let b = mk_int(op_i8(code, pc + 1))
-                        pc += 3
-                        let t = lt_fast(a, b)
-                        if t == 2 {
-                            s[sp] = a
-                            s[sp + 1] = b
-                            sp += 2
-                            break
-                        }
-                        if code[pc] == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
-                            pc += if t == 1 { 2 } else { 1 + code[pc + 1].to_u64() }
-                        } else {
-                            s[sp] = mk_bool(t == 1)
-                            sp += 1
-                        }
-                    },
-                    XOP_v_k_lt_2 => {
-                        let a = s[x_var(ap, bp, code[pc])]
-                        let b = mk_int(op_i8(code, pc + 1))
-                        pc += 4
-                        let t = lt_fast(a, b)
-                        if t == 2 {
-                            s[sp] = a
-                            s[sp + 1] = b
-                            sp += 2
-                            break
-                        }
-                        if code[pc] == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
-                            pc += if t == 1 { 2 } else { 1 + code[pc + 1].to_u64() }
-                        } else {
-                            s[sp] = mk_bool(t == 1)
-                            sp += 1
-                        }
-                    },
-                    XOP_v_k16_lt => {
-                        let a = s[x_var(ap, bp, code[pc])]
-                        let b = mk_int(op_u16(code, pc + 1).to_u16().to_i16().to_i32())
-                        pc += 4
-                        let t = lt_fast(a, b)
-                        if t == 2 {
-                            s[sp] = a
-                            s[sp + 1] = b
-                            sp += 2
-                            break
-                        }
-                        if code[pc] == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
-                            pc += if t == 1 { 2 } else { 1 + code[pc + 1].to_u64() }
-                        } else {
-                            s[sp] = mk_bool(t == 1)
-                            sp += 1
-                        }
-                    },
-                    XOP_v_k16_lt_1 => {
-                        let a = s[x_var(ap, bp, code[pc])]
-                        let b = mk_int(op_u16(code, pc + 1).to_u16().to_i16().to_i32())
-                        pc += 5
-                        let t = lt_fast(a, b)
-                        if t == 2 {
-                            s[sp] = a
-                            s[sp + 1] = b
-                            sp += 2
-                            break
-                        }
-                        if code[pc] == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
-                            pc += if t == 1 { 2 } else { 1 + code[pc + 1].to_u64() }
+                        if w_u8(w, 3) == OP_if_false8 && (t == 1 || w_u8(w, 4) < 128) {
+                            pc += if t == 1 { 2 } else { 1 + w_u8(w, 4).to_u64() }
                         } else {
                             s[sp] = mk_bool(t == 1)
                             sp += 1
                         }
                     },
                     XOP_v_k32_lt => {
-                        let a = s[x_var(ap, bp, code[pc])]
-                        let b = mk_int(op_u32(code, pc + 1).to_i32())
+                        let a = s[x_var(ap, bp, w_u8(w, 1))]
+                        let b = mk_int(w_u32(w, 2).to_i32())
                         pc += 6
                         let t = lt_fast(a, b)
                         if t == 2 {
@@ -1468,17 +1278,17 @@ fn js_loop(mut cx: Rt) -> u8 {
                             sp += 2
                             break
                         }
-                        if code[pc] == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
+                        if w_u8(w, 7) == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
                             pc += if t == 1 { 2 } else { 1 + code[pc + 1].to_u64() }
                         } else {
                             s[sp] = mk_bool(t == 1)
                             sp += 1
                         }
                     },
-                    XOP_v_k32_lt_1 => {
-                        let a = s[x_var(ap, bp, code[pc])]
-                        let b = mk_int(op_u32(code, pc + 1).to_i32())
-                        pc += 7
+                    XOP_v_k16_lt => {
+                        let a = s[x_var(ap, bp, w_u8(w, 1))]
+                        let b = mk_int(w_u16(w, 2).to_u16().to_i16().to_i32())
+                        pc += 4
                         let t = lt_fast(a, b)
                         if t == 2 {
                             s[sp] = a
@@ -1486,8 +1296,8 @@ fn js_loop(mut cx: Rt) -> u8 {
                             sp += 2
                             break
                         }
-                        if code[pc] == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
-                            pc += if t == 1 { 2 } else { 1 + code[pc + 1].to_u64() }
+                        if w_u8(w, 5) == OP_if_false8 && (t == 1 || w_u8(w, 6) < 128) {
+                            pc += if t == 1 { 2 } else { 1 + w_u8(w, 6).to_u64() }
                         } else {
                             s[sp] = mk_bool(t == 1)
                             sp += 1
@@ -1495,7 +1305,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                     },
                     XOP_k_lt => {
                         let a = s[sp - 1]
-                        let b = mk_int(op_i8(code, pc))
+                        let b = mk_int(w_i8(w, 1))
                         pc += 1
                         let t = lt_fast(a, b)
                         if t == 2 {
@@ -1504,16 +1314,16 @@ fn js_loop(mut cx: Rt) -> u8 {
                             break
                         }
                         sp -= 1
-                        if code[pc] == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
-                            pc += if t == 1 { 2 } else { 1 + code[pc + 1].to_u64() }
+                        if w_u8(w, 2) == OP_if_false8 && (t == 1 || w_u8(w, 3) < 128) {
+                            pc += if t == 1 { 2 } else { 1 + w_u8(w, 3).to_u64() }
                         } else {
                             s[sp] = mk_bool(t == 1)
                             sp += 1
                         }
                     },
-                    XOP_k_lt_1 => {
+                    XOP_k_lt_3 => {
                         let a = s[sp - 1]
-                        let b = mk_int(op_i8(code, pc))
+                        let b = mk_int(w_i8(w, 1))
                         pc += 2
                         let t = lt_fast(a, b)
                         if t == 2 {
@@ -1522,8 +1332,8 @@ fn js_loop(mut cx: Rt) -> u8 {
                             break
                         }
                         sp -= 1
-                        if code[pc] == OP_if_false8 && (t == 1 || code[pc + 1] < 128) {
-                            pc += if t == 1 { 2 } else { 1 + code[pc + 1].to_u64() }
+                        if w_u8(w, 3) == OP_if_false8 && (t == 1 || w_u8(w, 4) < 128) {
+                            pc += if t == 1 { 2 } else { 1 + w_u8(w, 4).to_u64() }
                         } else {
                             s[sp] = mk_bool(t == 1)
                             sp += 1
@@ -1531,7 +1341,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                     },
                     XOP_k_add => {
                         let a = s[sp - 1]
-                        let b = mk_int(op_i8(code, pc))
+                        let b = mk_int(w_i8(w, 1))
                         pc += 1
                         let r = add_fast(a, b)
                         if r.is_uninit() {
@@ -1541,9 +1351,9 @@ fn js_loop(mut cx: Rt) -> u8 {
                         }
                         s[sp - 1] = r
                     },
-                    XOP_k_add_1 => {
+                    XOP_k_add_3 => {
                         let a = s[sp - 1]
-                        let b = mk_int(op_i8(code, pc))
+                        let b = mk_int(w_i8(w, 1))
                         pc += 2
                         let r = add_fast(a, b)
                         if r.is_uninit() {
@@ -1555,7 +1365,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                     },
                     XOP_k_sub => {
                         let a = s[sp - 1]
-                        let b = mk_int(op_i8(code, pc))
+                        let b = mk_int(w_i8(w, 1))
                         pc += 1
                         let r = sub_fast(a, b)
                         if r.is_uninit() {
@@ -1565,9 +1375,9 @@ fn js_loop(mut cx: Rt) -> u8 {
                         }
                         s[sp - 1] = r
                     },
-                    XOP_k_sub_1 => {
+                    XOP_k_sub_3 => {
                         let a = s[sp - 1]
-                        let b = mk_int(op_i8(code, pc))
+                        let b = mk_int(w_i8(w, 1))
                         pc += 2
                         let r = sub_fast(a, b)
                         if r.is_uninit() {
@@ -1577,9 +1387,33 @@ fn js_loop(mut cx: Rt) -> u8 {
                         }
                         s[sp - 1] = r
                     },
+                    XOP_k_mul => {
+                        let a = s[sp - 1]
+                        let b = mk_int(w_i8(w, 1))
+                        pc += 1
+                        let r = mul_fast(a, b)
+                        if r.is_uninit() {
+                            s[sp] = b
+                            sp += 1
+                            break
+                        }
+                        s[sp - 1] = r
+                    },
+                    XOP_k_mul_3 => {
+                        let a = s[sp - 1]
+                        let b = mk_int(w_i8(w, 1))
+                        pc += 2
+                        let r = mul_fast(a, b)
+                        if r.is_uninit() {
+                            s[sp] = b
+                            sp += 1
+                            break
+                        }
+                        s[sp - 1] = r
+                    },
                     XOP_k_mod => {
                         let a = s[sp - 1]
-                        let b = mk_int(op_i8(code, pc))
+                        let b = mk_int(w_i8(w, 1))
                         pc += 1
                         let r = mod_fast(a, b)
                         if r.is_uninit() {
@@ -1589,9 +1423,9 @@ fn js_loop(mut cx: Rt) -> u8 {
                         }
                         s[sp - 1] = r
                     },
-                    XOP_k_mod_1 => {
+                    XOP_k_mod_3 => {
                         let a = s[sp - 1]
-                        let b = mk_int(op_i8(code, pc))
+                        let b = mk_int(w_i8(w, 1))
                         pc += 2
                         let r = mod_fast(a, b)
                         if r.is_uninit() {
@@ -1603,7 +1437,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                     },
                     XOP_k_and => {
                         let a = s[sp - 1]
-                        let b = mk_int(op_i8(code, pc))
+                        let b = mk_int(w_i8(w, 1))
                         pc += 1
                         let r = and_fast(a, b)
                         if r.is_uninit() {
@@ -1613,9 +1447,9 @@ fn js_loop(mut cx: Rt) -> u8 {
                         }
                         s[sp - 1] = r
                     },
-                    XOP_k_and_1 => {
+                    XOP_k_and_3 => {
                         let a = s[sp - 1]
-                        let b = mk_int(op_i8(code, pc))
+                        let b = mk_int(w_i8(w, 1))
                         pc += 2
                         let r = and_fast(a, b)
                         if r.is_uninit() {
@@ -1625,10 +1459,34 @@ fn js_loop(mut cx: Rt) -> u8 {
                         }
                         s[sp - 1] = r
                     },
+                    XOP_k_sar => {
+                        let a = s[sp - 1]
+                        let b = mk_int(w_i8(w, 1))
+                        pc += 1
+                        let r = sar_fast(a, b)
+                        if r.is_uninit() {
+                            s[sp] = b
+                            sp += 1
+                            break
+                        }
+                        s[sp - 1] = r
+                    },
+                    XOP_k_sar_3 => {
+                        let a = s[sp - 1]
+                        let b = mk_int(w_i8(w, 1))
+                        pc += 2
+                        let r = sar_fast(a, b)
+                        if r.is_uninit() {
+                            s[sp] = b
+                            sp += 1
+                            break
+                        }
+                        s[sp - 1] = r
+                    },
                     XOP_k16_and => {
                         let a = s[sp - 1]
-                        let b = mk_int(op_u16(code, pc).to_u16().to_i16().to_i32())
-                        pc += 3
+                        let b = mk_int(w_u16(w, 1).to_u16().to_i16().to_i32())
+                        pc += 2
                         let r = and_fast(a, b)
                         if r.is_uninit() {
                             s[sp] = b
@@ -1637,6 +1495,85 @@ fn js_loop(mut cx: Rt) -> u8 {
                         }
                         s[sp - 1] = r
                     },
+                    XOP_inc => {
+                        let at = bp + w_u8(w, 1).to_u64()
+                        let a = s[at]
+                        let r = add_fast(a, mk_int(1))
+                        if r.is_uninit() {
+                            s[sp] = a
+                            sp += 1
+                            pc += 1
+                            break
+                        }
+                        s[at] = r
+                        pc += 3
+                        // The end of most loops.
+                        if w_u8(w, 4) == OP_goto8 {
+                            let d = w_i8(w, 5)
+                            pc += 1 + d.to_i64().to_u64()
+                            if d < 0 {
+                                cx.ticks -= 1
+                                if cx.ticks == 0 {
+                                    op = 0
+                                    break
+                                }
+                            }
+                        }
+                    },
+                    XOP_inc_2 => {
+                        let at = bp + w_u8(w, 1).to_u64()
+                        let a = s[at]
+                        let r = add_fast(a, mk_int(1))
+                        if r.is_uninit() {
+                            s[sp] = a
+                            sp += 1
+                            pc += 2
+                            break
+                        }
+                        s[at] = r
+                        pc += 5
+                        // The end of most loops.
+                        if w_u8(w, 6) == OP_goto8 {
+                            let d = w_i8(w, 7)
+                            pc += 1 + d.to_i64().to_u64()
+                            if d < 0 {
+                                cx.ticks -= 1
+                                if cx.ticks == 0 {
+                                    op = 0
+                                    break
+                                }
+                            }
+                        }
+                    },
+                    XOP_inc_3 => {
+                        let at = bp + w_u8(w, 1).to_u64()
+                        let a = s[at]
+                        let r = add_fast(a, mk_int(1))
+                        if r.is_uninit() {
+                            s[sp] = a
+                            sp += 1
+                            pc += 3
+                            break
+                        }
+                        s[at] = r
+                        pc += 7
+                        // The end of most loops.
+                        if code[pc] == OP_goto8 {
+                            let d = op_i8(code, pc + 1)
+                            pc += 1 + d.to_i64().to_u64()
+                            if d < 0 {
+                                cx.ticks -= 1
+                                if cx.ticks == 0 {
+                                    op = 0
+                                    break
+                                }
+                            }
+                        }
+                    },
+                    XOP_skip_1 => {},
+                    XOP_skip_2 => { pc += 1 },
+                    XOP_skip_3 => { pc += 2 },
+                    XOP_skip_4 => { pc += 3 },
                     OP_push_this => {
                         let v = cx.frames[cx.frames.len() - 1].this
                         if !v.is_obj() { break }
@@ -1644,7 +1581,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                         sp += 1
                     },
                     // The unused numbers too: with 256 cases the jump needs no range check.
-                    0 | XOP_slow | 3 | 4 | 5 | 12 | 13 | 16 | 18 | 20 | 23 | 24 | 25 | 26 | 28 | 29 | 30 | 31 | 32 | 33 | 35 | 37 | 38 | 39 | 42 | 43 | 44 | 45 | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 59 | 60 | 64 | 65 | 66 | 69 | 71 | 72 | 133 | 134 | 135 | 136 | 137 | 149 | 150 | 151 | 157 | 165 | 166 | 175 | 176 | 177 | 178 | 179 | 180 | 181 | 182 | 195 | 208 | 209 | 250 | 251 | 252 | 253 | 254 => { break },
+                    0 | XOP_slow | 3 | 4 | 5 | 12 | 13 | 16 | 18 | 20 | 23 | 24 | 25 | 26 | 28 | 29 | 30 | 31 | 32 | 33 | 35 | 37 | 38 | 39 | 42 | 43 | 44 | 45 | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 59 | 60 | 64 | 65 | 66 | 69 | 71 | 72 | 78 | 79 | 80 | 81 | 82 | 83 | 84 | 137 | 149 | 150 | 151 | 157 | 165 | 166 | 175 | 176 | 177 | 178 | 179 | 180 | 181 | 182 | 195 | 208 | 209 | 250 | 251 | 252 | 253 | 254 => { break },
                 }
             }
             if below != 0 {

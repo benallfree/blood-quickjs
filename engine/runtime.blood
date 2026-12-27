@@ -322,7 +322,8 @@ pub struct Rt {
     pub funcs: Vec<FuncB> = []
     pub funcs_free: Vec<u32> = []
     pub code: Vec<u8> = []
-    /// What `js_loop` runs: `code` with the opcodes that `quicken` puts in, at the same offsets.
+    /// What `js_loop` runs: `code` with the opcodes that `quicken` puts in, at the same offsets, and
+    /// 8 more bytes.
     pub xcode: Vec<u8> = []
     /// Inline caches of property accesses, by the operand of their opcodes in `xcode`.
     pub ics: Vec<Ic> = []
