@@ -14,7 +14,3 @@ pub fn js_new_suppressed_error(mut cx: Rt, error: Val, _suppressed: Val) -> Val 
 pub const NF_CREATE_ARRAY_ITERATOR: u32 = 0xffff_0001
 pub const NF_ARRAY_ITERATOR_NEXT: u32 = 0xffff_0002
 pub const JS_ITERATOR_KIND_VALUE: i32 = 1
-/// A RegExp object of compiled `bytecode`.
-pub fn js_new_regexp(mut cx: Rt, _pattern: Val, _bytecode: Val) -> Val needs { Host } fails { Throw } {
-    fail cx.internal_error("js_new_regexp is not implemented")
-}
