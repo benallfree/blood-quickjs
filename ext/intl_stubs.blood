@@ -3,8 +3,6 @@ namespace intl
 // Stubs of files that do not exist yet. Delete each pair when the real one lands.
 fn todo(mut cx: js.Rt) -> js.Throw { cx.internal_error("not implemented") }
 
-pub fn js_add_locale(mut _cx: js.Rt, _intl_obj: js.Val) {}
-pub fn locale_call(mut cx: js.Rt, _i: u32, _this: js.Val, _args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
 pub fn js_add_numberformat(mut _cx: js.Rt, _intl_obj: js.Val) {}
 pub fn numberformat_call(mut cx: js.Rt, _i: u32, _this: js.Val, _args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
 pub fn js_add_pluralrules(mut _cx: js.Rt, _intl_obj: js.Val) {}
@@ -13,6 +11,3 @@ pub fn js_add_relativetimeformat(mut _cx: js.Rt, _intl_obj: js.Val) {}
 pub fn relativetimeformat_call(mut cx: js.Rt, _i: u32, _this: js.Val, _args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
 pub fn js_add_durationformat(mut _cx: js.Rt, _intl_obj: js.Val) {}
 pub fn durationformat_call(mut cx: js.Rt, _i: u32, _this: js.Val, _args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-
-/// The locale of an `Intl.Locale` object as a string value, or undefined for any other value.
-pub fn js_locale_get_locale_string(mut _cx: js.Rt, _v: js.Val) -> js.Val { js.UNDEFINED }
