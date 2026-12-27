@@ -1,0 +1,65 @@
+namespace js
+
+/// A queued call of a native function.
+pub struct Job {
+    pub id: u32 = 0
+    pub realm: u32 = 0
+    pub args: Vec<Val> = []
+}
+/// Pending jobs: `run` from `head` on, then `queue`.
+pub struct JobExt {
+    pub run: Vec<Job> = []
+    pub head: u64 = 0
+    pub queue: Vec<Job> = []
+}
+
+/// Queues a call of the native function `id` with `args`, in the current realm.
+pub fn js_enqueue_job(mut cx: Rt, id: u32, args: [Val]) {
+    let v = Vec.with_capacity<Val>(args.len())
+    for a in args { v.push(a) }
+    cx.alloc += 48 + args.len() * 8
+    let realm = cx.realm
+    cx.ext.job.queue.push(Job { id, realm, args: move v })
+}
+/// Number of jobs waiting to run.
+pub fn js_pending_job_count(cx: Rt) -> u64 { cx.ext.job.run.len() - cx.ext.job.head + cx.ext.job.queue.len() }
+pub fn js_is_job_pending(cx: Rt) -> bool { js_pending_job_count(cx) > 0 }
+
+/// Runs the next pending job. False: there was none. An exception is the job's own; the jobs
+/// after it can still run.
+pub fn js_execute_pending_job(mut cx: Rt) -> bool needs { Host } fails { Throw } {
+    if cx.ext.job.head == cx.ext.job.run.len() {
+        if cx.ext.job.queue.len() == 0 { return false }
+        cx.ext.job.run = std.mem.replace(mut cx.ext.job.queue, [])
+        cx.ext.job.head = 0
+    }
+    let at = cx.ext.job.head
+    let n = cx.ext.job.run[at].args.len().to_u32()
+    cx.need_stack(n + 16)?
+    let id = cx.ext.job.run[at].id
+    let sp = cx.sp
+    let pc = cx.pc
+    let realm = cx.realm
+    let m = cx.mark()
+    for i in 0..n { cx.stack[sp + i] = cx.ext.job.run[at].args[i] }
+    cx.sp = sp + n
+    cx.realm = cx.ext.job.run[at].realm
+    cx.ext.job.run[at].args = []
+    cx.ext.job.head = at + 1
+    let r = try native_dispatch(mut cx, id, UNDEFINED, Args { base: sp, n })
+    cx.release(m)
+    cx.sp = sp
+    cx.pc = pc
+    cx.realm = realm
+    if r is .Err(_) { fail Throw {} }
+    true
+}
+
+fn gc_mark_jobs(mut cx: Rt) {
+    for i in cx.ext.job.head..cx.ext.job.run.len() {
+        for k in 0..cx.ext.job.run[i].args.len() { gc_mark(mut cx, cx.ext.job.run[i].args[k]) }
+    }
+    for i in 0..cx.ext.job.queue.len() {
+        for k in 0..cx.ext.job.queue[i].args.len() { gc_mark(mut cx, cx.ext.job.queue[i].args[k]) }
+    }
+}

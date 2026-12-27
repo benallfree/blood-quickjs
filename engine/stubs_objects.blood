@@ -13,8 +13,6 @@ pub fn b_symbol_init(mut _cx: Rt) {}
 pub fn b_map_init(mut _cx: Rt) {}
 pub fn b_weakref_init(mut _cx: Rt) {}
 pub fn b_generator_init(mut _cx: Rt) {}
-pub fn b_disposable_stack_init(mut _cx: Rt) {}
-pub fn b_promise_init(mut _cx: Rt) {}
 pub fn b_typed_array_init(mut _cx: Rt) {}
 pub fn b_atomics_init(mut _cx: Rt) {}
 
@@ -23,8 +21,6 @@ pub fn b_iterator_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs
 pub fn b_date_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 pub fn b_reflect_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 pub fn b_map_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
-pub fn b_generator_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
-pub fn b_promise_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 pub fn b_typed_array_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 pub fn b_atomics_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 

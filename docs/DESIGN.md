@@ -35,6 +35,10 @@ What the object fields hold, by class (add a line when you add one):
 | ERROR | | | the stack string |
 | GENERATOR, ASYNC_GENERATOR | saved frame (`Rt.ext.gen.states`) | state | the frame's `CELL_ASYNC`; then the request queue |
 | ASYNC_FUNCTION_RESOLVE, ASYNC_FUNCTION_REJECT | saved frame | | the frame's `CELL_ASYNC` |
+| PROMISE | `PROMISE_*` state | 1: has a handler | the result; then four values for each reaction |
+| PROMISE_RESOLVE_FUNCTION, PROMISE_REJECT_FUNCTION | | | the promise, the shared "already resolved" `CELL_VREF` |
+| ASYNC_FROM_SYNC_ITERATOR | | | the iterator, its `next` |
+| DISPOSABLE_STACK, ASYNC_DISPOSABLE_STACK | 1: disposed | | value, method and hint of each resource |
 | GLOBAL_OBJECT | | | the object that holds the references to variables that are used but not defined |
 
 Array `length` is always property 0 of an array.
@@ -122,6 +126,10 @@ Which form an access gets is decided in one place, `put_short_code` in `compile_
 - `close_loc`, `make_loc_ref` and `make_arg_ref` only name captured variables.
 - `using_dispose` and `using_dispose_async` have no `_ref` form: they name a variable and the one after it, and either may be captured, so they look at whether the slot holds a `CELL_VREF`.
 - `FuncB.captured` lists the captured variables as `vardefs` indexes, in order.
+
+## Jobs
+
+`js_enqueue_job(mut cx, id, args)` queues a call of a native function by number, in the current realm. The embedder runs jobs one at a time with `js_execute_pending_job`, which gives false when there is none and throws what the job throws; `js_pending_job_count` counts them. A promise that the host settles is `js_new_promise_capability(mut cx, UNDEFINED)`: the promise and the two functions to call. `js_promise_state` and `js_promise_result` read it.
 
 ## Host
 

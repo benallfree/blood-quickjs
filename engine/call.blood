@@ -45,6 +45,11 @@ pub fn js_call_at(mut cx: Rt, f: Val, this: Val, nt: Val, n: u32) -> Val needs {
         js_enter(mut cx, f, this, nt, n, FR_ENTRY)?
         return js_exec(mut cx)?
     }
+    if class == CL_PROMISE_RESOLVE_FUNCTION || class == CL_PROMISE_REJECT_FUNCTION {
+        let args: Vec<Val> = []
+        for i in cx.sp - n..cx.sp { args.push(cx.stack[i]) }
+        return js_promise_resolve_func_call(mut cx, f, this, args)?
+    }
     if class == CL_C_FUNCTION || class == CL_C_FUNCTION_DATA { return js_call_native(mut cx, f, this, nt, n)? }
     fail cx.type_error("not a function")
 }

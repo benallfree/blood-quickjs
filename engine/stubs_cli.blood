@@ -2,14 +2,6 @@ namespace js
 
 // Stand-ins for functions of other files. Delete each when the real one lands.
 
-pub const PROMISE_PENDING: i32 = 0
-pub const PROMISE_FULFILLED: i32 = 1
-pub const PROMISE_REJECTED: i32 = 2
-/// `PROMISE_*`, or -1 when `v` is not a promise.
-pub fn js_promise_state(_cx: Rt, _v: Val) -> i32 { -1 }
-pub fn js_promise_result(_cx: Rt, _v: Val) -> Val { UNDEFINED }
-/// Runs the next pending job. False: there was none.
-pub fn js_execute_pending_job(mut _cx: Rt) -> bool needs { Host } fails { Throw } { false }
 pub fn js_detach_array_buffer(mut _cx: Rt, _v: Val) {}
 /// Completes expired `Atomics.waitAsync` calls. Milliseconds to the next one, or -1.
 pub fn js_atomics_poll_waiters(mut _cx: Rt) -> i64 needs { Host } { -1 }

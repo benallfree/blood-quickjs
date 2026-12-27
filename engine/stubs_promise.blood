@@ -1,0 +1,6 @@
+namespace js
+
+// Functions of async.blood, which defines them: delete this file when it lands.
+
+pub fn js_add_intrinsic_async_function(mut _cx: Rt) {}
+pub fn js_add_intrinsic_async_generator(mut _cx: Rt) {}

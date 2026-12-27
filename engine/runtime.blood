@@ -285,6 +285,7 @@ pub struct Ext {
     pub module: ModuleExt = ModuleExt {}
     pub regexp: js.regexp.ReExec = js.regexp.ReExec {}
     pub rejection: RejectionExt = RejectionExt {}
+    pub job: JobExt = JobExt {}
 }
 
 /// Everything one engine owns. Handles are indexes into its pools; 0 is never a valid handle.
