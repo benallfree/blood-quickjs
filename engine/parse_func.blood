@@ -246,7 +246,9 @@ pub fn js_parse_function_decl2(mut cx: Rt, mut s: Parser, func_type: u8, func_ki
     let _ = push_scope(mut cx, mut s)? // enter body scope
     s.fds[fd].body_scope = s.fds[fd].scope_level
 
+    cx.depth += 1 // next_token checks the limit
     js_parse_function_body(mut cx, mut s, func_type, func_kind, func_name, ptr)?
+    cx.depth -= 1
     s.fd = parent
 
     // Reparse identifiers after the function is terminated so that the token is parsed in the

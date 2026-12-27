@@ -39,7 +39,7 @@ test "statements" {
         ("do { let z = 1 } while (z)", "undefined put_loc0 set_loc_uninitialized push_1 put_loc1 get_var if_true8 get_loc0 return"),
     ]
     provide { Host.Null } {
-        for t in table { std.testing.assert_eq(ops(t.0, EVAL_TYPE_GLOBAL), t.1, t.0) }
+        for t in table { std.testing.assert_eq(t.0, ops(t.0, EVAL_TYPE_GLOBAL), t.1) }
     }
 }
 
@@ -52,18 +52,18 @@ test "syntax errors of statements" {
         ("function f(a = 1) { 'use strict' }", "\"use strict\" not allowed in function with default or destructuring parameter"), ("'use strict'; function f(a, a) {}", "duplicate argument names not allowed in this context"), ("while (1", "expecting ')'"),
     ]
     provide { Host.Null } {
-        for t in table { std.testing.assert_eq(ops(t.0, EVAL_TYPE_GLOBAL), t.1, t.0) }
+        for t in table { std.testing.assert_eq(t.0, ops(t.0, EVAL_TYPE_GLOBAL), t.1) }
     }
 }
 
 test "syntax errors of modules" {
     let table: [(str, str); 9] = [
         ("export { a as b, c as b }; var a, c", "duplicate exported name 'b'"), ("import a, { a } from 'x'", "duplicate import binding"), ("export { a }", "exported variable 'a' does not exist"),
-        ("import { default } from 'x'", "could not load module 'x'"), ("export { 'a' }", "string export name only allowed with 'from' clause"), ("import * as eval from 'x'", "invalid import binding"),
+        ("import { default } from 'x'", "could not load module filename 'x'"), ("export { 'a' }", "string export name only allowed with 'from' clause"), ("import * as eval from 'x'", "invalid import binding"),
         ("import { 'a' } from 'x'", "expecting 'as'"), ("export 1", "invalid export syntax"), ("import x from 'y' with { type: 'json', type: 'json' }", "duplicate with key"),
     ]
     provide { Host.Null } {
-        for t in table { std.testing.assert_eq(ops(t.0, EVAL_TYPE_MODULE), t.1, t.0) }
+        for t in table { std.testing.assert_eq(t.0, ops(t.0, EVAL_TYPE_MODULE), t.1) }
     }
 }
 
