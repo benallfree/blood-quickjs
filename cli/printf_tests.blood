@@ -1,0 +1,68 @@
+namespace qjs
+
+priv fn fi(f: str, v: i64) -> str {
+    let b = std.bytes.Bytes.new()
+    format_int(mut b, parse_conv(f), v, f.contains("l"))
+    std.text.from_utf8_lossy(b)
+}
+priv fn ff(f: str, v: f64) -> str {
+    let b = std.bytes.Bytes.new()
+    format_float(mut b, parse_conv(f), v)
+    std.text.from_utf8_lossy(b)
+}
+priv fn fs(f: str, v: str) -> str {
+    let b = std.bytes.Bytes.new()
+    format_str(mut b, parse_conv(f), std.bytes.of_str(v))
+    std.text.from_utf8_lossy(b)
+}
+
+test "printf integers" {
+    assert fi("%d", -5) == "-5"
+    assert fi("%05d", -5) == "-0005"
+    assert fi("%-5d", 5) == "5    "
+    assert fi("%+d", 5) == "+5"
+    assert fi("%.3d", 5) == "005"
+    assert fi("%#x", 255) == "0xff"
+    assert fi("%#X", 255) == "0XFF"
+    assert fi("%#o", 8) == "010"
+    assert fi("%x", -1) == "ffffffff"
+    assert fi("%u", -1) == "4294967295"
+    assert fi("%d", 4294967295) == "-1"
+    assert fi("%lx", -1) == "ffffffffffffffff"
+    assert fi("%ld", -9223372036854775808) == "-9223372036854775808"
+    assert fi("%d", -2147483648) == "-2147483648"
+    assert fi("%.0d", 0) == ""
+}
+test "printf strings" {
+    assert fs("%s", "abc") == "abc"
+    assert fs("%5s", "abc") == "  abc"
+    assert fs("%-5s|", "abc") == "abc  "
+    assert fs("%.2s", "abc") == "ab"
+}
+test "printf hexadecimal and special floats" {
+    assert ff("%a", 1.0) == "0x1p+0"
+    assert ff("%a", 0.5) == "0x1p-1"
+    assert ff("%a", 3.14) == "0x1.91eb851eb851fp+1"
+    assert ff("%.2a", 3.14) == "0x1.92p+1"
+    assert ff("%a", 0.0) == "0x0p+0"
+    assert ff("%5f", 1.0 / 0.0) == "  inf"
+    assert ff("%F", -1.0 / 0.0) == "-INF"
+    assert ff("%f", 0.0 / 0.0) == "nan"
+}
+test "printf decimal floats" {
+    assert ff("%f", 1.5) == "1.500000"
+    assert ff("%.0f", 2.5) == "2"
+    assert ff("%8.2f", -3.14159) == "   -3.14"
+    assert ff("%08.2f", -3.14159) == "-0003.14"
+    assert ff("%f", 1e22) == "10000000000000000000000.000000"
+    assert ff("%e", 12345.678) == "1.234568e+04"
+    assert ff("%.0e", 0.00015) == "1e-04"
+    assert ff("%e", 0.0) == "0.000000e+00"
+    assert ff("%g", 0.0001) == "0.0001"
+    assert ff("%g", 0.00001) == "1e-05"
+    assert ff("%g", 100000.0) == "100000"
+    assert ff("%g", 1000000.0) == "1e+06"
+    assert ff("%G", 1e-10) == "1E-10"
+    assert ff("%g", 3.14159265) == "3.14159"
+    assert ff("%#g", 1.0) == "1.00000"
+}
