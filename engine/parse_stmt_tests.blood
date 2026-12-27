@@ -75,3 +75,9 @@ test "nesting too deep is an error, not a trap" {
         std.testing.assert_eq("depth", ops(f, EVAL_TYPE_GLOBAL), "stack overflow")
     }
 }
+
+test "a long chain of else if" {
+    let src = std.text.repeat("if (a) b; else ", 2000)
+    src.push("c")
+    provide { Host.Null } { assert ops(src, EVAL_TYPE_GLOBAL).ends_with("get_loc0 return") }
+}

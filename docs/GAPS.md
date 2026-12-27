@@ -4,3 +4,5 @@
 - Math: `sin`, `tan`, `acosh` and others differ from the macOS C library by at most 2 units in the last place.
 - `expecting '..'` syntax errors for keyword tokens print a broken byte in C (marked unfinished there) and `U+FFFD` here.
 - Locale callbacks (`JS_SetLocaleCallbacks`) are not ported.
+- A module that cannot be read gives "could not load module filename '..'", the message of the C `qjs` loader; the C engine without a loader says "could not load module '..'".
+- Modules with `type: "bytes"` come from `Host.module_source`, which is a `str`: only UTF-8 files are exact.
