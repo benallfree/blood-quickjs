@@ -1620,6 +1620,19 @@ fn js_loop(mut cx: Rt) -> u8 {
                         if cx.alloc <= cx.gc_threshold { continue }
                         op = 0
                     }
+                } else if cx.objs[h].class == CL_C_FUNCTION {
+                    let at = sp - n
+                    let tmp = cx.frames[cx.frames.len() - 1].tmp
+                    cx.tmp.truncate(tmp.to_u64())
+                    let r = native_leaf(mut cx, h, if below == 2 { s[at - 2] } else { UNDEFINED }, if n > 0 { s[at] } else { UNDEFINED }, if n > 1 { s[at + 1] } else { UNDEFINED }, n)
+                    if !r.is_uninit() {
+                        pc += skip
+                        sp = at - below
+                        s[sp] = r
+                        sp += 1
+                        if cx.alloc <= cx.gc_threshold { continue }
+                        op = 0
+                    }
                 }
             } else if op == OP_return || op == OP_return_undef {
                 let top = cx.frames.len() - 1
