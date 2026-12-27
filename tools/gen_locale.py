@@ -10,6 +10,7 @@ import json, os, subprocess, sys, tempfile
 DUMP = r'''
 #include <stdio.h>
 #include "intl_private.h"
+#include "../temporal/timezone.h"
 static void s(const char *p, int n) {
     int i;
     if (!p) { printf("null"); return; }
@@ -110,6 +111,13 @@ int main(void) {
         printf("%s[", i ? "," : ""); z(script_dir_tab[i].script); printf(",\"%d\"]", script_dir_tab[i].dir);
     }
     printf("]");
+    printf(",\n\"zones\": [");
+    for (i = 0; i < ti_tz_zone_count; i++) { if (i) putchar(','); z(ti_tz_zone_data[i].canonical_name); }
+    printf("],\n\"zone_regions\": [");
+    for (i = 0; i < ti_tz_region_count; i++) {
+        printf("%s[", i ? "," : ""); z(ti_tz_region_tab[i].region); putchar(','); z(ti_tz_region_tab[i].zones); putchar(']');
+    }
+    printf("]");
     TAB(intl_supported_currencies, intl_supported_currencies_count);
     printf("}\n");
     return 0;
@@ -151,7 +159,8 @@ def main():
         exe = os.path.join(d, 'dump')
         subprocess.run(['cc', '-O0', '-w', '-I' + src, '-DDAYPERIODS=5',
                         '-DCODES=%d' % count('currency_code_tab'), '-DSYMS=%d' % count('currency_sym_tab'),
-                        c, os.path.join(src, 'locale-data.c'), '-o', exe], check=True)
+                        c, os.path.join(src, 'locale-data.c'),
+                        os.path.join(src, '../temporal/tzdata_generated.c'), '-o', exe], check=True)
         raw = subprocess.run([exe], check=True, capture_output=True).stdout
     t = json.loads(raw.decode('utf-8'))
     assert b'|' not in raw and b'~' not in raw
@@ -249,6 +258,8 @@ def main():
     text_const('NU_PREF', table(t['nu_pref_tab']), 'Numbering systems by locale.')
     text_const('WEEK_DATA', table(t['weeks']), 'First day, weekend start and weekend end by region.')
     text_const('SCRIPT_DIR', table(sorted(t['scripts'])), '1: right to left.')
+    text_const('TIME_ZONES', ' '.join(t['zones']), 'Names of the zones with data, separated by spaces.')
+    text_const('REGION_ZONE', table(t['zone_regions']), 'The first zone of each region: Intl.Locale.prototype.getTimeZones returns only that one in C.')
     # Display names: `LOCALE` rows of offsets, each list `~code|name~code|name~`, first entry wins.
     dn = ''
     at = []

@@ -1,0 +1,15 @@
+namespace intl
+
+test "canonical locales" {
+    assert canonicalize_locale("CMN-hans") == "zh-Hans"
+    assert canonicalize_locale("sh") == "sr-Latn"
+    assert canonicalize_locale("az-armn-su") == "az-Armn-AM"
+    assert canonicalize_locale("ja-Latn-hepburn-heploc") == "ja-Latn-alalc97"
+    assert canonicalize_locale("de-1996-1901") == "de-1901-1996"
+    assert canonicalize_locale("en-u-kn-true-ca-islamicc-t-iw-latn-m0-names") == "en-t-he-latn-m0-prprname-u-kn-ca-islamic-civil"
+    assert canonicalize_locale("art-lojban-fonipa") == "jbo-fonipa"
+    for t in ["", "e", "abcd", "en-", "en-u", "en-a-bb-a-cc", "en-1996-1996", "i-klingon", "en-t-m0", "en_US", "en-é"] { assert !is_wellformed_language_tag(t) }
+    for t in ["en", "de-1996", "en-x-a", "en-u-1a", "en-t-de-latn-de-1996-m0-true"] { assert is_wellformed_language_tag(t) }
+    assert (js_intl_locale_get_unicode_key("en-u-ca-islamic-civil-nu-arab", "ca") ?? "") == "islamic-civil"
+    assert js_intl_locale_get_unicode_key("en-u-nu-native", "nu").is_none()
+}

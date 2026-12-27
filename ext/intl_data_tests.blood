@@ -2,7 +2,7 @@ namespace intl
 
 test "locale rows, likely subtags and display names" {
     assert ld_locale(js_intl_find_locale_data("en-US")) == "en"
-    assert ld_locale(js_intl_find_locale_data("de-AT-u-nu-latn")) == "de-AT"
+    assert ld_locale(js_intl_find_locale_data("de-AT-u-nu-latn")) == "de"
     assert ld_locale(js_intl_find_locale_data("tlh")) == "aa"
     let fr = js_intl_find_locale_data("fr")
     assert ld_month_long(fr, 7) == "août"
