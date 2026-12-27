@@ -1,21 +1,8 @@
 namespace js
 
-/// A realm with only the prototypes the kernel tests need.
 priv fn test_rt() -> Rt {
-    let cx = Rt.bare()
-    cx.realms.push(Realm {})
-    cx.realm = 1
-    cx.realms[1].class_proto = Vec.filled<Val>(CL_INIT_COUNT.to_u64(), NULL)
-    let op = js_new_object_proto(mut cx, NULL)
-    cx.realms[1].class_proto[CL_OBJECT] = op
-    let fp = js_new_object_proto(mut cx, op)
-    cx.realms[1].function_proto = fp
-    cx.realms[1].class_proto[CL_BYTECODE_FUNCTION] = fp
-    let ap = js_new_array(mut cx)
-    cx.realms[1].array_shape = 0
-    cx.realms[1].class_proto[CL_ARRAY] = ap
-    cx.realms[1].global_obj = js_new_object(mut cx)
-    cx.tmp.clear()
+    let cx = js_new_runtime()
+    let _ = js_new_context(mut cx)
     cx
 }
 
@@ -93,9 +80,8 @@ priv fn run_slice(src: str) -> str {
             for i in 1u32..=2 {
                 let n = if i == 1 { "apply" } else { "raise" }
                 let f = js_new_host_function(mut cx, i, n, 1)
-                let g = cx.realms[1].global_obj.payload()
                 let a = cx.atom(n)
-                add_property(mut cx, g, a, PF_C_W_E, f)
+                js_init_property(mut cx, cx.realms[1].global_obj, a, f, PF_C_W_E)
             }
             cx.tmp.clear()
             let r = try {

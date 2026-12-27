@@ -19,9 +19,3 @@ pub fn js_async_function_call(mut cx: Rt, _func: Val, _this: Val, _args: [Val]) 
 pub fn js_parse_json2(mut cx: Rt, _src: str, _filename: str, _ext: bool) -> Val fails { Throw } {
     fail cx.internal_error("js_parse_json2 is not implemented")
 }
-pub const GPN_STRING_MASK: u32 = 1
-pub const GPN_ENUM_ONLY: u32 = 16
-/// Atoms of the own properties of `o` that `flags` (`GPN_*`) select, in order.
-pub fn js_get_own_property_names(mut cx: Rt, _o: u32, _flags: u32) -> Vec<u32> needs { Host } fails { Throw } {
-    fail cx.internal_error("js_get_own_property_names is not implemented")
-}

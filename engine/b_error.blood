@@ -48,7 +48,8 @@ pub fn iterator_to_array(mut cx: Rt, items: Val) -> Val needs { Host } fails { T
     while true {
         let n = js_iterator_next(mut cx, iter, next_method)?
         if n.1 { break }
-        if try js_define_property_value_int64(mut cx, r, k, n.0, PF_C_W_E | PF_THROW) is .Err(_) { js_iterator_close(mut cx, iter, true)? }
+        let d = try js_define_property_value_int64(mut cx, r, k, n.0, PF_C_W_E | PF_THROW)
+        if d is .Err(_) { js_iterator_close(mut cx, iter, true)? }
         cx.release(m)
         k += 1
     }

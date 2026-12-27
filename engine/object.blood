@@ -282,6 +282,12 @@ pub fn js_is_instance_of(mut cx: Rt, val: Val, obj: Val) -> bool needs { Host } 
     js_ordinary_is_instance_of(mut cx, val, obj)?
 }
 
+/// The `prototype` of function `f`, made on first use.
+fn js_instantiate_prototype(mut cx: Rt, f: u32) -> Val {
+    let o = js_new_object(mut cx)
+    add_property(mut cx, o.payload(), A_constructor, PF_WRITABLE | PF_CONFIGURABLE, mk_obj(f))
+    o
+}
 /// Replaces a delayed property by its value.
 fn js_auto_init_property(mut cx: Rt, o: u32, i: u32) needs { Host } fails { Throw } {
     let ai = cx.autoinits[prop_value(cx, o, i).payload()]

@@ -14,61 +14,8 @@ pub fn Rt.take_exc(mut cx: Rt) -> Val {
 }
 pub fn js_has_exception(cx: Rt) -> bool { !cx.exc.is_uninit() }
 
-/// Reads an unsigned LEB128 number at `at`: the value and the next offset. None at a bad end.
-fn get_leb128(b: [u8], at: u64) -> Option<(u32, u64)> {
-    let v: u64 = 0
-    for i in 0u64..5 {
-        if at + i >= b.len() { return .None }
-        let a = b[at + i].to_u64()
-        v |= (a & 0x7f) << (i * 7)
-        if (a & 0x80) == 0 { return .Some(((v & 0xffff_ffff).to_u32(), at + i + 1)) }
-    }
-    .None
-}
-fn get_sleb128(b: [u8], at: u64) -> Option<(i32, u64)> {
-    let .Some(r) = get_leb128(b, at) else { return .None }
-    let h = (r.0 >> 1).to_i32()
-    .Some((if (r.0 & 1) != 0 { -h - 1 } else { h }, r.1))
-}
-
-/// Line and column of offset `pc_value` in the code of function `fb`; -1: of the function itself.
-/// (0, 0) when the function has no position table.
-@overflow(wrap)
-pub fn find_line_num(cx: Rt, fb: u32, pc_value: i64) -> (i32, i32) {
-    let p = cx.funcs[fb].pc2line.view_of()
-    let .Some(l) = get_leb128(p, 0) else { return (0, 0) }
-    let line_num = l.0.to_i64() + 1
-    let .Some(c) = get_leb128(p, l.1) else { return (0, 0) }
-    let col_num = c.0.to_i64() + 1
-    let at = c.1
-    if pc_value != -1 {
-        let pc: i64 = 0
-        while at < p.len() {
-            let op = p[at].to_i64()
-            at += 1
-            let new_line = line_num
-            if op == 0 {
-                let .Some(d) = get_leb128(p, at) else { return (0, 0) }
-                pc += d.0.to_i64()
-                let .Some(e) = get_sleb128(p, d.1) else { return (0, 0) }
-                new_line += e.0.to_i64()
-                at = e.1
-            } else {
-                pc += (op - 1) / 5
-                new_line += (op - 1) % 5 - 1
-            }
-            let .Some(e) = get_sleb128(p, at) else { return (0, 0) }
-            at = e.1
-            if pc_value < pc { break }
-            line_num = new_line
-            col_num += e.0.to_i64()
-        }
-    }
-    (line_num.truncate_i32(), col_num.truncate_i32())
-}
-
 /// A string property of `obj` or its prototype, found without running JavaScript.
-pub fn get_prop_string(cx: Rt, obj: Val, atom: u32) -> Option<Val> {
+pub fn get_prop_string_val(cx: Rt, obj: Val, atom: u32) -> Option<Val> {
     if !obj.is_obj() { return .None }
     let p = obj.payload()
     let i = find_own_property(cx, p, atom)
@@ -119,7 +66,7 @@ fn build_backtrace2(mut cx: Rt, error_obj: Val, first: str, flags: u32) {
             continue
         }
         b.put("    at ")
-        let name = get_prop_string(cx, f.func, A_name) ?? cx.empty()
+        let name = get_prop_string_val(cx, f.func, A_name) ?? cx.empty()
         if cx.str_len(name) == 0 {
             b.put("<anonymous>")
         } else {
@@ -131,7 +78,7 @@ fn build_backtrace2(mut cx: Rt, error_obj: Val, first: str, flags: u32) {
             b.put(" (native)")
         } else {
             let pc = if i + 1 == top { cx.pc } else { f.pc }
-            let p = find_line_num(cx, f.fb, pc.to_i64() - cx.funcs[f.fb].code.to_i64() - 1)
+            let p = find_line_num(cx, f.fb, pc.to_i32() - cx.funcs[f.fb].code.to_i32() - 1)
             let file = if cx.funcs[f.fb].filename == 0 { "<null>" } else { cx.atom_text(cx.funcs[f.fb].filename) }
             b.put(" ($file")
             if p.0 != 0 { b.put(":${p.0}:${p.1}") }
@@ -205,7 +152,7 @@ pub fn Rt.stack_overflow(mut cx: Rt) -> Throw { cx.internal_error("stack overflo
 pub fn Rt.not_an_object(mut cx: Rt) -> Throw { cx.type_error("not an object") }
 pub fn Rt.not_a_symbol(mut cx: Rt) -> Throw { cx.type_error("not a symbol") }
 pub fn Rt.not_a_constructor(mut cx: Rt, f: Val) -> Throw {
-    if js_is_function(cx, f) && get_prop_string(cx, f, A_name) is .Some(n) {
+    if js_is_function(cx, f) && get_prop_string_val(cx, f, A_name) is .Some(n) {
         let t = cx.text(n)
         return cx.type_error("$t is not a constructor")
     }

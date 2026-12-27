@@ -552,7 +552,7 @@ priv fn take_catchable(mut cx: Rt) -> Val fails { Throw } {
     cx.take_exc()
 }
 
-pub const MOD_MODULE: u32 = 10
+pub const MOD_MODULE: u32 = 20
 const NM_LOAD_MODULE_FULFILLED: u32 = 1
 const NM_LOAD_MODULE_REJECTED: u32 = 2
 const NM_DYNAMIC_IMPORT_JOB: u32 = 3
@@ -666,8 +666,9 @@ priv fn js_dynamic_import_args(mut cx: Rt, specifier: Val, options: Val) -> (Val
     if attributes_obj.is_undef() { return (specifier_str, UNDEFINED) }
     if !attributes_obj.is_obj() { fail cx.type_error("options.with must be an object") }
     let attributes = js_new_object_proto(mut cx, NULL)
-    let names = js_get_own_property_names(mut cx, attributes_obj.obj(), GPN_STRING_MASK | GPN_ENUM_ONLY)?
-    for atom in names {
+    let names = js_get_own_property_names(mut cx, attributes_obj, GPN_STRING_MASK | GPN_ENUM_ONLY)?
+    for e in names {
+        let atom = e.atom
         let v = js_get_property(mut cx, attributes_obj, atom)?
         if !v.is_str() { fail cx.type_error("module attribute values must be strings") }
         add_property(mut cx, attributes.obj(), atom, PF_C_W_E, v)

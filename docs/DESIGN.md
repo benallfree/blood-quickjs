@@ -31,9 +31,10 @@ What the object fields hold, by class (add a line when you add one):
 | BOUND_FUNCTION | | | target, this, arguments |
 | NUMBER, STRING, BOOLEAN, SYMBOL, BIG_INT, DATE | | | the primitive value |
 | PROXY | 1: callable | | target, handler |
+| ERROR | | | the stack string |
 | GENERATOR, ASYNC_GENERATOR | saved frame (`Rt.ext.gen.states`) | state | the frame's `CELL_ASYNC`; then the request queue |
 | ASYNC_FUNCTION_RESOLVE, ASYNC_FUNCTION_REJECT | saved frame | | the frame's `CELL_ASYNC` |
-| GLOBAL_OBJECT | | | the object that holds uninitialized variables |
+| GLOBAL_OBJECT | | | the object that holds the references to variables that are used but not defined |
 
 Array `length` is always property 0 of an array.
 
@@ -64,6 +65,47 @@ One value stack, `cx.stack`, and one frame list, `cx.frames`. A call from byteco
 with arguments from `cx.arg(args, i)`, which is `undefined` past the end. `args.nt` is new.target, `args.magic` the magic number, and `args.func` the function object. For constructors `this` is new.target, as in C.
 
 Native functions are called by number, because Blood function pointers cannot fail or need services. A number is `module << 16 | index`. Each built-in file has a definition table (`[Def; N]`) and one `match` from index to function. `native_dispatch` in `native.blood` picks the module.
+
+### Built-in files
+
+A built-in file `b_x.blood` has
+
+    const M_X: u32 = MOD_X << 16
+    const X_FUNCS: [Def; N] = [Def { name: "keys", len: 1, id: M_X | 1 }, ..]
+    pub fn b_x_init(mut cx: Rt)
+    pub fn b_x_call(mut cx: Rt, i: u32, this: Val, args: Args) -> Val needs { Host } fails { Throw }
+
+`b_x_init` defines the objects in the current realm, `cx.realm`. It cannot fail or run JavaScript. It uses `js_new_cconstructor`, `js_set_property_function_list`, `js_new_object_proto_list`, `js_init_property` and `js_init_getset`. `b_x_call` is one `match` on the index. `js_new_context` in `realm.blood` calls every `b_x_init`, and `native_dispatch` every `b_x_call`: a file that does not exist yet has empty ones in `stubs_objects.blood`. Write the file and delete its stubs; nothing else changes.
+
+`js_init_property` adds or replaces a property without checks, for objects that native code has just made. `js_define_property_value` is the checked one. A property of the global object is always a variable reference (`PF_VARREF`): never `add_property` a plain value to it.
+
+| Module | Number | `init` functions |
+|---|---|---|
+| object | 1 | `b_object_init` |
+| function | 2 | `b_function_init` |
+| error | 3 | `b_error_init` |
+| array | 4 | `b_array_init` (constructor and prototype, before any other built-in but Error) |
+| iterator | 5 | `b_iterator_init` (Iterator, its helpers, array iterators) |
+| number | 6 | `b_number_init` (Number, Boolean) |
+| string | 7 | `b_string_init` (String, string iterators) |
+| math | 8 | `b_math_init` |
+| date | 9 | `b_date_init` |
+| regexp | 10 | `b_regexp_init` |
+| json | 11 | `b_json_init` |
+| reflect | 12 | `b_reflect_init`, `b_symbol_init`, `b_proxy_init` |
+| map | 13 | `b_map_init`, `b_weakref_init` |
+| generator | 14 | `b_generator_init`, `b_disposable_stack_init` |
+| promise | 15 | `b_promise_init` (with async functions and generators) |
+| global | 16 | `b_global_init` (parseInt, eval, URI functions, NaN, ..) |
+| bigint | 17 | `b_bigint_init` |
+| typed_array | 18 | `b_typed_array_init` |
+| atomics | 19 | `b_atomics_init` |
+| module | 20 | |
+| interpreter helpers | 21 | |
+| temporal | 30 | |
+| intl | 31 | |
+| std, os | 40 | |
+| host functions | 255 | |
 
 An iterator's `next` (C's `JS_CFUNC_iterator_next`) has kind `CF_ITERATOR_NEXT`. It returns the bare value and sets `cx.iter_done` to `ITER_VALUE`, `ITER_DONE` or `ITER_RESULT`. The dispatcher builds the `{value, done}` object when JavaScript calls it; `js_iterator_next` does not need one.
 

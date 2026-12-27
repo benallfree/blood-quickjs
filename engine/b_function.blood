@@ -68,7 +68,7 @@ fn js_function_constructor(mut cx: Rt, _this: Val, args: Args) -> Val needs { Ho
             b.put_val(mut cx, a)?
         }
     }
-    b.put("\n) \{\n")
+    b.put("\n) {\n")
     if args.n > 0 {
         let a = cx.arg(args, args.n - 1)
         b.put_val(mut cx, a)?
@@ -178,5 +178,5 @@ fn js_function_to_string(mut cx: Rt, this: Val, _args: Args) -> Val needs { Host
     // The getters of the legacy RegExp properties have names that are not identifiers.
     let t = cx.text(name)
     if t.starts_with("get $") && t.len() > 5 && !lre_js_is_ident_next(t.byte(5).to_u32()) { name = cx.empty() }
-    js_concat_string3(mut cx, pref, name, "() \{\n    [native code]\n}")?
+    js_concat_string3(mut cx, pref, name, "() {\n    [native code]\n}")?
 }

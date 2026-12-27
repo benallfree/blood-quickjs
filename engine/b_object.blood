@@ -407,7 +407,8 @@ fn js_object_from_entries(mut cx: Rt, _this: Val, args: Args) -> Val needs { Hos
     while true {
         let n = js_iterator_next(mut cx, iter, next_method)?
         if n.1 { break }
-        if try from_entry(mut cx, obj, n.0) is .Err(_) { js_iterator_close(mut cx, iter, true)? }
+        let d = try from_entry(mut cx, obj, n.0)
+        if d is .Err(_) { js_iterator_close(mut cx, iter, true)? }
         cx.release(m)
     }
     obj
