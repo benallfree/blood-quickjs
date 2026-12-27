@@ -76,6 +76,7 @@ fn gc_trace(mut cx: Rt, v: Val) {
             if cx.objs[h].a != 0 { gc_mark(mut cx, mk_cell(CELL_FUNCB, cx.objs[h].a)) }
             if cx.objs[h].b != 0 { gc_mark(mut cx, mk_obj(cx.objs[h].b)) }
         }
+        if c >= CL_UINT8C_ARRAY && c <= CL_DATAVIEW && cx.objs[h].b != 0 { gc_mark(mut cx, mk_obj(cx.objs[h].b)) }
     } else if v.is_str() {
         gc_mark(mut cx, cx.strs[h].left)
         gc_mark(mut cx, cx.strs[h].right)
@@ -111,6 +112,7 @@ fn gc_mark_roots(mut cx: Rt) {
     }
     gc_mark_jobs(mut cx)
     for m in 1..cx.modules.len() { gc_mark_module(mut cx, m.to_u32()) }
+    buffer_mark_roots(mut cx)
     for r in 1..cx.realms.len() {
         if cx.realms[r].live { gc_mark_realm(mut cx, r.to_u32()) }
     }
@@ -238,6 +240,7 @@ fn gc_sweep(mut cx: Rt) {
     }
     live += gc_sweep_bigints(mut cx)
     live += gc_sweep_sources(mut cx)
+    live += buffer_live_bytes(cx)
     cx.live_bytes = live + cx.slots.len() * 8
 }
 
@@ -259,6 +262,7 @@ fn gc_free_obj(mut cx: Rt, h: u32) {
         cx.nats_free.push(n)
     }
     if (class >= CL_MAP && class <= CL_WEAKSET) || class == CL_MAP_ITERATOR || class == CL_SET_ITERATOR || class == CL_FINALIZATION_REGISTRY { gc_free_map(mut cx, h) }
+    if class >= CL_ARRAY_BUFFER && class <= CL_DATAVIEW { buffer_free_obj(mut cx, h) }
     js_free_shape(mut cx, s)
     cx.objs[h] = Obj {}
     cx.objs_free.push(h)

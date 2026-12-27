@@ -49,6 +49,8 @@ What the object fields hold, by class (add a line when you add one):
 | PROMISE_RESOLVE_FUNCTION, PROMISE_REJECT_FUNCTION | | | the promise, the shared "already resolved" `CELL_VREF` |
 | ASYNC_FROM_SYNC_ITERATOR | | | the iterator, its `next` |
 | DISPOSABLE_STACK, ASYNC_DISPOSABLE_STACK | 1: disposed | | value, method and hint of each resource |
+| ARRAY_BUFFER, SHARED_ARRAY_BUFFER | `ext.buf.bufs` index | | |
+| typed arrays, DATAVIEW | `ext.buf.views` index | buffer object handle | |
 | GLOBAL_OBJECT | | | the object that holds the references to variables that are used but not defined |
 
 Array `length` is always property 0 of an array.
@@ -138,6 +140,25 @@ Which form an access gets is decided in one place, `put_short_code` in `compile_
 - `close_loc`, `make_loc_ref` and `make_arg_ref` only name captured variables.
 - `using_dispose` and `using_dispose_async` have no `_ref` form: they name a variable and the one after it, and either may be captured, so they look at whether the slot holds a `CELL_VREF`.
 - `FuncB.captured` lists the captured variables as `vardefs` indexes, in order.
+
+## Typed arrays
+
+The bytes of an ArrayBuffer are an `ABuf` in `cx.ext.buf.bufs`. A typed array or DataView has a `View` in `cx.ext.buf.views`, with its byte offset and `count`, the number of elements in range now: 0 when the buffer is detached or too short. `js_array_buffer_update_typed_arrays` sets `count` again after every detach and resize, so an index check against `count` is the only check an element read needs.
+
+For the interpreter's fast paths, when `is_typed_array_class(cx.objs[o].class)` and the index is an int that is not negative:
+
+- `typed_array_get_fast(cx, o, idx)`: the element, or `UNINIT` when `idx` is out of range or the elements are BigInts. No call, no allocation.
+- `typed_array_set_fast(mut cx, o, idx, v)`: false when nothing was done: out of range, immutable, or a value that needs a conversion.
+
+Both are inlined. After `UNINIT` or false, take the general path.
+
+Buffer bytes count towards `cx.mem_limit`. A size over the limit, or one that cannot be allocated, is a RangeError or an "out of memory" error.
+
+### Shared memory
+
+A SharedArrayBuffer is shared between objects and realms of one `Rt`, not between threads. Blood has no memory with atomic read-modify-write that threads can share without `Unsafe`: `std.sync.Shared` is linear and cannot be in an `Rt`, and `std.SharedReadWriteMap` needs a file and has only loads and stores. So Atomics operations are plain ones, `Atomics.notify` only finds `Atomics.waitAsync` calls of the same `Rt`, and `Atomics.wait` on an equal value always ends with "timed-out", or runs until it is interrupted.
+
+`Atomics.wait` throws unless the embedder calls `js_set_can_block(mut cx, true)`. An embedder that uses `Atomics.waitAsync` calls `js_atomics_poll_waiters` in its event loop.
 
 ## Jobs
 
