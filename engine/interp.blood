@@ -1143,6 +1143,12 @@ fn js_loop(mut cx: Rt) -> u8 {
                         if v.is_uninit() { break }
                         s[sp - 1] = v
                     },
+                    OP_get_array_el3 => {
+                        let v = get_el_fast(cx, s[sp - 2], s[sp - 1])
+                        if v.is_uninit() { break }
+                        s[sp] = v
+                        sp += 1
+                    },
                     OP_put_array_el => {
                         if !put_el_fast(mut cx, s[sp - 3], s[sp - 2], s[sp - 1]) { break }
                         sp -= 3
