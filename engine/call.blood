@@ -127,8 +127,8 @@ fn js_begin_bytecode(mut cx: Rt, f: Val, this: Val, nt: Val, n: u32, base: u32, 
     let top = cx.frames.len() - 1
     js_enter(mut cx, f, this, nt, n, flags)?
     cx.frames[top].sp = base
-    cx.ticks -= 1
-    if cx.ticks == 0 || cx.alloc > cx.gc_threshold { js_safepoint(mut cx)? }
+    // js_run looks at it before the function runs.
+    if cx.ticks > 0 { cx.ticks -= 1 }
 }
 /// The same for `new f(...)` with new.target `nt`.
 @inline(never)
