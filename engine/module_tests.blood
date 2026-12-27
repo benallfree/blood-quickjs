@@ -1,0 +1,93 @@
+namespace js
+
+/// Modules named after their source.
+priv layer Files: Host needs { Host } {
+    fn write(s: [u8]) { Host.write(s) }
+    fn now_ms() -> f64 { 0.0 }
+    fn now_ns() -> u64 { 0 }
+    fn tz_offset(_ms: f64) -> i32 { 0 }
+    fn random_seed() -> u64 { 1 }
+    fn call(mut cx: Rt, _id: u32, _this: Val, _args: Args) -> Val fails { Throw } { fail cx.type_error("no host functions") }
+    fn module_name(_base: str, name: str) -> str fails { NoModule } { name.clone() }
+    fn module_source(name: str) -> str fails { NoModule } {
+        match name {
+            "ab" => "export let a = 1, b = 2".clone(),
+            "a2" => "export let a = 3; export default function f() {}".clone(),
+            "star" => "export * from 'ab'; export * from 'a2'; export let zz = 1, _ = 2".clone(),
+            "loop1" => "export { x } from 'loop2'".clone(),
+            "loop2" => "export { x } from 'loop1'".clone(),
+            "bad" => "export {".clone(),
+            "ns" => "export * as n from 'ab'; export { a as c } from 'ab'".clone(),
+            "self" => "import * as s from 'self'; export var q = 1; export { s }".clone(),
+            _ => { fail NoModule {} },
+        }
+    }
+    fn sleep_ns(_ns: u64) {}
+}
+
+priv fn link(mut cx: Rt, src: str) -> u32 needs { Host } fails { Throw } {
+    let v = js_eval(mut cx, src, "main", EVAL_TYPE_MODULE | EVAL_COMPILE_ONLY)?
+    js_create_module_function(mut cx, v.payload())?
+    js_link_module(mut cx, v.payload())?
+    v.payload()
+}
+/// "ok", or the message of the error that loading and linking gives.
+priv fn link_result(src: str) -> str needs { Host } {
+    let cx = js_new_runtime()
+    let _ = js_new_context(mut cx)
+    let r = try link(mut cx, src)
+    if r.is_ok() { return "ok" }
+    let e = cx.take_exc()
+    get_prop_string(mut cx, e.payload(), A_message) ?? "?"
+}
+
+test "linking resolves exports" {
+    let table: [(str, str); 12] = [
+        ("import { a, b } from 'ab'", "ok"),
+        ("import f, { a as x } from 'a2'", "ok"),
+        ("import { b, zz } from 'star'", "ok"),
+        ("import { a } from 'star'", "export 'a' in module 'star' is ambiguous"),
+        ("import { c } from 'ab'", "Could not find export 'c' in module 'ab'"),
+        ("import d from 'star'", "Could not find export 'default' in module 'star'"),
+        ("import 'loop1'", "circular reference when looking for export 'x' in module 'loop2'"),
+        ("import { n, c } from 'ns'", "ok"),
+        ("import { s } from 'self'", "ok"),
+        ("import 'nothing'", "could not load module filename 'nothing'"),
+        ("import 'ab' with { type: 'xml' }", "unsupported module type: 'xml'"),
+        ("import 'bad'", "identifier or string expected"),
+    ]
+    provide { Host.Null, Files } {
+        for t in table { std.testing.assert_eq("${t.0}: ${link_result(t.0)}", link_result(t.0), t.1) }
+    }
+}
+
+test "a namespace has the unambiguous exports in order" {
+    provide { Host.Null, Files } {
+        let cx = js_new_runtime()
+        let _ = js_new_context(mut cx)
+        let m = link(mut cx, "import 'star'") catch { Throw {} => 0 }
+        assert(m != 0)
+        let ns = js_get_module_namespace(mut cx, cx.modules[m].reqs[0].module) catch { Throw {} => UNDEFINED }
+        assert(ns.is_obj())
+        let names = ""
+        for p in cx.shapes[cx.objs[ns.obj()].shape].props.clone() {
+            names.push(cx.atom_text(p.atom))
+            names.push(" ")
+        }
+        std.testing.assert_eq(names, names, "_ b zz Symbol.toStringTag ")
+    }
+}
+
+test "a module that fails to load can be imported again" {
+    provide { Host.Null, Files } {
+        let cx = js_new_runtime()
+        let _ = js_new_context(mut cx)
+        for _i in 0..3 {
+            let r = try link(mut cx, "import 'bad'")
+            assert(r.is_err())
+            let _ = cx.take_exc()
+        }
+        js_run_gc(mut cx)
+        assert((try link(mut cx, "import 'ab'")).is_ok())
+    }
+}
