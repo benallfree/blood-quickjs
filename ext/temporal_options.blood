@@ -128,7 +128,7 @@ pub fn ti_validate_timezone_identifier(mut cx: js.Rt, v: js.Val) -> str fails { 
 pub fn is_valid_epoch_timespec(ts: TimeSpec) -> bool {
     ts.secs >= -INSTANT_MAX_SECS && (ts.secs < INSTANT_MAX_SECS || (ts.secs == INSTANT_MAX_SECS && ts.nsecs == 0))
 }
-pub fn ti_timespec_to_bigint(mut cx: js.Rt, ts: TimeSpec) -> js.Val {
+pub fn ti_timespec_to_bigint(mut cx: js.Rt, ts: TimeSpec) -> js.Val fails { js.Throw } {
     let ns = ti_timespec_to_ns(ts)
     js.js_new_big_int128(mut cx, ns.lo, ns.hi.to_u64())
 }
