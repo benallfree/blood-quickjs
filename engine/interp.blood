@@ -376,8 +376,7 @@ fn js_run(mut cx: Rt) -> Val needs { Host } fails { Throw } {
                 pc += 2
             },
             OP_set_loc_uninitialized_ref => {
-                let r = cx.new_vref(UNINIT)
-                cx.stack[bp + code_u16(cx, pc)] = mk_cell(CELL_VREF, r)
+                cx.vrefs[cx.stack[bp + code_u16(cx, pc)].payload()].v = UNINIT
                 pc += 2
             },
             OP_get_loc_check | OP_get_loc_checkthis => {
