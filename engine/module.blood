@@ -1,0 +1,27 @@
+namespace js
+
+/// A new module: index in `cx.modules`.
+pub fn js_new_module_def(mut cx: Rt, name: u32) -> u32 {
+    cx.modules.push(ModuleDef { name, realm: cx.realm })
+    (cx.modules.len() - 1).to_u32()
+}
+/// Adds an export; returns its index in `exports`.
+pub fn add_export_entry(mut cx: Rt, mut s: Parser, _m: u32, _local_name: u32, _export_name: u32, _export_type: u8) -> u64 fails { Throw } { fail todo_stmt(mut cx, mut s) }
+/// The file name of the running script or module, `n` frames up; 0: none.
+pub fn js_get_script_or_module_name(_cx: Rt, _n_stack_levels: u32) -> u32 { 0 }
+/// The value of `import.meta` in the running frame.
+pub fn js_import_meta(mut cx: Rt) -> Val fails { Throw } { fail cx.type_error("import.meta not supported in this context") }
+/// `import(specifier, options)`: a promise.
+pub fn js_dynamic_import(mut cx: Rt, _specifier: Val, _options: Val) -> Val needs { Host } fails { Throw } { fail cx.internal_error("not implemented") }
+pub fn js_get_module_namespace(mut cx: Rt, _m: u32) -> Val fails { Throw } { fail cx.internal_error("not implemented") }
+/// Value of a delayed namespace property: a `CELL_VREF`, or a namespace object.
+pub fn js_module_ns_autoinit(mut cx: Rt, _m: u32, _atom: u32) -> Val fails { Throw } { fail cx.internal_error("not implemented") }
+/// Loads the modules that `m` requests.
+pub fn js_resolve_module(mut cx: Rt, _m: u32) needs { Host } fails { Throw } { fail cx.internal_error("not implemented") }
+/// Creates the functions of `m` and its dependencies, and their variables.
+pub fn js_create_module_function(mut cx: Rt, _m: u32) fails { Throw } { fail cx.internal_error("not implemented") }
+pub fn js_link_module(mut cx: Rt, _m: u32) needs { Host } fails { Throw } { fail cx.internal_error("not implemented") }
+/// Runs a linked module and its dependencies. Returns a promise.
+pub fn js_evaluate_module(mut cx: Rt, _m: u32) -> Val needs { Host } fails { Throw } { fail cx.internal_error("not implemented") }
+/// Imports a module from native code. Returns a promise of its namespace.
+pub fn js_load_module(mut cx: Rt, _basename: str, _filename: str) -> Val needs { Host } fails { Throw } { fail cx.internal_error("not implemented") }

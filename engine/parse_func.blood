@@ -1,0 +1,16 @@
+namespace js
+
+/// Adds a function to `s.fds`; `parent` is -1 for the top one. `source_pos` is its position.
+pub fn js_new_function_def(mut _s: Parser, _parent: i64, _is_eval: bool, _is_func_expr: bool, _source_pos: u32) -> u64 { 0 }
+pub fn js_parse_source_element(mut cx: Rt, mut s: Parser) fails { Throw } { fail todo_stmt(mut cx, mut s) }
+pub fn js_parse_directives(mut cx: Rt, mut s: Parser) fails { Throw } { fail todo_stmt(mut cx, mut s) }
+pub fn js_parse_function_check_names(mut cx: Rt, mut s: Parser, _fd: u64, _func_name: u32) fails { Throw } { fail todo_stmt(mut cx, mut s) }
+/// Creates the function that initializes class fields.
+pub fn js_parse_function_class_fields_init(mut _s: Parser) -> u64 { 0 }
+/// Parses a function; `ptr` is where its source text starts. Returns the function.
+/// `func_name` is 0 for PFT_STATEMENT, PFT_VAR, PFT_EXPR and PFT_ARROW.
+pub fn js_parse_function_decl2(mut cx: Rt, mut s: Parser, _func_type: u8, _func_kind: u8, _func_name: u32, _ptr: u32, _export_flag: u8) -> u64 fails { Throw } { fail todo_stmt(mut cx, mut s) }
+pub fn js_parse_function_decl(mut cx: Rt, mut s: Parser, func_type: u8, func_kind: u8, func_name: u32, ptr: u32) fails { Throw } {
+    let _ = js_parse_function_decl2(mut cx, mut s, func_type, func_kind, func_name, ptr, EXPORT_NONE)?
+}
+pub fn js_parse_program(mut cx: Rt, mut s: Parser) fails { Throw } { fail todo_stmt(mut cx, mut s) }

@@ -1,0 +1,17 @@
+namespace js
+
+/// The constructor of a class that defines none. Returns its function.
+pub fn js_parse_class_default_ctor(mut cx: Rt, mut s: Parser, _has_super: bool) -> u64 fails { Throw } {
+    fail todo_stmt(mut cx, mut s)
+}
+/// Finds a private name in the scope `scope_level`; -1: none.
+pub fn find_private_class_field(_s: Parser, _fd: u64, _name: u32, _scope_level: i32) -> i32 { -1 }
+/// Emits the call of the class fields initializer, for constructors.
+pub fn emit_class_field_init(mut _s: Parser) {}
+/// The name of the hidden variable for the setter of private name `name`.
+pub fn get_private_setter_name(mut _cx: Rt, name: u32) -> u32 { name }
+/// Parses a class from the `class` token on.
+pub fn js_parse_class(mut cx: Rt, mut s: Parser, _is_class_expr: bool, _export_flag: u8) fails { Throw } {
+    fail todo_stmt(mut cx, mut s)
+}
+fn todo_stmt(mut cx: Rt, mut _s: Parser) -> Throw { cx.internal_error("parser: not implemented") }

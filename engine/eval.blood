@@ -1,0 +1,26 @@
+namespace js
+
+/// Runs compiled code (a `CELL_FUNCB` or `CELL_MODULE` value) with `this`.
+pub fn js_eval_function_internal(mut cx: Rt, _fun_obj: Val, _this: Val) -> Val needs { Host } fails { Throw } { fail cx.internal_error("not implemented") }
+/// Runs the result of an `EVAL_COMPILE_ONLY` evaluation.
+pub fn js_eval_function(mut cx: Rt, fun_obj: Val) -> Val needs { Host } fails { Throw } {
+    let g = cx.realms[cx.realm].global_obj
+    js_eval_function_internal(mut cx, fun_obj, g)?
+}
+/// Compiles and runs source text. `flags`: `EVAL_*`. For EVAL_TYPE_DIRECT the running frame is
+/// the calling function and `scope_idx` the scope of the call; else `scope_idx` is -1.
+pub fn js_eval_internal(mut cx: Rt, _this: Val, _src: [u8], _filename: str, _flags: u32, _scope_idx: i32) -> Val needs { Host } fails { Throw } { fail cx.internal_error("not implemented") }
+/// `eval(val)`: a value that is not a string is returned as it is.
+pub fn js_eval_object(mut cx: Rt, this: Val, val: Val, flags: u32, scope_idx: i32) -> Val needs { Host } fails { Throw } {
+    if !val.is_str() { return val }
+    let t = cx.text(val)
+    js_eval_internal(mut cx, this, std.bytes.of_str(t), "<input>", flags, scope_idx)?
+}
+pub fn js_eval_this(mut cx: Rt, this: Val, src: str, filename: str, flags: u32) -> Val needs { Host } fails { Throw } {
+    js_eval_internal(mut cx, this, std.bytes.of_str(src), filename, flags, -1)?
+}
+/// Compiles and runs a script or a module.
+pub fn js_eval(mut cx: Rt, src: str, filename: str, flags: u32) -> Val needs { Host } fails { Throw } {
+    let g = cx.realms[cx.realm].global_obj
+    js_eval_this(mut cx, g, src, filename, flags)?
+}

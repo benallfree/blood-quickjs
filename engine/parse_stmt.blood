@@ -1,0 +1,27 @@
+namespace js
+
+/// Allow a normal function declaration.
+pub const DECL_MASK_FUNC: u32 = 1
+/// With DECL_MASK_FUNC: also with a label.
+pub const DECL_MASK_FUNC_WITH_LABEL: u32 = 2
+pub const DECL_MASK_USING: u32 = 4
+/// All other declarations.
+pub const DECL_MASK_OTHER: u32 = 8
+pub const DECL_MASK_ALL: u32 = 15
+
+/// Pushes a break/continue target of function `fd` and returns its index in `breaks`, for later
+/// changes of its fields.
+pub fn push_break_entry(mut _s: Parser, _fd: u64, _label_name: u32, _label_break: i32, _label_cont: i32, _drop_count: i32) -> u64 { 0 }
+pub fn js_emit_dispose_scope(mut _s: Parser, _scope: i32, _is_await_using: bool) {}
+pub fn pop_break_entry(mut _s: Parser) {}
+pub fn emit_iterator_close(mut _s: Parser, _is_async: bool, _preserve_completion: bool) {}
+pub fn emit_break(mut cx: Rt, mut s: Parser, _name: u32, _is_cont: bool) fails { Throw } { fail todo_stmt(mut cx, mut s) }
+/// Emits a return, with the `finally` blocks and iterator closes before it.
+pub fn emit_return(mut _s: Parser, _hasval: bool) {}
+pub fn js_parse_statement(mut cx: Rt, mut s: Parser) fails { Throw } { fail todo_stmt(mut cx, mut s) }
+pub fn js_parse_block(mut cx: Rt, mut s: Parser) fails { Throw } { fail todo_stmt(mut cx, mut s) }
+/// `tok`: TOK_VAR, TOK_LET, TOK_CONST or TOK_USING. `parse_flags`: PE_IN_ACCEPTED or 0.
+pub fn js_parse_var(mut cx: Rt, mut s: Parser, _parse_flags: u32, _tok: i32, _export_flag: bool, _is_await_using: bool) fails { Throw } { fail todo_stmt(mut cx, mut s) }
+pub fn is_let(mut cx: Rt, mut s: Parser, _decl_mask: u32) -> bool fails { Throw } { fail todo_stmt(mut cx, mut s) }
+pub fn js_parse_for_in_of(mut cx: Rt, mut s: Parser, _label_name: u32, _is_async: bool) fails { Throw } { fail todo_stmt(mut cx, mut s) }
+pub fn js_parse_statement_or_decl(mut cx: Rt, mut s: Parser, _decl_mask: u32) fails { Throw } { fail todo_stmt(mut cx, mut s) }

@@ -1,0 +1,8 @@
+namespace js
+
+/// The attributes object, or undefined when the clause is empty.
+pub fn js_parse_with_clause(mut cx: Rt, mut s: Parser) -> Val fails { Throw } { fail todo_stmt(mut cx, mut s) }
+/// Returns the index of the module in `reqs` of module `m`.
+pub fn js_parse_from_clause(mut cx: Rt, mut s: Parser, _m: u32) -> i32 fails { Throw } { fail todo_stmt(mut cx, mut s) }
+pub fn js_parse_export(mut cx: Rt, mut s: Parser) fails { Throw } { fail todo_stmt(mut cx, mut s) }
+pub fn js_parse_import(mut cx: Rt, mut s: Parser) fails { Throw } { fail todo_stmt(mut cx, mut s) }
