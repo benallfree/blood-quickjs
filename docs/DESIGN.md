@@ -71,6 +71,10 @@ Weak references: the value of a WeakMap entry is marked when the entry's map and
 
 `cx.gc_stress = true` collects at every safepoint. Tests of anything that calls back into JavaScript run with it.
 
+Strings: `js_concat_str` copies short strings and makes a rope (`left`, `right`) of long ones. When `a` was itself made by concatenation, a short `b` is written behind it in the same buffer. The buffer then belongs to the result, and `a` becomes a prefix of it: `depth` is `STR_PREFIX`, `left` the holder. Read text with `cx.flat(v)` and then `cx.sv(v)`, which knows prefixes, never from `Str.bytes`. A prefix does not keep its holder alive: `gc_settle_prefixes` gives it its own text when the holder dies.
+
+A freed BigInt entry keeps its buffer when it is small, and `big_buf` hands it to the next result.
+
 ## Exceptions
 
 Functions that can throw are `fails { Throw }`. The value is in `cx.exc`. Throw with `fail cx.type_error("...")`, `cx.range_error`, `cx.syntax_error`, `cx.reference_error`, `cx.internal_error`, or `fail cx.throw(v)`. Catch with `try { .. } catch { Throw {} => .. }` and `cx.take_exc()`. An interrupt sets `exc_uncatchable`: code that catches must check it and fail again.
@@ -81,7 +85,31 @@ C's `goto exception` cleanup is mostly gone, since nothing is freed by hand.
 
 One value stack, `cx.stack`, and one frame list, `cx.frames`. A call from bytecode to bytecode pushes a frame and stays in the same `js_run` loop.
 
-`js_loop` in `engine/interp.blood` runs the simple cases of the common opcodes. It holds the VM stack and the bytecode in local variables, so nothing that it calls may use `cx.stack` or `cx.code`, throw or run JavaScript. For anything else it leaves with the opcode, before the operands: `js_run` puts the stack back and does calls and returns, `js_run_general` the general case of the opcodes that `js_loop` knows, and `js_run_slow` in `engine/interp_slow.blood` all others. A new fast case goes into `js_loop` only if it is small.
+`js_loop` in `engine/interp.blood` runs the simple cases of the common opcodes, and the calls and returns of bytecode functions, also those with captured variables. It holds the VM stack and the bytecode in local variables, so nothing that it calls may use `cx.stack` or `cx.xcode`, throw or run JavaScript. For anything else it leaves with the opcode, before the operands: `js_run` puts the stack back, `js_run_general` has the general case of the opcodes that `js_loop` knows, and `js_run_slow` in `engine/interp_slow.blood` all others.
+
+`js_loop` tries `native_leaf` (`engine/leaf.blood`) before it calls a native function: `push`, `pop`, `charCodeAt`, `Map.prototype.get`, `Math.floor` and the like, without a frame. A case there is for arguments with which the function cannot throw or run JavaScript; for all others it returns UNINIT before it changes anything, and the call is done in full.
+
+### Quickened bytecode
+
+`cx.code` is the bytecode as compiled. `js_loop` runs `cx.xcode` (`engine/quicken.blood`), which has the same instructions at the same offsets, so a pc is good for both, but:
+
+- opcodes that `js_loop` does not know are `XOP_slow`;
+- the operand of a property access is the number of its inline cache in `cx.ics`, not an atom;
+- common sequences, such as `i < n` or `a[i]` on variables, are one superinstruction, unless something jumps into them.
+
+To add a fast case for an opcode: set its entry in `XOP_FAST` to 1 and add an arm to `js_loop` that leaves with `break`, before it changes anything, when the case is not simple. Every arm costs all others a little, because the compiler has the registers of one large function to share: measure with `tools/bench/p.sh -o OLD` and keep it only if it is small and helps.
+
+### Inline caches
+
+A cache (`Ic`) holds the shape and the slot of the last lookup at its place, for an own property, one of a prototype (`holder`), or one that a write adds (`next`). It is checked by the shape number alone, so a shape that a cache knows must not change its contents. Bits in `Shape.ic` say what caches rely on:
+
+| Bit | Caches rely on | When it is about to change |
+|---|---|---|
+| `IC_OWN` | the index and flags of a property | `js_shape_prepare_update` gives the object another shape number |
+| `IC_ABSENT` | a property not being there | the same, also in `add_property` |
+| `IC_PROTO` | this object as a prototype on the way to `holder` | `ic_new_epoch`: every cache with a `holder` or `next` is stale |
+
+So code that changes a shape in place calls `js_shape_prepare_update` first, as in C. After a collection `gc_clear_ics` empties the caches of freed shapes, whose numbers are used again. Accessors, variable references and exotic objects are never cached. Tests: `engine/quicken_tests.blood`.
 
 `js_call(mut cx, f, this, [args])` is the call from native code. A native function is
 
