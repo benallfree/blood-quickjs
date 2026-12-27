@@ -4,11 +4,9 @@ namespace js
 
 fn no_function(mut cx: Rt, i: u32) -> Throw { cx.internal_error("unknown native function $i") }
 
-pub fn b_date_init(mut _cx: Rt) {}
 pub fn b_typed_array_init(mut _cx: Rt) {}
 pub fn b_atomics_init(mut _cx: Rt) {}
 
-pub fn b_date_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 pub fn b_typed_array_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 pub fn b_atomics_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 
