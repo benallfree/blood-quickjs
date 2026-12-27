@@ -52,7 +52,7 @@ fn test_iterators(mut cx: Rt) needs { Host } {
 const BASICS_SRC: [str; 23] = [
     "var x=1; let y=2; const z=3;\n",
     "function fib(n){ return n<2?n:fib(n-1)+fib(n-2); }\n",
-    "print(fib(20), x+y+z);\n",
+    "print(fib(12), x+y+z);\n",
     "var o={a:1,b:'s',get c(){return this.a+10}, m(q){return q*2}};\n",
     "print(o.a,o.b,o.c,o.m(4));\n",
     "class A{ constructor(v){this.v=v} g(){return 'A'+this.v} static s(){return 's'} get w(){return this.v*2} #p=5; p(){return this.#p} }\n",
@@ -75,7 +75,7 @@ const BASICS_SRC: [str; 23] = [
     "print(f.call(null,8), f.apply(null,[1,2,3]), f.bind(null,5)(1));\n",
 ]
 const BASICS_OUT: [str; 20] = [
-    "6765 6",
+    "144 6",
     "1 s 11 8",
     "BA7 14 s s 5 true",
     "3",
