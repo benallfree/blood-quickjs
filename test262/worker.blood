@@ -1,0 +1,85 @@
+namespace run262
+
+/// Answers the parent's requests until its end of the pipe closes.
+fn worker_main(w: Worker) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    let b = std.bytes.Bytes.new()
+    loop {
+        let end: u64 = 0
+        while end < b.len() && b.byte(end) != '\n' { end += 1 }
+        if end == b.len() {
+            let n = std.sys.Stdio.read_in(mut b) catch { std.sys.IoError { .. } => 0 }
+            if n == 0 { return }
+            continue
+        }
+        let line = std.text.from_utf8_lossy(b.view_range(0, end))
+        b.consume(end + 1)
+        let sp = span_until(line, 0, " ")
+        let index = std.num.parse_u64(sub(line, 0, sp)) ?? 0
+        write_out(encode_answer(run_test(w, sub(line, sp + 1, line.len()), index)))
+    }
+}
+
+/// A worker's settings.
+struct Worker {
+    conf: Config
+    error_file: ErrorFile = ErrorFile {}
+    /// Show what the tests print, and their names.
+    show: bool = false
+    /// Files are commands to the worker, not JavaScript. It tests the pool.
+    fake: bool = false
+}
+
+/// Runs one test file, in the modes that the settings and the file ask for.
+fn run_test(w: Worker, filename: str, index: u64) -> Answer needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    let bytes = std.sys.Fs.read(filename) catch {
+        std.sys.IoError { kind, .. } => {
+            let m = "$filename: ${io_text(kind)}"
+            return Answer { status: 1, report: Report { errors: "$m\n", failure: m, new_errors: 1 } }
+        }
+    }
+    let src = std.text.from_utf8_lossy(bytes)
+    let t = analyze_test(w.conf, filename, src)
+    let r = Report { text: t.notes.clone() }
+    if w.show {
+        let line = "$index: $filename"
+        if t.is_nostrict { line.push("  @noStrict") }
+        if t.is_onlystrict { line.push("  @onlyStrict") }
+        if t.is_async { line.push("  async") }
+        if t.is_module { line.push("  module") }
+        if t.is_negative { line.push("  @negative") }
+        if t.skip { line.push("  SKIPPED") }
+        r.text.push("$line\n")
+    }
+    if t.skip { return Answer { status: 2, report: r } }
+    let harness = default_harness(w.conf, filename)
+    let ok = true
+    let memory: u64 = 0
+    if t.use_nostrict {
+        let o = run_test_buf(w, t, filename, harness, bytes, src, false, mut r, mut memory)
+        ok = o.ok
+        if w.conf.verbose { report_run(mut r, w.error_file, filename, src, false, t.is_negative, o) }
+    }
+    if t.use_strict && ok {
+        let o = run_test_buf(w, t, filename, harness, bytes, src, true, mut r, mut memory)
+        ok = o.ok
+        if w.conf.verbose { report_run(mut r, w.error_file, filename, src, true, t.is_negative, o) }
+    }
+    if !ok && r.failure.is_empty() { r.failure = "$filename:1: failed" }
+    if !ok && w.show { r.text.push("  FAILED\n") }
+    Answer { status: if ok { 0 } else { 1 }, memory, report: r }
+}
+
+/// Runs a file of commands: `ok`, `fail`, `trap`, `exit`, `hang`.
+fn run_fake(src: str) -> Outcome needs { std.sys.Clock } {
+    let s = str_strip(src)
+    if s == "ok" { return Outcome { ok: true } }
+    if s == "trap" {
+        let v: Vec<u64> = []
+        let i = s.len()
+        return Outcome { ok: v[i] == 0 }
+    }
+    if s == "hang" {
+        while true { std.sys.Clock.sleep(std.time.Duration.from_secs(1)) }
+    }
+    Outcome { ok: false, msg: .Some("Error: $s"), error_line: .Some(1) }
+}
