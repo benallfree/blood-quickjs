@@ -152,3 +152,20 @@ Limits are fields of `Rt`: `mem_limit`, `deadline`, `max_stack`, `max_frames`, `
 ## Extensions
 
 Temporal (namespace `temporal`, module 30) and Intl (namespace `intl`, module 31) are in the package `quickjs_ext` (`ext/`), so an embedder that does not want them does not link their data. They use the engine's public functions as `js.name`. A program that wants them adds their intrinsics to a realm and forwards `Host.extension` to `intl.extension_call`. The engine's `Rt` has no field for them: their objects keep their state in `obj.vals` (numbers, strings, and arrays of values), which the collector traces.
+
+Temporal (`ext/temporal_*.blood`):
+
+- Classes are `CL_*` in `temporal_core.blood` (80 to 87; C makes them with JS_NewClassID). The state of an object is in `obj.vals`. `get_<class>(cx, v)` returns it as a struct, or none for a value of another class (JS_GetOpaque); `new_<class>(mut cx, new_target, data)` makes an object (JS_CreateFromConstructor, then JS_SetOpaque; undefined as `new_target` means the class prototype). For JS_GetOpaque2: `let .Some(d) = get_instant(cx, this) else { fail not_a(mut cx, "Instant") }`.
+
+| Class | `vals` |
+|---|---|
+| Instant | seconds, nanoseconds |
+| PlainTime | hour to nanosecond |
+| PlainDate, PlainYearMonth, PlainMonthDay | ISO year, month, day, `CAL_*` |
+| PlainDateTime | ISO year to nanosecond, `CAL_*` |
+| ZonedDateTime | seconds, nanoseconds, time zone string, `CAL_*` |
+| Duration | years to nanoseconds, as doubles |
+
+- A function's id is `FN_<class> + i`. `native_call` calls `<class>_call(mut cx, i, this, args)`, which is in the class's file, as is `js_add_<class>(mut cx, temporal_obj)`.
+- Enums are `i32` constants. Runs of year, month, ..., nanosecond parameters are one `PlainDateTimeData`. 128-bit integers are `I128` (`temporal_i128.blood`).
+- `gen_tzdata.blood` and `gen_calendar.blood` are written by `tools/gen_tzdata.py` and `tools/gen_calendar.py`.

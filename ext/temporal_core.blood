@@ -7,15 +7,15 @@ pub const TI_TIMEZONE_BUF_SIZE: u64 = 128
 pub const EPOCH_ORDINAL: i64 = 719162
 pub const NS_PER_DAY: i64 = 86400000000000
 
-// Classes of the Temporal objects. Their values are the first ones after the engine's; Intl's start at 80.
-pub const CL_INSTANT: u16 = 67
-pub const CL_DURATION: u16 = 68
-pub const CL_PLAIN_TIME: u16 = 69
-pub const CL_PLAIN_DATE: u16 = 70
-pub const CL_PLAIN_DATE_TIME: u16 = 71
-pub const CL_PLAIN_YEAR_MONTH: u16 = 72
-pub const CL_PLAIN_MONTH_DAY: u16 = 73
-pub const CL_ZONED_DATE_TIME: u16 = 74
+// Classes of the Temporal objects. The engine's end before 80; Intl's start at 100.
+pub const CL_INSTANT: u16 = 80
+pub const CL_DURATION: u16 = 81
+pub const CL_PLAIN_TIME: u16 = 82
+pub const CL_PLAIN_DATE: u16 = 83
+pub const CL_PLAIN_DATE_TIME: u16 = 84
+pub const CL_PLAIN_YEAR_MONTH: u16 = 85
+pub const CL_PLAIN_MONTH_DAY: u16 = 86
+pub const CL_ZONED_DATE_TIME: u16 = 87
 
 // First function id of each file. The low byte is the index inside the file.
 pub const FN_TEMPORAL: u32 = 0x1e_0000

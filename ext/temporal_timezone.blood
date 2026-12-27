@@ -1,0 +1,131 @@
+namespace temporal
+
+fn lower(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+/// ASCII letters compare without case.
+pub fn str_case_eq(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if lower(a.byte(i)) != lower(b.byte(i)) { return false }
+    }
+    true
+}
+
+pub fn ti_canonicalize_timezone_alias(tz: str) -> str {
+    let i: u64 = 0
+    while i < TZ_ALIAS_PAIRS.len() {
+        if tz == TZ_ALIAS_PAIRS[i] || tz == TZ_ALIAS_PAIRS[i + 1] { return TZ_ALIAS_PAIRS[i + 1].clone() }
+        i += 2
+    }
+    let id = ti_tz_find_id(tz)
+    if id >= 0 { TI_TZ_ZONE_DATA[id.to_u64()].canonical_name.clone() } else { tz.clone() }
+}
+pub fn ti_timezones_are_equal(tz1: str, tz2: str) -> bool {
+    str_case_eq(tz1, tz2) || ti_canonicalize_timezone_alias(tz1) == ti_canonicalize_timezone_alias(tz2)
+}
+/// The index in `TI_TZ_ZONE_DATA`, or -1.
+pub fn ti_tz_find_id(name: str) -> i32 {
+    for i in 0..TI_TZ_ALIASES.len() {
+        if str_case_eq(name, TI_TZ_ALIASES[i].alias) { return TI_TZ_ALIASES[i].canonical_id }
+    }
+    for i in 0..TI_TZ_ZONE_DATA.len() {
+        if str_case_eq(name, TI_TZ_ZONE_DATA[i].canonical_name) { return i.to_i32() }
+    }
+    -1
+}
+/// Whether the database knows the name, as a primary name or an alias.
+pub fn ti_tz_can_be_named(name: str) -> bool {
+    for i in 0..TI_TZ_NAMES.len() {
+        if str_case_eq(name, TI_TZ_NAMES[i]) { return true }
+    }
+    for i in 0..TZ_ALIAS_PAIRS.len() {
+        if str_case_eq(name, TZ_ALIAS_PAIRS[i]) { return true }
+    }
+    false
+}
+
+/// First entry and number of entries of a zone in the transition tables; no entries for a bad id.
+fn zone_range(tz_id: i32) -> (u64, u64) {
+    if tz_id < 0 || tz_id >= TI_TZ_ZONE_DATA.len().to_i32() { return (0, 0) }
+    (TI_TZ_ZONE_DATA[tz_id.to_u64()].first.to_u64(), TI_TZ_ZONE_DATA[tz_id.to_u64()].count.to_u64())
+}
+/// How many of the entries start before `epoch_sec`, or at it if `inclusive`.
+fn count_transitions(first: u64, n: u64, epoch_sec: i64, inclusive: bool) -> u64 {
+    let lo: u64 = 0
+    let hi = n
+    while lo < hi {
+        let mid = (lo + hi) >> 1
+        let t = TZ_START_SEC[first + mid]
+        if t < epoch_sec || (t == epoch_sec && inclusive) { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+pub fn ti_tz_offset_at_sec(tz_id: i32, epoch_sec: i64) -> i32 {
+    let (first, n) = zone_range(tz_id)
+    let lo = count_transitions(first, n, epoch_sec, true)
+    if lo > 0 { TZ_OFFSET_SEC[first + lo - 1] } else { 0 }
+}
+/// `std.i64.MIN` if there is none.
+pub fn ti_tz_next_transition_sec(tz_id: i32, epoch_sec: i64) -> i64 {
+    let (first, n) = zone_range(tz_id)
+    let lo = count_transitions(first, n, epoch_sec, true)
+    if lo < n { TZ_START_SEC[first + lo] } else { std.i64.MIN }
+}
+/// The next change of the offset; `std.i64.MIN` if there is none.
+pub fn ti_tz_next_transition_at(tz_id: i32, epoch_sec: i64, epoch_nsec: i32) -> i64 {
+    let (first, n) = zone_range(tz_id)
+    let lo = count_transitions(first, n, epoch_sec, epoch_nsec >= 0)
+    while lo > 0 && lo < n && TZ_OFFSET_SEC[first + lo] == TZ_OFFSET_SEC[first + lo - 1] { lo += 1 }
+    if lo < n { TZ_START_SEC[first + lo] } else { std.i64.MIN }
+}
+/// The last change of the offset before this time; `std.i64.MIN` if there is none.
+pub fn ti_tz_prev_transition_at(tz_id: i32, epoch_sec: i64, epoch_nsec: i32) -> i64 {
+    let (first, n) = zone_range(tz_id)
+    let lo = count_transitions(first, n, epoch_sec, epoch_nsec > 0)
+    while lo >= 2 && TZ_OFFSET_SEC[first + lo - 1] == TZ_OFFSET_SEC[first + lo - 2] { lo -= 1 }
+    if lo >= 2 { TZ_START_SEC[first + lo - 1] } else { std.i64.MIN }
+}
+/// The offset that applied before the current one.
+pub fn ti_tz_prev_offset_at_sec(tz_id: i32, epoch_sec: i64) -> i32 {
+    let (first, n) = zone_range(tz_id)
+    if n == 0 { return 0 }
+    let lo = count_transitions(first, n, epoch_sec, true)
+    TZ_OFFSET_SEC[first + (if lo > 1 { lo - 2 } else { 0 })]
+}
+
+/// The UTC time and the offset of a local time in a named zone. `dis_idx` is the disambiguation:
+/// 0 earlier, 1 later, 2 compatible, 3 reject. None if it is `reject` and the time is ambiguous or skipped.
+@overflow(wrap)
+pub fn ti_tz_local_to_utc(tz_id: i32, local_sec: i64, dis_idx: i32) -> Option<(i64, i32)> {
+    let guess = local_sec
+    for _ in 0..4 {
+        let offset = ti_tz_offset_at_sec(tz_id, guess)
+        let utc = local_sec - offset.to_i64()
+        if utc != guess {
+            guess = utc
+            continue
+        }
+        let prev_offset = ti_tz_prev_offset_at_sec(tz_id, utc)
+        let cand2 = local_sec - prev_offset.to_i64()
+        if prev_offset != offset && cand2 != utc && ti_tz_offset_at_sec(tz_id, cand2) == prev_offset {
+            if dis_idx == 3 { return .None }
+            if (cand2 < utc) != (dis_idx == 1) { return .Some((cand2, prev_offset)) }
+        }
+        return .Some((utc, offset))
+    }
+    let offset1 = ti_tz_offset_at_sec(tz_id, guess)
+    let guess2 = local_sec - offset1.to_i64()
+    let offset2 = ti_tz_offset_at_sec(tz_id, guess2)
+    if dis_idx == 3 { return .None }
+    let local1 = guess + offset1.to_i64()
+    let local2 = guess2 + offset2.to_i64()
+    if (if dis_idx == 0 { local1 < local2 } else { local1 > local2 }) { .Some((guess, offset1)) } else { .Some((guess2, offset2)) }
+}
+/// GetStartOfDay, as UTC seconds.
+@overflow(wrap)
+pub fn ti_get_start_of_day_sec(tz_id: i32, local_day_start_sec: i64) -> i64 {
+    let .Some((utc, _)) = ti_tz_local_to_utc(tz_id, local_day_start_sec, 0) else { return std.i64.MIN }
+    if utc + ti_tz_offset_at_sec(tz_id, utc).to_i64() == local_day_start_sec { return utc }
+    let next = ti_tz_next_transition_sec(tz_id, local_day_start_sec - 86400)
+    if next != std.i64.MIN { next } else { utc }
+}

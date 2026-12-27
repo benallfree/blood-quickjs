@@ -2,6 +2,20 @@ namespace temporal
 
 /// Defines `Temporal` in the current realm.
 pub fn add_intrinsic(mut _cx: js.Rt) needs { js.Host } fails { js.Throw } {}
-pub fn native_call(mut cx: js.Rt, i: u32, _this: js.Val, _args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
-    fail cx.internal_error("unknown Temporal function $i")
+/// Calls function `i & 255` of file `i >> 8`; see `FN_*`.
+pub fn native_call(mut cx: js.Rt, i: u32, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let k = i & 255
+    match i >> 8 {
+        1 => instant_call(mut cx, k, this, args)?,
+        2 => duration_call(mut cx, k, this, args)?,
+        3 => plaintime_call(mut cx, k, this, args)?,
+        4 => now_call(mut cx, k, this, args)?,
+        5 => plaindate_call(mut cx, k, this, args)?,
+        6 => plaindatetime_call(mut cx, k, this, args)?,
+        7 => plainyearmonth_call(mut cx, k, this, args)?,
+        8 => plainmonthday_call(mut cx, k, this, args)?,
+        9 => zoneddatetime_call(mut cx, k, this, args)?,
+        _ => { fail unknown_function(mut cx) },
+    }
 }
+pub fn unknown_function(mut cx: js.Rt) -> js.Throw { cx.internal_error("unknown Temporal function") }

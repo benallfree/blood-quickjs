@@ -44,7 +44,7 @@ def s(x):
 out += ["/// A zone: its transitions are `count` entries of the two tables below, from `first`.",
         "pub struct TZData {", "    pub canonical_name: str", "    pub first: u32", "    pub count: u32", "}",
         "pub struct TZAlias {", "    pub alias: str", "    pub canonical_id: i32", "}",
-        "pub struct TiTzRegion {", "    pub region: str", "    /// Zone names, zero separated, sorted.", "    pub zones: str", "}"]
+        "pub struct TiTzRegion {", "    pub region_code: str", "    /// Zone names, zero separated, sorted.", "    pub zones: str", "}"]
 table("Seconds since 1970 at which an offset starts; the first of each zone is the least i64.", "TZ_START_SEC", "i64",
       ["std.i64.MIN" if x == -2**63 else str(x) for x in starts], 10)
 table("Local time minus UTC in seconds, from the same entry of `TZ_START_SEC`.", "TZ_OFFSET_SEC", "i32", [str(x) for x in offsets], 16)
@@ -53,7 +53,7 @@ table("The primary time zones; the index is the zone's id.", "TI_TZ_ZONE_DATA", 
 table("Other names of these zones.", "TI_TZ_ALIASES", "TZAlias", [f"TZAlias {{ alias: {s(a)}, canonical_id: {i} }}" for a, i in aliases], 1)
 table("All available named time zone identifiers.", "TI_TZ_NAMES", "str", [s(n) for n in names], 4)
 table("Zones commonly used in each region.", "TI_TZ_REGION_TAB", "TiTzRegion",
-      [f"TiTzRegion {{ region: {s(r)}, zones: {s(''.join(re.findall(chr(34) + '([^' + chr(34) + ']*)' + chr(34), z)).replace(chr(92) + '000', chr(92) + '0'))} }}" for r, z in regions], 1)
+      [f"TiTzRegion {{ region_code: {s(r)}, zones: {s(''.join(re.findall(chr(34) + '([^' + chr(34) + ']*)' + chr(34), z)).replace(chr(92) + '000', chr(92) + '0'))} }}" for r, z in regions], 1)
 table("Link names (even entries) and the zone each one stands for.", "TZ_ALIAS_PAIRS", "str", [s(x) for p in links for x in p], 4)
 text = "\n".join(out) + "\n"
 open(os.path.join(root, "ext/gen_tzdata.blood"), "w").write(text)

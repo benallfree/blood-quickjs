@@ -11,7 +11,7 @@ pub const TI_CALENDAR_NAMES: [str; 16] = [
 
 pub fn ti_calendar_string_to_enum(s: str) -> i32 {
     for i in 0..16 {
-        if s == TI_CALENDAR_NAMES[i] { return i }
+        if s == TI_CALENDAR_NAMES[i] { return i.to_i32() }
     }
     if s == "ethiopic-amete-alem" { return CAL_ETHIOAA }
     if s == "islamicc" { return CAL_ISLAMIC_CIVIL }
@@ -19,7 +19,7 @@ pub fn ti_calendar_string_to_enum(s: str) -> i32 {
 }
 /// Empty for an unknown calendar.
 pub fn ti_calendar_enum_to_string(cal: i32) -> str {
-    if cal >= 0 && cal < CAL_COUNT { TI_CALENDAR_NAMES[cal.to_u64()].to_owned() } else { "" }
+    if cal >= 0 && cal < CAL_COUNT { TI_CALENDAR_NAMES[cal.to_u64()].clone() } else { "" }
 }
 
 // One year of the Chinese or Dangi tables is three bytes, the first one lowest.
@@ -165,11 +165,11 @@ fn ti_indian_to_iso(year: i32, month: i32, day: i32) -> Option<(i32, i32, i32)> 
 fn ti_iso_to_indian(iso_y: i32, iso_m: i32, iso_d: i32) -> (i32, i32, i32) {
     let iso_ord = pdt_to_ordinal_days(iso_y, iso_m, iso_d)
     for k in 0..3 {
-        let y = iso_y - 79 + k
+        let y = iso_y - 79 + k.to_i32()
         let base = indian_year_start(y)
         if iso_ord >= base && iso_ord < base + indian_days_in_year(y).to_i64() {
             let doy = (iso_ord - base).to_i32()
-            let m = 1
+            let m: i32 = 1
             while m <= 12 && doy >= indian_days_in_month(y, m) {
                 doy -= indian_days_in_month(y, m)
                 m += 1
@@ -283,7 +283,7 @@ fn ti_iso_to_hebrew_date(iso_year: i32, iso_month: i32, iso_day: i32) -> (i32, i
     let day_of_year = (d - hebrew_start_of_year(year)).to_i32() + 1
     let type = hebrew_year_type(year)
     let leap = hebrew_is_leap(year)
-    let month = 0
+    let month: i32 = 0
     while month < 13 && day_of_year > hebrew_month_end(leap, month + 1, type) { month += 1 }
     (year, month + 1, day_of_year - hebrew_month_end(leap, month, type))
 }
@@ -303,7 +303,7 @@ fn islamic_umalqura_is_leap(year: i32) -> bool {
 fn islamic_umalqura_days_in_year(year: i32) -> i32 {
     if !umalqura_in_range(year) { return islamic_civil_days_in_year(year) }
     let n = 0
-    for m in 1..=12 { n += umalqura_month_length(year - UMALQURA_YEAR_START, m) }
+    for m in 1..=12 { n += umalqura_month_length(year - UMALQURA_YEAR_START, m.to_i32()) }
     n
 }
 fn islamic_umalqura_days_in_month(year: i32, month: i32) -> i32 {
@@ -336,7 +336,7 @@ fn iso_to_islamic(epoch: i64, iso_year: i32, iso_month: i32, iso_day: i32) -> (i
         yd = islamic_civil_month_start(y, 0)
     }
     let doy = (days - yd).to_i32()
-    let m = 0
+    let m: i32 = 0
     while m < 11 && doy >= islamic_civil_days_in_month(y, m + 1) {
         doy -= islamic_civil_days_in_month(y, m + 1)
         m += 1
@@ -364,7 +364,7 @@ fn ti_iso_to_islamic_umalqura(iso_year: i32, iso_month: i32, iso_day: i32) -> (i
         if UMALQURA_YEAR_STARTS[mid.to_u64()].to_i64() <= days { lo = mid } else { hi = mid - 1 }
     }
     let doy = (days - UMALQURA_YEAR_STARTS[lo.to_u64()].to_i64()).to_i32()
-    let m = 0
+    let m: i32 = 0
     while m < 11 && doy >= umalqura_month_length(lo, m + 1) {
         doy -= umalqura_month_length(lo, m + 1)
         m += 1
@@ -425,7 +425,7 @@ fn ti_iso_to_chinese_date(cal: i32, iso_year: i32, iso_month: i32, iso_day: i32)
     let target = pdt_to_ordinal_days(iso_year, iso_month, iso_day)
     // The new year falls in January or February, so only these two years can contain the date.
     for k in 0..2 {
-        let y = iso_year - 1 + k
+        let y = iso_year - 1 + k.to_i32()
         if lookup_lunar_year(cal, y) is .Some(e) {
             let ny = pdt_to_ordinal_days(y, cce_cny_month(e), cce_cny_day(e))
             if target >= ny && target < ny + lunar_days_in_year(.Some(e)).to_i64() {
@@ -543,7 +543,8 @@ pub fn ti_calendar_days_in_month(cal: i32, year: i32, month: i32) -> i32 {
     }
 }
 @overflow(wrap)
-pub fn ti_calendar_day_of_year(cal: i32, year: i32, month: i32, day: i32) -> i32 {
+pub fn ti_calendar_day_of_year(cal: i32, year: i32, month: i32, day0: i32) -> i32 {
+    let day = day0
     let dim = ti_calendar_days_in_month(cal, year, month)
     if day > dim { day = dim } else if day < 1 { day = 1 }
     match cal {
@@ -784,7 +785,10 @@ pub fn ti_calendar_era_and_era_year(cal: i32, iso_year: i32, iso_month: i32, iso
 /// The ISO reference date of a PlainMonthDay with this month code and day. `overflow_year` is the
 /// year given by the program for validation, or 0.
 @overflow(wrap)
-pub fn ti_calendar_monthday_iso_reference_date(cal: i32, month: i32, has_l: bool, day: i32, overflow_constrain: bool, overflow_year: i32) -> Option<(i32, i32, i32)> {
+pub fn ti_calendar_monthday_iso_reference_date(cal: i32, month0: i32, has_l0: bool, day0: i32, overflow_constrain: bool, overflow_year: i32) -> Option<(i32, i32, i32)> {
+    let month = month0
+    let has_l = has_l0
+    let day = day0
     if has_iso_months(cal) {
         let y = if overflow_year != 0 { overflow_year } else { 1972 }
         if month > 12 {
@@ -819,7 +823,7 @@ pub fn ti_calendar_monthday_iso_reference_date(cal: i32, month: i32, has_l: bool
             day = dim
         } else if day < 1 { return .None }
     } else {
-        let max_day = -1
+        let max_day: i32 = -1
         match cal {
             CAL_CHINESE | CAL_DANGI => {
                 if has_l {
