@@ -6,3 +6,5 @@
 - Locale callbacks (`JS_SetLocaleCallbacks`) are not ported.
 - A module that cannot be read gives "could not load module filename '..'", the message of the C `qjs` loader; the C engine without a loader says "could not load module '..'".
 - Modules with `type: "bytes"` come from `Host.module_source`, which is a `str`: only UTF-8 files are exact.
+- JSON: `JSON.parse` and `JSON.stringify` report "stack overflow" at 3,200 nested levels (8 levels count as one of `cx.max_depth`). C's limit depends on its stack size.
+- Regular expressions: a pattern with more than 1,000 nested groups is a "stack overflow" syntax error. C's limit depends on its stack size.

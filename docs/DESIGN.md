@@ -32,6 +32,8 @@ What the object fields hold, by class (add a line when you add one):
 | NUMBER, STRING, BOOLEAN, SYMBOL, BIG_INT, DATE | | | the primitive value |
 | ARRAY_ITERATOR, STRING_ITERATOR | next index | kind | the array or string, undefined when done |
 | PROXY | 1: callable | | target, handler |
+| REGEXP | realm | 1: legacy features enabled | pattern, bytecode (a string) |
+| REGEXP_STRING_ITERATOR | | `RSI_*` flags | regexp, string |
 | ERROR | | | the stack string |
 | GENERATOR, ASYNC_GENERATOR | saved frame (`Rt.ext.gen.states`) | state | the frame's `CELL_ASYNC`; then the request queue |
 | ASYNC_FUNCTION_RESOLVE, ASYNC_FUNCTION_REJECT | saved frame | | the frame's `CELL_ASYNC` |
