@@ -23,6 +23,9 @@ Read `docs/DESIGN.md` first, then the kernel files it names. Load the `blood` sk
 - Never weaken, skip or special-case a test to raise a pass count. Record what fails.
 - `tools/t.sh NAME SECONDS ARGS...` runs `blood` with a time limit and logs to `logs/NAME.log`.
 - Compare with the C build: `/Volumes/Code/repos/quickjs-blood/ref/quickjs/qjs`.
+- test262: `tools/compare262.sh test262/test/built-ins/Array` builds our runner, runs the C one and ours on that directory of `ref/quickjs`, and prints both result lines, the most frequent messages and the tests that only ours fails. All of them: `logs/compare262/only_ours.txt`. Every test: `nohup tools/compare262.sh -t 1500 >logs/compare262.log 2>&1 </dev/null &`.
+- One test with its output: `cd ref/quickjs && ../../out/run-test262 -c test262.conf -v -f test262/test/built-ins/Array/length.js` (in a worktree, use the full path of `out/run-test262`: `ref` is a link).
+- A script: `blood build --dev qjs.main -o out/qjs`, then `out/qjs FILE`.
 - A Blood bug or limit: a minimal reproduction in `repros/<name>/` with a README line, then a workaround.
 
 ## Never get stuck
