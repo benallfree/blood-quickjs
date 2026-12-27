@@ -56,6 +56,25 @@ fn put_field_fast(mut cx: Rt, o: Val, atom: u32, v: Val) -> bool {
     cx.slots[at] = v
     true
 }
+/// `s[k]` when that one-unit string exists, or UNINIT.
+@inline(never)
+fn get_char_fast(cx: Rt, s: Val, k: u32) -> Val {
+    if !s.is_str() || cx.char_strs.len() == 0 { return UNINIT }
+    let h = s.payload()
+    if k >= cx.strs[h].len || cx.strs[h].wide || cx.strs[h].depth != 0 { return UNINIT }
+    let v = cx.char_strs[cx.strs[h].bytes[k]]
+    if v.is_str() { v } else { UNINIT }
+}
+/// `o[k] = v` right after the last element of a fast array. False: use the general path.
+@inline(never)
+fn append_fast(mut cx: Rt, o: u32, k: u32, v: Val) -> bool {
+    if (cx.objs[o].flags & OF_FAST_ARRAY) == 0 || k == INT32_MAX || !can_extend_fast_array(cx, o)
+        || (k + 1 > array_length(cx, o) && (prop_flags(cx, o, 0) & PF_WRITABLE) == 0) { return false }
+    if k + 1 > array_length(cx, o) { set_prop_value(mut cx, o, 0, mk_int((k + 1).to_i32())) }
+    cx.objs[o].vals.push(v)
+    cx.alloc += 8
+    true
+}
 /// An element of a fast array, or UNINIT.
 @inline(always)
 fn get_el_fast(cx: Rt, o: Val, k: Val) -> Val {
@@ -63,6 +82,8 @@ fn get_el_fast(cx: Rt, o: Val, k: Val) -> Val {
         let h = o.payload()
         let i = k.as_int().to_u32()
         if cx.objs[h].class == CL_ARRAY && i.to_u64() < cx.objs[h].vals.len() { return cx.objs[h].vals[i] }
+    } else if k.is_int() {
+        return get_char_fast(cx, o, k.as_int().to_u32())
     }
     UNINIT
 }
@@ -71,9 +92,12 @@ fn put_el_fast(mut cx: Rt, o: Val, k: Val, v: Val) -> bool {
     if o.is_obj() && k.is_int() {
         let h = o.payload()
         let i = k.as_int().to_u32()
-        if cx.objs[h].class == CL_ARRAY && i.to_u64() < cx.objs[h].vals.len() {
-            cx.objs[h].vals[i] = v
-            return true
+        if cx.objs[h].class == CL_ARRAY {
+            if i.to_u64() < cx.objs[h].vals.len() {
+                cx.objs[h].vals[i] = v
+                return true
+            }
+            if i.to_u64() == cx.objs[h].vals.len() { return append_fast(mut cx, h, i, v) }
         }
     }
     false

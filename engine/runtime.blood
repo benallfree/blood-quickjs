@@ -338,6 +338,8 @@ pub struct Rt {
     pub realm: u32 = 0
     /// Temporary roots.
     pub tmp: Vec<Val> = []
+    /// The one-unit strings below 256 made since the last collection, or UNDEFINED.
+    pub char_strs: Vec<Val> = []
     /// Roots held by the embedder.
     pub roots: Vec<Val> = []
     pub roots_free: Vec<u32> = []

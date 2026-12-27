@@ -152,10 +152,16 @@ pub fn find_own_property(cx: Rt, o: u32, atom: u32) -> u32 {
 }
 @inline(always)
 pub fn shape_find(cx: Rt, s: u32, atom: u32) -> u32 {
-    let h = cx.shapes[s].table[atom.to_u64() & (cx.shapes[s].table.len() - 1)]
+    shape_lookup(cx.shapes[s], atom)
+}
+@inline(always)
+@overflow(wrap)
+fn shape_lookup(s: Shape, atom: u32) -> u32 {
+    let h = s.table[atom.to_u64() & (s.table.len() - 1)]
     while h != 0 {
-        if cx.shapes[s].props[h - 1].atom == atom { return h - 1 }
-        h = cx.shapes[s].props[h - 1].next
+        let p = s.props[h - 1]
+        if p.atom == atom { return h - 1 }
+        h = p.next
     }
     NO_PROP
 }

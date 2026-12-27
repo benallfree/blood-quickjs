@@ -166,6 +166,7 @@ fn gc_mark_realm(mut cx: Rt, r: u32) {
 /// `cx.tmp`, or reachable from them.
 pub fn js_run_gc(mut cx: Rt) {
     cx.gc_count += 1
+    cx.char_strs.clear()
     gc_mark_roots(mut cx)
     gc_drain(mut cx)
     gc_clear_weak(mut cx)

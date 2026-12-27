@@ -58,7 +58,14 @@ pub fn Rt.str(mut cx: Rt, s: str) -> Val {
 pub fn Rt.empty(cx: Rt) -> Val { mk_str(cx.atoms[A_empty_string].str) }
 /// A one-unit string.
 pub fn Rt.str_char(mut cx: Rt, c: u32) -> Val {
-    if c < 256 { return cx.str8([c.to_u8()]) }
+    if c < 256 {
+        if cx.char_strs.len() == 0 { cx.char_strs = Vec.filled<Val>(256, UNDEFINED) }
+        let v = cx.char_strs[c]
+        if v.is_str() { return cx.keep(v) }
+        v = cx.str8([c.to_u8()])
+        cx.char_strs[c] = v
+        return v
+    }
     cx.str16([c.to_u8(), (c >> 8).to_u8()])
 }
 
