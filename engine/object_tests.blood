@@ -92,7 +92,8 @@ test "deleting many properties compacts the shape" {
 test "a realm of its own" {
     let cx = realm_rt()
     let r = js_new_context(mut cx)
-    assert r == 2 && cx.realm == 1
+    assert r == 2 && cx.realm == 2
+    cx.realm = 1
     assert cx.realms[1].global_obj != cx.realms[2].global_obj
     cx.tmp.clear()
     js_run_gc(mut cx)

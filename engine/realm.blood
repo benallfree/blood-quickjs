@@ -3,13 +3,12 @@ namespace js
 /// A runtime without a realm.
 pub fn js_new_runtime() -> Rt { Rt.bare() }
 
-/// Adds a realm with all the built-in objects; its index in `cx.realms`. It becomes the current
-/// realm if there was none.
+/// Adds a realm with all the built-in objects and makes it the current one; its index in
+/// `cx.realms`.
 pub fn js_new_context(mut cx: Rt) -> u32 {
     let m = cx.mark()
     cx.realms.push(Realm {})
     let r = (cx.realms.len() - 1).to_u32()
-    let saved = cx.realm
     cx.realm = r
     js_add_intrinsic_basic_objects(mut cx)
     js_add_intrinsic_base_objects(mut cx)
@@ -22,7 +21,6 @@ pub fn js_new_context(mut cx: Rt) -> u32 {
     b_atomics_init(mut cx)
     b_promise_init(mut cx)
     b_weakref_init(mut cx)
-    if saved != 0 { cx.realm = saved }
     cx.release(m)
     r
 }
