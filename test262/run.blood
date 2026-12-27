@@ -8,6 +8,7 @@ fn run_test_buf(w: Worker, t: TestInfo, filename: str, harness: str, src: str, i
     let st = std.sync.Mutex.new(HostState { show: w.show, filename: filename.clone() })
     let cx = js.js_new_runtime()
     cx.mem_limit = JS_HEAP_LIMIT
+    js.js_set_can_block(mut cx, t.can_block)
     let o = provide { TestHost(st) } { run_in(mut cx, st, t, filename, harness, src, is_strict) }
     memory = std.num.max(memory, cx.live_bytes + cx.alloc)
     let h = std.sync.Mutex.into_inner(move st)

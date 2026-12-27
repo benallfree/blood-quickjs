@@ -77,6 +77,7 @@ priv fn run(o: CmdLine, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher
 /// Runs module `name`, named by script `base`, as a worker.
 priv fn run_worker(base: str, name: str, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher) -> bool needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys } {
     let cx = js.js_new_runtime()
+    js.js_set_can_block(mut cx, true)
     let _ = js.js_new_context(mut cx)
     if (try js_init_modules(mut cx)).is_err() { return false }
     js_std_add_helpers(mut cx, [])
