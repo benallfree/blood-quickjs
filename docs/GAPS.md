@@ -3,6 +3,7 @@
 - Nesting: the parser reports "stack overflow" at 1,200 levels (`cx.max_depth`). C goes to about 700 nested brackets and about 13,000 unary operators. A chain of more than 1,200 `a ? b : c ? d : ..` branches compiles in C and fails here. To do: raise the limit, or count only what uses the native stack.
 - `Math.sin`, `tan`, `exp`, `log`, `cbrt`, `hypot`, `**` and the like can differ from C in the last digit (at most 3 units in the last place in 90,000 random calls): C uses the libm of the system.
 - Temporal strings with a month above 13 (`PlainMonthDay` accepts them): C reads past its table of month lengths, so its result is arbitrary. Ours counts no days for those months, and `ZonedDateTime.from` throws a RangeError.
+- `PlainMonthDay.prototype.with` without `monthCode`, for a date in the 13th month of a Chinese or Dangi leap year: C gives a date with month 14 (`1971-14-30`), ours another invalid one (`1970-13-30`). The right answer is month 12 of that calendar.
 - `Intl.NumberFormat` rounds numbers with more than about 18 digits to drop exactly; in C the arithmetic overflows and the last digit can be wrong.
 - Error messages with a property name that has a lone surrogate show `U+FFFD` for it.
 - `expecting '..'` syntax errors for keyword tokens print a broken byte in C (marked unfinished there) and `U+FFFD` here.

@@ -348,6 +348,7 @@ pub fn intl_mv_round_fraction(mut mv: IntlMV, max_fd: i32, min_fd: i32, rounding
 /// Rounds to significant digits.
 pub fn intl_mv_round_significant(mut mv: IntlMV, max_sd: i32, min_sd: i32, rounding_mode: i32) {
     if mv.kind != INTL_MV_NORMAL { return }
+    if mv.is_zero() && min_sd > 1 { mv.exponent = 0 }
     let drop = mv.count() - max_sd
     if !mv.is_zero() && drop > 0 {
         let positive = !mv.negative

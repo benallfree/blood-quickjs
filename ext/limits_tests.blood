@@ -73,3 +73,7 @@ test "long numbers are rounded without overflow" {
     assert result_of("new Intl.NumberFormat('en', {style: 'percent', minimumFractionDigits: 7, $opts}).format('1e400').length > 390") == "true"
     assert result_of("new Intl.NumberFormat('en', {maximumSignificantDigits: 21, useGrouping: false}).format('987654321098765432109876543210')") == "987654321098765432110000000000"
 }
+test "zero in scientific notation" {
+    let opts = "notation: 'scientific', maximumSignificantDigits: 21, maximumFractionDigits: 3, roundingPriority: 'lessPrecision'"
+    assert result_of("new Intl.NumberFormat('en', {minimumSignificantDigits: 5, $opts}).format(-0.0001)") == "-0E0"
+}
