@@ -42,6 +42,11 @@ fn gc_mark_slow(mut cx: Rt, v: Val, t: u64) {
             }
         } else if k == CELL_ATOM {
             gc_mark_atom(mut cx, h)
+        } else if k == CELL_ASYNC {
+            if !cx.ext.gen.states[h].mark {
+                cx.ext.gen.states[h].mark = true
+                cx.gray.push(v)
+            }
         }
     }
 }
@@ -71,6 +76,8 @@ fn gc_trace(mut cx: Rt, v: Val) {
     } else if v.is_str() {
         gc_mark(mut cx, cx.strs[h].left)
         gc_mark(mut cx, cx.strs[h].right)
+    } else if v.cell_kind() == CELL_ASYNC {
+        gc_trace_async(mut cx, h)
     } else {
         for i in 0..cx.funcs[h].cpool.len() { gc_mark(mut cx, cx.funcs[h].cpool[i]) }
         for i in 0..cx.funcs[h].atoms.len() { gc_mark_atom(mut cx, cx.funcs[h].atoms[i]) }
@@ -95,6 +102,7 @@ fn gc_mark_roots(mut cx: Rt) {
         gc_mark(mut cx, f.this)
         gc_mark(mut cx, f.nt)
         if f.fb != 0 { gc_mark(mut cx, mk_cell(CELL_FUNCB, f.fb)) }
+        if f.gen != 0 { gc_mark(mut cx, mk_cell(CELL_ASYNC, f.gen)) }
     }
     gc_mark_jobs(mut cx)
     for m in 1..cx.modules.len() { gc_mark_module(mut cx, m.to_u32()) }
@@ -195,6 +203,7 @@ fn gc_sweep(mut cx: Rt) {
             cx.getsets_free.push(i.to_u32())
         }
     }
+    live += gc_sweep_async(mut cx)
     let unlinked = false
     for i in 1..cx.atoms.len() {
         let a = cx.atoms[i]
@@ -249,4 +258,28 @@ fn gc_free_obj(mut cx: Rt, h: u32) {
 /// Called at function entry and loop back-edges with the frame saved.
 fn safepoint_gc(mut cx: Rt) {
     if cx.gc_stress || cx.alloc > cx.gc_threshold { js_run_gc(mut cx) }
+}
+
+/// Drops the bytecode of freed functions and moves the rest together. Every position in
+/// `cx.code` changes: only the interpreter loop calls it, when no other loop is active.
+fn js_compact_code(mut cx: Rt) {
+    let top = cx.frames.len()
+    if top > 0 { cx.frames[top - 1].pc = cx.pc }
+    for i in 0..top {
+        let fb = cx.frames[i].fb
+        if fb != 0 { cx.frames[i].pc -= cx.funcs[fb].code }
+    }
+    let old = std.mem.replace(mut cx.code, [])
+    for i in 1..cx.funcs.len() {
+        if !cx.funcs[i].live { continue }
+        let from = cx.funcs[i].code.to_u64()
+        cx.funcs[i].code = cx.code.len().to_u32()
+        push_slice(mut cx.code, old[from..from + cx.funcs[i].code_len.to_u64()])
+    }
+    cx.code_dead = 0
+    for i in 0..top {
+        let fb = cx.frames[i].fb
+        if fb != 0 { cx.frames[i].pc += cx.funcs[fb].code }
+    }
+    if top > 0 { cx.pc = cx.frames[top - 1].pc }
 }

@@ -241,7 +241,7 @@ pub struct Frame {
     pub tmp: u32 = 0
     pub realm: u32 = 0
     pub flags: u16 = 0
-    /// Saved state of a `FR_SUSPENDABLE` frame: index in `Rt.ext.gen.states`.
+    /// Saved state of a `FR_SUSPENDABLE` frame: index in `Rt.ext.gen.states`; 0: none.
     pub gen: u32 = 0
 }
 
