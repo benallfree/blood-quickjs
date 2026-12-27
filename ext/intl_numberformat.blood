@@ -546,12 +546,7 @@ fn js_numberformat_constructor(mut cx: js.Rt, this: js.Val, args: js.Args) -> js
         s.sign_display = js_intl_get_string_option(mut cx, options, "signDisplay", NF_SIGNDISPLAY_NAMES, NF_SIGNDISPLAY_AUTO)?
     }
     if s.notation == NF_NOTATION_COMPACT && s.compact_display == NF_COMPACT_UNSET { s.compact_display = NF_COMPACT_SHORT }
-    // the locale keeps its "nu" keyword when that is the numbering system used
-    if canonical is .Some(c) {
-        if js_intl_locale_get_unicode_key(c, "nu") is .Some(n) {
-            if !has_numbering_system_option || js_intl_string_to_numbering_system(n) == s.numbering_system { s.locale.push("-u-nu-$n") }
-        }
-    }
+    s.locale = locale_with_nu(s.locale, canonical, has_numbering_system_option, s.numbering_system)
     let obj = js.js_create_from_constructor(mut cx, new_target, CL_INTL_NUMBERFORMAT)?
     let _ = cx.keep(obj)
     nf_store(mut cx, obj.payload(), s)

@@ -1,0 +1,370 @@
+namespace intl
+
+const DF_STYLE_LONG: i32 = 0
+const DF_STYLE_SHORT: i32 = 1
+const DF_STYLE_NARROW: i32 = 2
+const DF_STYLE_DIGITAL: i32 = 3
+const DF_STYLE_NUMERIC: i32 = 4
+const DF_STYLE_2DIGIT: i32 = 5
+const DF_STYLE_FRACTIONAL: i32 = 6
+const DF_STYLE_NAMES: [str; 7] = ["long", "short", "narrow", "digital", "numeric", "2-digit", "fractional"]
+const DF_TOP_STYLE_NAMES: [str; 4] = ["long", "short", "narrow", "digital"]
+const DF_DISPLAY_AUTO: i32 = 0
+const DF_DISPLAY_ALWAYS: i32 = 1
+const DF_DISPLAY_NAMES: [str; 2] = ["auto", "always"]
+
+const DF_UNIT_HOURS: u64 = 4
+const DF_UNIT_MINUTES: u64 = 5
+const DF_UNIT_SECONDS: u64 = 6
+const DF_UNIT_MILLISECONDS: u64 = 7
+const DF_UNIT_MICROSECONDS: u64 = 8
+const DF_UNIT_NANOSECONDS: u64 = 9
+const DF_UNIT_COUNT: u64 = 10
+const DF_UNITS: [str; 10] = ["years", "months", "weeks", "days", "hours", "minutes", "seconds", "milliseconds", "microseconds", "nanoseconds"]
+
+// State of a DurationFormat: the locale, integers, then style and display of each unit.
+const DF_LOCALE: u64 = 0
+const DF_NUMBERING_SYSTEM: u64 = 1
+const DF_STYLE: u64 = 2
+/// -1 when the option is undefined.
+const DF_FRACTIONAL_DIGITS: u64 = 3
+const DF_UNIT_STYLE: u64 = 4
+const DF_UNIT_DISPLAY: u64 = 14
+
+/// A type of 3 to 8 letters and digits.
+fn df_is_valid_numbering_system(s: str) -> bool { s.len() >= 3 && s.len() <= 8 && all_alphanum(s) }
+fn df_style_string_to_enum(s: str) -> i32 {
+    for i in 0..DF_STYLE_NAMES.len() { if DF_STYLE_NAMES[i] == s { return i.to_i32() } }
+    -1
+}
+fn is_numeric_style(style: i32) -> bool { style == DF_STYLE_NUMERIC || style == DF_STYLE_2DIGIT }
+/// The style and display of `unit`; `prev_style` is the style of the unit before it, or -1.
+fn read_duration_unit(mut cx: js.Rt, options: js.Val, unit: u64, base_style: i32, prev_style: i32) -> (i32, i32) needs { js.Host } fails { js.Throw } {
+    let name = DF_UNITS[unit].clone()
+    let style = -1i32
+    let val = js.js_get_property_str(mut cx, options, name)?
+    if !val.is_undef() {
+        style = df_style_string_to_enum(js_to_cstring_nz(mut cx, val)?)
+        let last = if unit < DF_UNIT_HOURS { DF_STYLE_NARROW } else if unit < DF_UNIT_MILLISECONDS { DF_STYLE_2DIGIT } else { DF_STYLE_NUMERIC }
+        if style < 0 || style == DF_STYLE_DIGITAL || style > last { fail cx.range_error("invalid $name") }
+    }
+    let display_default = DF_DISPLAY_ALWAYS
+    if style < 0 {
+        let is_hms = unit >= DF_UNIT_HOURS && unit <= DF_UNIT_SECONDS
+        if base_style == DF_STYLE_DIGITAL {
+            style = if unit < DF_UNIT_HOURS { DF_STYLE_SHORT } else { DF_STYLE_NUMERIC }
+            if !is_hms { display_default = DF_DISPLAY_AUTO }
+        } else if prev_style == DF_STYLE_FRACTIONAL || is_numeric_style(prev_style) {
+            style = DF_STYLE_NUMERIC
+            if unit != DF_UNIT_MINUTES && unit != DF_UNIT_SECONDS { display_default = DF_DISPLAY_AUTO }
+        } else {
+            style = base_style
+            display_default = DF_DISPLAY_AUTO
+        }
+    }
+    if style == DF_STYLE_NUMERIC && unit >= DF_UNIT_MILLISECONDS {
+        style = DF_STYLE_FRACTIONAL
+        display_default = DF_DISPLAY_AUTO
+    }
+    let display = display_default
+    let slot = "${name}Display"
+    let dval = js.js_get_property_str(mut cx, options, slot)?
+    if !dval.is_undef() {
+        let s = js_to_cstring_nz(mut cx, dval)?
+        display = if s == "auto" { DF_DISPLAY_AUTO } else if s == "always" { DF_DISPLAY_ALWAYS } else { fail cx.range_error("invalid $slot") }
+    }
+    if display == DF_DISPLAY_ALWAYS && style == DF_STYLE_FRACTIONAL { fail cx.range_error("invalid $slot") }
+    if prev_style == DF_STYLE_FRACTIONAL && style != DF_STYLE_FRACTIONAL { fail cx.range_error("style conflict for $name") }
+    if is_numeric_style(prev_style) {
+        if style != DF_STYLE_FRACTIONAL && !is_numeric_style(style) { fail cx.range_error("style conflict for $name") }
+        if unit == DF_UNIT_MINUTES || unit == DF_UNIT_SECONDS { style = DF_STYLE_2DIGIT }
+    }
+    (style, display)
+}
+
+fn js_durationformat_constructor(mut cx: js.Rt, new_target: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let obj = js.js_create_from_constructor(mut cx, new_target, CL_INTL_DURATIONFORMAT)?
+    let _ = cx.keep(obj)
+    let locale = js_intl_extract_locale(mut cx, cx.arg(args, 0))?
+    let canonical = js_canonicalize_locale_list_first(mut cx, cx.arg(args, 0))?
+    let ns = locale_numbering_system(canonical)
+    let has_option = false
+    let options = js_intl_get_options_object(mut cx, cx.arg(args, 1))?
+    let _ = cx.keep(options)
+    let _ = js_intl_get_string_option(mut cx, options, "localeMatcher", INTL_LOCALEMATCHER_NAMES, INTL_LOCALEMATCHER_BESTFIT)?
+    let v = js.js_get_property_str(mut cx, options, "numberingSystem")?
+    if !v.is_undef() {
+        let s = js_to_cstring_nz(mut cx, v)?
+        if !df_is_valid_numbering_system(s) { fail cx.range_error("invalid numberingSystem") }
+        let n = js_intl_string_to_numbering_system(s)
+        if n != NS_UNKNOWN {
+            has_option = true
+            ns = n
+        }
+    }
+    let style = js_intl_get_string_option(mut cx, options, "style", DF_TOP_STYLE_NAMES, DF_STYLE_SHORT)?
+    let styles: Vec<i32> = []
+    let displays: Vec<i32> = []
+    let prev_style = -1i32
+    for i in 0..DF_UNIT_COUNT {
+        let (unit_style, unit_display) = read_duration_unit(mut cx, options, i, style, prev_style)?
+        styles.push(unit_style)
+        displays.push(unit_display)
+        prev_style = unit_style
+    }
+    let digits = js_intl_get_number_option(mut cx, options, "fractionalDigits", 0, 9)? ?? -1
+    let l = cx.str(locale_with_nu(locale, canonical, has_option, ns))
+    let h = obj.payload()
+    cx.objs[h].vals = [l, js.mk_int(ns), js.mk_int(style), js.mk_int(digits)]
+    for x in styles { cx.objs[h].vals.push(js.mk_int(x)) }
+    for x in displays { cx.objs[h].vals.push(js.mk_int(x)) }
+    obj
+}
+
+/// A time in seconds and nanoseconds, not negative.
+@derive(Copy)
+struct DfTime {
+    secs: i64 = 0
+    nsecs: i64 = 0
+}
+fn f64_to_i64_sat(d: f64) -> i64 { if d >= 9223372036854775808.0 { std.i64.MAX } else { d.to_i64() } }
+/// `d` units, of which `per_second` make a second; `d` is an integer below 2^84.
+fn df_timespec_from_double(d: f64, per_second: i64) -> DfTime {
+    if d <= 9223372036854775808.0 {
+        let n = f64_to_i64_sat(d)
+        return DfTime { secs: n / per_second, nsecs: n % per_second * (1000000000 / per_second) }
+    }
+    let bits = d.to_bits()
+    let a = (bits & 0xfffffffffffff | 0x10000000000000).to_i64()
+    let n = (1u64 << (bits >> 52 & 0x7ff) - 1075).to_i64()
+    let nsecs = a % per_second * (1000000000 / per_second) * n
+    DfTime { secs: a / per_second * n + nsecs / 1000000000, nsecs: nsecs % 1000000000 }
+}
+fn DfTime.add(a: DfTime, b: DfTime) -> DfTime {
+    let nsecs = a.nsecs + b.nsecs
+    DfTime { secs: a.secs + b.secs + nsecs / 1000000000, nsecs: nsecs % 1000000000 }
+}
+
+fn df_values(d: temporal.DurationData) -> Vec<f64> {
+    [d.years.to_f64(), d.months.to_f64(), d.weeks.to_f64(), d.days.to_f64(), d.hours.to_f64(), d.minutes.to_f64(), d.seconds.to_f64(), d.milliseconds.to_f64(), d.microseconds.f64(), d.nanoseconds.f64()]
+}
+/// The first value of each unit that is out of range.
+const DF_LIMITS: [f64; 10] = [4294967296.0, 4294967296.0, 4294967296.0, 104249991375.0, 2501999792984.0, 150119987579017.0, 9007199254740992.0, 9007199254740992000.0, 9007199254740992000000.0, 9007199254740992000000000.0]
+fn is_valid_duration_record(mut cx: js.Rt, values: Vec<f64>) fails { js.Throw } {
+    let has_negative = false
+    let has_positive = false
+    let v: Vec<f64> = []
+    for x in values {
+        if x < 0.0 { has_negative = true } else if x > 0.0 { has_positive = true }
+        v.push(std.f64.abs(x))
+    }
+    if has_negative && has_positive { fail cx.range_error("duration properties must not have mixed signs") }
+    for i in 0..DF_UNIT_COUNT { if v[i] >= DF_LIMITS[i] { fail cx.range_error("duration out of range") } }
+    let total = DfTime { secs: v[3].to_i64() * 86400 + v[4].to_i64() * 3600 + v[5].to_i64() * 60 + v[6].to_i64() }
+    total = total.add(df_timespec_from_double(v[7], 1000)).add(df_timespec_from_double(v[8], 1000000)).add(df_timespec_from_double(v[9], 1000000000))
+    if total.secs >= 9007199254740992 { fail cx.range_error("duration out of range") }
+}
+
+/// The value of unit `unit` (seconds, milliseconds or microseconds) and the smaller ones as a
+/// decimal number with `exponent` fraction digits.
+@overflow(wrap)
+fn df_duration_to_fractional(values: Vec<f64>, exponent: u64) -> str {
+    let is_neg = false
+    for i in 3u64..10 {
+        if values[i] != 0.0 {
+            is_neg = values[i] < 0.0
+            break
+        }
+    }
+    let total = DfTime {}
+    if exponent >= 9 { total = total.add(DfTime { secs: std.f64.abs(values[6]).to_i64() }) }
+    if exponent >= 6 { total = total.add(df_timespec_from_double(std.f64.abs(values[7]), 1000)) }
+    total = total.add(df_timespec_from_double(std.f64.abs(values[8]), 1000000)).add(df_timespec_from_double(std.f64.abs(values[9]), 1000000000))
+    // units per second, and nanoseconds per unit
+    let per_second: i64 = if exponent == 9 { 1 } else if exponent == 6 { 1000 } else { 1000000 }
+    let scale = 1000000000 / per_second
+    let q = total.secs * per_second + total.nsecs / scale
+    let r = "${total.nsecs % scale}"
+    let out = "${if is_neg { -q } else { q }}."
+    for _ in 0..exponent - r.len() { out.push("0") }
+    out.push(r)
+    out
+}
+
+/// Makes a formatter with the constructor at context slot `ctor`, and calls its `method`.
+fn df_call_formatter(mut cx: js.Rt, ctor: i32, locale: str, options: js.Val, method: str, value: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
+    let l = cx.keep(cx.str(locale))
+    let f = js.js_call_constructor(mut cx, js_get_context_value(cx, ctor), [l, options])?
+    let _ = cx.keep(f)
+    let m = js.js_get_property_str(mut cx, f, method)?
+    let _ = cx.keep(m)
+    let r = js.js_call(mut cx, m, f, [value])?
+    cx.keep(r)
+}
+fn df_list_length(mut cx: js.Rt, list: js.Val) -> u32 needs { js.Host } fails { js.Throw } {
+    let v = js.js_get_property_str(mut cx, list, "length")?
+    std.num.max(js.js_to_int32(mut cx, v)?, 0).to_u32()
+}
+/// The items of `list`.
+fn df_list_items(mut cx: js.Rt, list: js.Val) -> Vec<js.Val> needs { js.Host } fails { js.Throw } {
+    let r: Vec<js.Val> = []
+    for i in 0..df_list_length(mut cx, list)? {
+        let v = js.js_get_property_uint32(mut cx, list, i)?
+        r.push(cx.keep(v))
+    }
+    r
+}
+fn set_int(mut cx: js.Rt, o: js.Val, name: str, n: i32) needs { js.Host } fails { js.Throw } {
+    let _ = js.js_set_property_str(mut cx, o, name, js.mk_int(n))?
+}
+
+/// What a duration is made of: the texts that the list has, and the parts of each.
+struct DfGroups {
+    strings: Vec<str> = []
+    parts: Vec<Vec<js.Val>> = []
+}
+fn df_build_groups(mut cx: js.Rt, h: u32, values: Vec<f64>) -> DfGroups needs { js.Host } fails { js.Throw } {
+    let r = DfGroups {}
+    let locale = state_str(mut cx, h, DF_LOCALE)
+    let is_negative = false
+    for x in values { if x < 0.0 { is_negative = true } }
+    let display_negative_sign = true
+    let need_separator = false
+    let cur_str = ""
+    let cur_parts: Vec<js.Val> = []
+    for i in 0..DF_UNIT_COUNT {
+        let style = state_int(cx, h, DF_UNIT_STYLE + i)
+        // the smaller units are fraction digits of this one
+        let combine = i >= DF_UNIT_SECONDS && i < DF_UNIT_NANOSECONDS && state_int(cx, h, DF_UNIT_STYLE + i + 1) == DF_STYLE_FRACTIONAL
+        let should_display = values[i] != 0.0 || state_int(cx, h, DF_UNIT_DISPLAY + i) == DF_DISPLAY_ALWAYS
+        if combine { for j in i + 1..DF_UNIT_COUNT { if values[j] != 0.0 { should_display = true } } }
+        if i == DF_UNIT_MINUTES && need_separator {
+            if state_int(cx, h, DF_UNIT_DISPLAY + DF_UNIT_SECONDS) == DF_DISPLAY_ALWAYS { should_display = true }
+            for j in DF_UNIT_SECONDS..DF_UNIT_COUNT { if values[j] != 0.0 { should_display = true } }
+        }
+        if !should_display { continue }
+
+        if need_separator {
+            cur_str.push(":")
+            rtf_add_part(mut cx, mut cur_parts, "literal", ":", "")?
+        } else if cur_str != "" {
+            r.strings.push(std.mem.take(mut cur_str))
+            r.parts.push(std.mem.take(mut cur_parts))
+        }
+
+        let options = js.js_new_object(mut cx)
+        let _ = cx.keep(options)
+        set_str(mut cx, options, "numberingSystem", js_intl_numbering_system_to_string(state_int(cx, h, DF_NUMBERING_SYSTEM)))?
+        let value = js.mk_f64(values[i])
+        if display_negative_sign {
+            display_negative_sign = false
+            if values[i] == 0.0 { value = js.mk_f64(if is_negative { -0.0 } else { 0.0 }) }
+        } else {
+            set_str(mut cx, options, "signDisplay", "never")?
+        }
+        if combine {
+            value = cx.str(df_duration_to_fractional(values, (9 - i) * 3))
+            let _ = cx.keep(value)
+            let digits = state_int(cx, h, DF_FRACTIONAL_DIGITS)
+            set_int(mut cx, options, "maximumFractionDigits", if digits < 0 { 9 } else { digits })?
+            set_int(mut cx, options, "minimumFractionDigits", if digits < 0 { 0 } else { digits })?
+            set_str(mut cx, options, "roundingMode", "trunc")?
+        }
+        let unit = DF_UNITS[i][0..DF_UNITS[i].len() - 1].clone()
+        if style == DF_STYLE_2DIGIT { set_int(mut cx, options, "minimumIntegerDigits", 2)? }
+        if is_numeric_style(style) || style == DF_STYLE_FRACTIONAL {
+            let _ = js.js_set_property_str(mut cx, options, "useGrouping", js.mk_bool(false))?
+        } else {
+            set_str(mut cx, options, "style", "unit")?
+            set_str(mut cx, options, "unit", unit)?
+            set_str(mut cx, options, "unitDisplay", DF_STYLE_NAMES[style.to_u32()])?
+        }
+        let formatted = df_call_formatter(mut cx, JS_INTL_CTOR_NUMBERFORMAT, locale, options, "format", value)?
+        let list = df_call_formatter(mut cx, JS_INTL_CTOR_NUMBERFORMAT, locale, options, "formatToParts", value)?
+        let items = df_list_items(mut cx, list)?
+        for part in items { set_str(mut cx, part, "unit", unit)? }
+        cur_str.push(js_to_cstring(mut cx, formatted)?)
+        for part in items { cur_parts.push(part) }
+        if is_numeric_style(style) { need_separator = true }
+        if combine { break }
+    }
+    if cur_str != "" {
+        r.strings.push(move cur_str)
+        r.parts.push(move cur_parts)
+    }
+    r
+}
+
+fn js_durationformat_format(mut cx: js.Rt, this: js.Val, args: js.Args, to_parts: bool) -> js.Val needs { js.Host } fails { js.Throw } {
+    let h = js_get_opaque2(mut cx, this, CL_INTL_DURATIONFORMAT)?
+    let method = if to_parts { "formatToParts" } else { "format" }
+    let v = cx.arg(args, 0)
+    if v.is_undef() || v.is_null() || v.is_bool() || v.is_symbol() || v.is_number() || v.is_bigint() { fail cx.type_error("$method requires a duration argument") }
+    let values = df_values(temporal.js_to_temporal_duration(mut cx, v)?)
+    is_valid_duration_record(mut cx, values)?
+    let groups = df_build_groups(mut cx, h, values)?
+    let list = str_array(mut cx, groups.strings)
+    let _ = cx.keep(list)
+    let style = state_int(cx, h, DF_STYLE)
+    let options = js.js_new_object(mut cx)
+    let _ = cx.keep(options)
+    set_str(mut cx, options, "type", "unit")?
+    set_str(mut cx, options, "style", if style == DF_STYLE_DIGITAL { "short" } else { DF_STYLE_NAMES[style.to_u32()].clone() })?
+    let locale = state_str(mut cx, h, DF_LOCALE)
+    let r = df_call_formatter(mut cx, JS_INTL_CTOR_LISTFORMAT, locale, options, method, list)?
+    if !to_parts { return r }
+
+    // each element of the list is replaced by its parts
+    let result: Vec<js.Val> = []
+    let group: u64 = 0
+    for item in df_list_items(mut cx, r)? {
+        let t = js.js_get_property_str(mut cx, item, "type")?
+        if js_to_cstring(mut cx, t)? == "element" {
+            if group < groups.parts.len() { for part in groups.parts[group] { result.push(part) } }
+            group += 1
+        } else {
+            result.push(item)
+        }
+    }
+    js.js_create_array(mut cx, move result)
+}
+
+fn js_durationformat_resolved_options(mut cx: js.Rt, this: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
+    let h = js_get_opaque2(mut cx, this, CL_INTL_DURATIONFORMAT)?
+    let o = js.js_new_object(mut cx)
+    let _ = cx.keep(o)
+    def_str(mut cx, o, "locale", state_str(mut cx, h, DF_LOCALE))?
+    def_str(mut cx, o, "numberingSystem", js_intl_numbering_system_to_string(state_int(cx, h, DF_NUMBERING_SYSTEM)))?
+    def_str(mut cx, o, "style", DF_STYLE_NAMES[state_int(cx, h, DF_STYLE).to_u32()])?
+    for i in 0..DF_UNIT_COUNT {
+        let style = state_int(cx, h, DF_UNIT_STYLE + i)
+        def_str(mut cx, o, DF_UNITS[i], if style == DF_STYLE_FRACTIONAL { "numeric" } else { DF_STYLE_NAMES[style.to_u32()].clone() })?
+        def_str(mut cx, o, "${DF_UNITS[i]}Display", DF_DISPLAY_NAMES[state_int(cx, h, DF_UNIT_DISPLAY + i).to_u32()])?
+    }
+    let digits = state_int(cx, h, DF_FRACTIONAL_DIGITS)
+    if digits >= 0 { def_val(mut cx, o, "fractionalDigits", js.mk_int(digits))? }
+    o
+}
+
+pub fn durationformat_call(mut cx: js.Rt, i: u32, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    match i {
+        0 => js_durationformat_constructor(mut cx, this, args)?,
+        1 => js_durationformat_format(mut cx, this, args, false)?,
+        2 => js_durationformat_format(mut cx, this, args, true)?,
+        3 => js_durationformat_resolved_options(mut cx, this)?,
+        4 => js_intl_supported_locales_of(mut cx, this, args)?,
+        _ => { fail unknown_function(mut cx) },
+    }
+}
+const JS_DURATIONFORMAT_PROTO_FUNCS: [js.Def; 4] = [
+    js.Def { name: "[Symbol.toStringTag]", kind: js.DEF_STR, flags: 1, s: "Intl.DurationFormat" },
+    js.Def { name: "format", len: 1, id: ID_DURATIONFORMAT | 1 },
+    js.Def { name: "formatToParts", len: 1, id: ID_DURATIONFORMAT | 2 },
+    js.Def { name: "resolvedOptions", id: ID_DURATIONFORMAT | 3 },
+]
+const JS_DURATIONFORMAT_STATIC_FUNCS: [js.Def; 1] = [
+    js.Def { name: "supportedLocalesOf", len: 1, id: ID_DURATIONFORMAT | 4 },
+]
+pub fn js_add_durationformat(mut cx: js.Rt, intl_obj: js.Val) {
+    js_intl_new_constructor(mut cx, intl_obj, JS_INTL_CTOR_DURATIONFORMAT, CL_INTL_DURATIONFORMAT, "DurationFormat", ID_DURATIONFORMAT, 0, js.CF_CTOR, 0, JS_DURATIONFORMAT_STATIC_FUNCS, JS_DURATIONFORMAT_PROTO_FUNCS)
+}
