@@ -26,7 +26,11 @@ pub fn gc_sweep_bigints(mut cx: Rt) -> u64 {
             cx.ext.bigs.v[i].mark = false
             live += 40 + cx.ext.bigs.v[i].tab.len() * 4
         } else if cx.ext.bigs.v[i].live {
-            cx.ext.bigs.v[i] = Big { live: false }
+            // A small buffer stays, for `big_buf`.
+            let tab = std.mem.take(mut cx.ext.bigs.v[i].tab)
+            if tab.cap() > 16 { tab = [] }
+            tab.clear()
+            cx.ext.bigs.v[i] = Big { live: false, tab: move tab }
             cx.ext.bigs.free.push(i.to_u32())
         }
     }
@@ -40,11 +44,29 @@ fn big_limbs(cx: Rt, v: Val) -> Vec<u32> {
     if v.is_int() || is_inline(v) { return [v.payload()] }
     cx.ext.bigs.v[v.payload()].tab.clone()
 }
+/// An empty buffer for a result: that of the entry which `big_val` takes next.
+fn big_buf(mut cx: Rt) -> Vec<u32> {
+    let n = cx.ext.bigs.free.len()
+    if n == 0 { return [] }
+    std.mem.take(mut cx.ext.bigs.v[cx.ext.bigs.free[n - 1]].tab)
+}
+/// Gives back the buffer of a result that needs no entry.
+fn big_buf_back(mut cx: Rt, move r1: Vec<u32>) {
+    let r = move r1
+    let n = cx.ext.bigs.free.len()
+    if n == 0 { return }
+    r.clear()
+    cx.ext.bigs.v[cx.ext.bigs.free[n - 1]].tab = move r
+}
 /// Takes normalized or redundant limbs.
 fn big_val(mut cx: Rt, move tab1: Vec<u32>) -> Val {
     let tab = move tab1
     big_normalize(mut tab)
-    if tab.len() == 1 { return mk_bigint32(tab[0].to_i32()) }
+    if tab.len() == 1 {
+        let x = tab[0].to_i32()
+        if tab.cap() <= 16 { big_buf_back(mut cx, move tab) }
+        return mk_bigint32(x)
+    }
     if cx.ext.bigs.v.len() == 0 { cx.ext.bigs.v.push(Big {}) }
     cx.alloc += 40 + tab.len() * 4
     let b = Big { tab: move tab }
@@ -61,7 +83,10 @@ fn big_val(mut cx: Rt, move tab1: Vec<u32>) -> Val {
 fn big_from_i64(a: i64) -> Vec<u32> { [a.to_u32(), (a >> 32).to_u32()] }
 pub fn js_new_big_int64(mut cx: Rt, a: i64) -> Val {
     if a == a.to_i32().to_i64() { return mk_bigint32(a.to_i32()) }
-    big_val(mut cx, big_from_i64(a))
+    let r = big_buf(mut cx)
+    r.push(a.to_u32())
+    r.push((a >> 32).to_u32())
+    big_val(mut cx, move r)
 }
 pub fn js_new_big_uint64(mut cx: Rt, a: u64) -> Val {
     big_val(mut cx, [a.to_u32(), (a >> 32).to_u32(), 0])
@@ -126,11 +151,16 @@ fn big_signed(move r1: Vec<u32>, neg: bool) -> Vec<u32> {
 
 /// a + b, or a - b when `neg_b`.
 fn big_add(a: [u32], b: [u32], neg_b: bool) -> Vec<u32> {
+    let r = Vec.with_capacity<u32>((if a.len() > b.len() { a.len() } else { b.len() }) + 1)
+    big_add_to(mut r, a, b, neg_b)
+    r
+}
+/// `r`, which is empty, becomes a + b or a - b.
+fn big_add_to(mut r: Vec<u32>, a: [u32], b: [u32], neg_b: bool) {
     let n = if a.len() > b.len() { a.len() } else { b.len() }
     let flip: u32 = if neg_b { 0xffff_ffff } else { 0 }
     let sa: u32 = if big_neg_sign(a) { 0xffff_ffff } else { 0 }
     let sb: u32 = (if big_neg_sign(b) { 0xffff_ffff } else { 0 }) ^ flip
-    let r = Vec.with_capacity<u32>(n + 1)
     let carry: u64 = if neg_b { 1 } else { 0 }
     for i in 0..n + 1 {
         let x = if i < a.len() { a[i] } else { sa }
@@ -140,7 +170,33 @@ fn big_add(a: [u32], b: [u32], neg_b: bool) -> Vec<u32> {
         carry = s >> 32
     }
     big_normalize(mut r)
-    r
+}
+/// `r`, which is empty, becomes a * b: the product of the limbs as unsigned numbers, less what the
+/// sign limbs count too much.
+fn big_mul_to(mut r: Vec<u32>, a: [u32], b: [u32]) {
+    for _ in 0..a.len() + b.len() { r.push(0) }
+    let out = r.slice_mut(0, r.len())
+    for i in 0..a.len() {
+        let x = a[i].to_u64()
+        let carry: u64 = 0
+        for j in 0..b.len() {
+            let t = x * b[j].to_u64() + out[i + j].to_u64() + carry
+            out[i + j] = t.to_u32()
+            carry = t >> 32
+        }
+        out[i + b.len()] = carry.to_u32()
+    }
+    if big_neg_sign(a) { big_sub_high(mut r, b, a.len()) }
+    if big_neg_sign(b) { big_sub_high(mut r, a, b.len()) }
+}
+/// Subtracts `x` from the limbs from `at` on, which are as many.
+fn big_sub_high(mut r: Vec<u32>, x: [u32], at: u64) {
+    let carry: u64 = 1
+    for i in 0..x.len() {
+        let t = r[at + i].to_u64() + (x[i] ^ 0xffff_ffff).to_u64() + carry
+        r[at + i] = t.to_u32()
+        carry = t >> 32
+    }
 }
 /// Product of two unsigned magnitudes.
 fn mp_mul(a: [u32], b: [u32]) -> Vec<u32> {
@@ -597,6 +653,11 @@ pub fn js_to_big_int128(mut cx: Rt, v: Val) -> (u64, u64) needs { Host } fails {
     (lo, hi)
 }
 
+/// `r`, which is empty, becomes the sum, difference or product.
+fn big_op_to(mut r: Vec<u32>, op: u8, a: [u32], b: [u32]) {
+    if op == OP_mul { big_mul_to(mut r, a, b) } else { big_add_to(mut r, a, b, op == OP_sub) }
+}
+fn big_size64(cx: Rt, v: Val) -> u64 { if is_inline(v) { 1 } else { big_len64(cx.ext.bigs.v[v.payload()].tab) } }
 /// Arithmetic, logic and shifts on two BigInts.
 pub fn js_bigint_binary(mut cx: Rt, op: u8, a: Val, b: Val) -> Val fails { Throw } {
     if is_inline(a) && is_inline(b) {
@@ -611,14 +672,22 @@ pub fn js_bigint_binary(mut cx: Rt, op: u8, a: Val, b: Val) -> Val fails { Throw
         if op == OP_or { return js_new_big_int64(mut cx, x | y) }
         if op == OP_xor { return js_new_big_int64(mut cx, x ^ y) }
     }
+    if (op == OP_add || op == OP_sub || op == OP_mul) && !(is_inline(a) && is_inline(b)) {
+        if op == OP_mul { big_check(mut cx, big_size64(cx, a) + big_size64(cx, b))? }
+        let r = big_buf(mut cx)
+        if is_inline(a) {
+            big_op_to(mut r, op, [a.payload()], cx.ext.bigs.v[b.payload()].tab)
+        } else if is_inline(b) {
+            big_op_to(mut r, op, cx.ext.bigs.v[a.payload()].tab, [b.payload()])
+        } else {
+            big_op_to(mut r, op, cx.ext.bigs.v[a.payload()].tab, cx.ext.bigs.v[b.payload()].tab)
+        }
+        return big_val(mut cx, move r)
+    }
     let x = big_limbs(cx, a)
     let y = big_limbs(cx, b)
     let r: Vec<u32> = []
-    if op == OP_add || op == OP_sub {
-        r = big_add(x, y, op == OP_sub)
-    } else if op == OP_mul {
-        r = big_mul(mut cx, x, y)?
-    } else if op == OP_div || op == OP_mod {
+    if op == OP_div || op == OP_mod {
         r = big_divrem(mut cx, x, y, op == OP_mod)?
     } else if op == OP_pow {
         r = big_pow(mut cx, x, y)?
