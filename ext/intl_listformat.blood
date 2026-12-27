@@ -1,0 +1,168 @@
+namespace intl
+
+const LF_TYPE_CONJUNCTION: i32 = 0
+const LF_TYPE_DISJUNCTION: i32 = 1
+const LF_STYLE_LONG: i32 = 0
+const LF_STYLE_SHORT: i32 = 1
+const LF_STYLE_NARROW: i32 = 2
+const LF_TYPE_NAMES: [str; 3] = ["conjunction", "disjunction", "unit"]
+const LF_STYLE_NAMES: [str; 3] = ["long", "short", "narrow"]
+
+// State of a ListFormat.
+const LF_LOCALE: u64 = 0
+const LF_TYPE: u64 = 1
+const LF_STYLE: u64 = 2
+
+fn js_listformat_constructor(mut cx: js.Rt, new_target: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let locale = js_intl_extract_locale(mut cx, cx.arg(args, 0))?
+    let list_type = LF_TYPE_CONJUNCTION
+    let style = LF_STYLE_LONG
+    if args.n > 1 {
+        let options = js_intl_get_options_object(mut cx, cx.arg(args, 1))?
+        // localeMatcher first (spec order)
+        let _ = js_intl_get_string_option(mut cx, options, "localeMatcher", INTL_LOCALEMATCHER_NAMES, INTL_LOCALEMATCHER_BESTFIT)?
+        list_type = js_intl_get_string_option(mut cx, options, "type", LF_TYPE_NAMES, LF_TYPE_CONJUNCTION)?
+        style = js_intl_get_string_option(mut cx, options, "style", LF_STYLE_NAMES, LF_STYLE_LONG)?
+    }
+    let obj = js.js_create_from_constructor(mut cx, new_target, CL_INTL_LISTFORMAT)?
+    let loc = cx.str(locale)
+    cx.objs[obj.payload()].vals = [loc, js.mk_int(list_type), js.mk_int(style)]
+    obj
+}
+
+/// A string up to its first zero character, as C code sees it.
+fn cstring_val(mut cx: js.Rt, v: js.Val) -> js.Val {
+    let _ = cx.flat(v)
+    let s = cx.sv(v)
+    for i in 0..s.len() { if s.at(i) == 0 { return js.js_sub_string(mut cx, v, 0, i.to_u32()) } }
+    v
+}
+
+/// The strings an iterable yields; TypeError for any other value.
+fn string_list_from_iterable(mut cx: js.Rt, iterable: js.Val) -> Vec<js.Val> needs { js.Host } fails { js.Throw } {
+    let list: Vec<js.Val> = []
+    if iterable.is_undef() { return list }
+    let iter = js.js_get_iterator(mut cx, iterable, false)?
+    let next_method = js.js_get_property_str(mut cx, iter, "next")?
+    loop {
+        let r = js.js_iterator_next(mut cx, iter, next_method)?
+        if r.1 { break }
+        if !r.0.is_str() {
+            let e = cx.type_error("iterable yielded non-string value")
+            js.js_iterator_close(mut cx, iter, true)?
+            fail e
+        }
+        let _ = cx.keep(r.0)
+        list.push(cstring_val(mut cx, r.0))
+    }
+    list
+}
+
+fn is_locale_spanish(locale: str) -> bool { locale.starts_with("es") }
+fn is_locale_british(locale: str) -> bool { locale.starts_with("en-GB") }
+
+/// Separators: between items, before the last item, between two items. C also has one before the
+/// first item, which is always empty.
+fn js_listformat_get_separators(locale: str, list_type: i32, style: i32) -> (str, str, str) {
+    let is_short = style == LF_STYLE_SHORT
+    if style == LF_STYLE_NARROW { return (" ", " ", " ") }
+    if is_locale_spanish(locale) {
+        return if is_short { (", ", ", ", " y ") } else { (", ", " y ", " y ") }
+    }
+    if list_type == LF_TYPE_CONJUNCTION {
+        if is_short { return (", ", ", & ", " & ") }
+        if is_locale_british(locale) { return (", ", " and ", " and ") }
+        return (", ", ", and ", " and ")
+    }
+    if list_type == LF_TYPE_DISJUNCTION { return (", ", ", or ", " or ") }
+    (", ", ", ", ", ")
+}
+
+fn list_separators(mut cx: js.Rt, s: u32) -> (js.Val, js.Val, js.Val) {
+    let locale = state_str(mut cx, s, LF_LOCALE)
+    let r = js_listformat_get_separators(locale, state_int(cx, s, LF_TYPE), state_int(cx, s, LF_STYLE))
+    (cx.str(r.0), cx.str(r.1), cx.str(r.2))
+}
+/// The separator before item `i` of `n`.
+fn separator_before(seps: (js.Val, js.Val, js.Val), i: u64, n: u64) -> js.Val {
+    if n == 2 { seps.2 } else if i == n - 1 { seps.1 } else { seps.0 }
+}
+
+fn js_listformat_format_to_parts(mut cx: js.Rt, s: u32, list: [js.Val]) -> js.Val needs { js.Host } fails { js.Throw } {
+    let seps = list_separators(mut cx, s)
+    let arr = js.js_new_array(mut cx)
+    let idx: u32 = 0
+    let n = list.len()
+    for i in 0..n {
+        if i > 0 {
+            push_part(mut cx, arr, idx, "literal", separator_before(seps, i, n))?
+            idx += 1
+        }
+        push_part(mut cx, arr, idx, "element", list[i])?
+        idx += 1
+    }
+    arr
+}
+/// Sets item `idx` of `arr` to `{type, value}`.
+fn push_part(mut cx: js.Rt, arr: js.Val, idx: u32, part_type: str, value: js.Val) needs { js.Host } fails { js.Throw } {
+    let m = cx.mark()
+    let part = js.js_new_object(mut cx)
+    define_str_field(mut cx, part, "type", part_type)?
+    define_field(mut cx, part, "value", value)?
+    let _ = js.js_define_property_value_uint32(mut cx, arr, idx, part, js.PF_C_W_E)?
+    cx.release(m)
+}
+
+fn js_listformat_format(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = js_get_opaque2(mut cx, this, CL_INTL_LISTFORMAT)?
+    let list = string_list_from_iterable(mut cx, cx.arg(args, 0))?
+    let seps = list_separators(mut cx, s)
+    let b = js.StrBuf {}
+    let n = list.len()
+    for i in 0..n {
+        if i > 0 { b.put_str(mut cx, separator_before(seps, i, n)) }
+        b.put_str(mut cx, list[i])
+    }
+    b.check(mut cx)?
+    b.end(mut cx)
+}
+
+fn js_listformat_format_to_parts_method(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = js_get_opaque2(mut cx, this, CL_INTL_LISTFORMAT)?
+    let list = string_list_from_iterable(mut cx, cx.arg(args, 0))?
+    js_listformat_format_to_parts(mut cx, s, list)?
+}
+
+fn js_listformat_resolved_options(mut cx: js.Rt, this: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = js_get_opaque2(mut cx, this, CL_INTL_LISTFORMAT)?
+    let obj = js.js_new_object(mut cx)
+    define_field(mut cx, obj, "locale", cx.objs[s].vals[LF_LOCALE])?
+    define_str_field(mut cx, obj, "type", LF_TYPE_NAMES[state_int(cx, s, LF_TYPE).to_u64()])?
+    define_str_field(mut cx, obj, "style", LF_STYLE_NAMES[state_int(cx, s, LF_STYLE).to_u64()])?
+    obj
+}
+
+const JS_LISTFORMAT_PROTO_FUNCS: [js.Def; 4] = [
+    js.Def { name: "[Symbol.toStringTag]", kind: js.DEF_STR, flags: js.PF_CONFIGURABLE, s: "Intl.ListFormat" },
+    js.Def { name: "format", len: 1, id: ID_LISTFORMAT | 1 },
+    js.Def { name: "formatToParts", len: 1, id: ID_LISTFORMAT | 2 },
+    js.Def { name: "resolvedOptions", id: ID_LISTFORMAT | 3 },
+]
+const JS_LISTFORMAT_STATIC_FUNCS: [js.Def; 1] = [
+    js.Def { name: "supportedLocalesOf", len: 1, id: ID_LISTFORMAT | 4 },
+]
+
+pub fn listformat_call(mut cx: js.Rt, i: u32, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    match i {
+        0 => js_listformat_constructor(mut cx, this, args)?,
+        1 => js_listformat_format(mut cx, this, args)?,
+        2 => js_listformat_format_to_parts_method(mut cx, this, args)?,
+        3 => js_listformat_resolved_options(mut cx, this)?,
+        4 => js_intl_supported_locales_of(mut cx, this, args)?,
+        _ => { fail unknown_function(mut cx) },
+    }
+}
+
+pub fn js_add_listformat(mut cx: js.Rt, intl_obj: js.Val) {
+    js_intl_new_constructor(mut cx, intl_obj, JS_INTL_CTOR_LISTFORMAT, CL_INTL_LISTFORMAT, "ListFormat", ID_LISTFORMAT, 0, js.CF_CTOR, 0, JS_LISTFORMAT_STATIC_FUNCS, JS_LISTFORMAT_PROTO_FUNCS)
+}

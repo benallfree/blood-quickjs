@@ -1,0 +1,271 @@
+namespace intl
+
+const GRANULARITY_GRAPHEME: i32 = 0
+const GRANULARITY_WORD: i32 = 1
+const GRANULARITY_SENTENCE: i32 = 2
+const GRANULARITY_NAMES: [str; 3] = ["grapheme", "word", "sentence"]
+
+// State of a Segmenter.
+const SEG_LOCALE: u64 = 0
+const SEG_GRANULARITY: u64 = 1
+// State of a Segments object and of a Segment Iterator.
+const SEGS_SEGMENTER: u64 = 0
+const SEGS_STRING: u64 = 1
+/// Index of the next code unit; only in the iterator.
+const SEGS_NEXT_INDEX: u64 = 2
+
+const SEGMENTER_AVAILABLE: [str; 10] = ["ar", "de", "en", "fr", "hi", "it", "ja", "ko", "sr", "zh"]
+
+/// Defines property `name` of a new object (writable, enumerable, configurable).
+pub fn define_field(mut cx: js.Rt, obj: js.Val, name: str, v: js.Val) needs { js.Host } fails { js.Throw } {
+    let _ = js.js_define_property_value_str(mut cx, obj, name, v, js.PF_C_W_E)?
+}
+/// The same with a string value.
+pub fn define_str_field(mut cx: js.Rt, obj: js.Val, name: str, s: str) needs { js.Host } fails { js.Throw } {
+    let v = cx.str(s)
+    define_field(mut cx, obj, name, v)?
+}
+
+fn js_segmenter_constructor(mut cx: js.Rt, new_target: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let locale: str = "en-US"
+    let locales = js_canonicalize_locale_list_c(mut cx, cx.arg(args, 0))?
+    for l in locales {
+        let found = false
+        for a in SEGMENTER_AVAILABLE {
+            if l.starts_with(a) && (l.len() == a.len() || l.byte(a.len()) == '-') {
+                found = true
+                break
+            }
+        }
+        if found {
+            locale = l.clone()
+            break
+        }
+    }
+    let a1 = cx.arg(args, 1)
+    let options = if a1.is_undef() { js.js_new_object_proto(mut cx, js.NULL) } else { js.js_to_object(mut cx, a1)? }
+    // Read localeMatcher first (spec order).
+    let _ = js_intl_get_string_option(mut cx, options, "localeMatcher", INTL_LOCALEMATCHER_NAMES, INTL_LOCALEMATCHER_BESTFIT)?
+    let granularity = js_intl_get_string_option(mut cx, options, "granularity", GRANULARITY_NAMES, GRANULARITY_GRAPHEME)?
+    let obj = js.js_create_from_constructor(mut cx, new_target, CL_INTL_SEGMENTER)?
+    let loc = cx.str(locale)
+    cx.objs[obj.payload()].vals = [loc, js.mk_int(granularity)]
+    obj
+}
+
+fn create_segment_data(mut cx: js.Rt, str_val: js.Val, index: u64, segment_len: u64, is_word_like: bool, include_is_word_like: bool) -> js.Val needs { js.Host } fails { js.Throw } {
+    let obj = js.js_new_object(mut cx)
+    let seg_str = js.js_sub_string(mut cx, str_val, index.to_u32(), (index + segment_len).to_u32())
+    define_field(mut cx, obj, "segment", seg_str)?
+    define_field(mut cx, obj, "index", js.mk_int(index.to_i32()))?
+    define_field(mut cx, obj, "input", str_val)?
+    if include_is_word_like { define_field(mut cx, obj, "isWordLike", js.mk_bool(is_word_like))? }
+    obj
+}
+
+/// ASCII letter or digit.
+pub fn is_alnum(c: u32) -> bool { (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') }
+
+/// Letter, digit, non-ASCII, or some punctuation.
+fn is_word_char(c: u32) -> bool {
+    c > 127 || is_alnum(c) || c == '.' || c == '-' || c == '+' || c == '%' || c == '$' || c == '_' || c == '\''
+}
+
+/// Whether `c` is part of the grapheme cluster that `prev_c` ends.
+fn is_grapheme_extender(prev_c: u32, c: u32) -> bool {
+    if js.unicode.unicode_get_cc(c) > 0 { return true }
+    // Thai vowels and marks with combining class 0
+    if (c >= 0x0e31 && c <= 0x0e3a) || (c >= 0x0e47 && c <= 0x0e4e) { return true }
+    // Emoji skin tone modifiers
+    if c >= 0x1f3fb && c <= 0x1f3ff { return true }
+    // Variation selectors
+    if c >= 0xfe00 && c <= 0xfe0f { return true }
+    // ZWJ, and the character after it (emoji sequences)
+    if c == 0x200d || prev_c == 0x200d { return true }
+    // Regional indicators form flag pairs
+    prev_c >= 0x1f1e6 && prev_c <= 0x1f1ff && c >= 0x1f1e6 && c <= 0x1f1ff
+}
+
+/// Hangul Jamo type: 0 none, 1 L, 2 V, 3 LV, 4 LVT, 5 T.
+fn hangul_jamo_type(c: u32) -> u8 {
+    if c >= 0x1100 && c <= 0x115f { return 1 }
+    if c >= 0x1160 && c <= 0x11a7 { return 2 }
+    if c >= 0x11a8 && c <= 0x11ff { return 5 }
+    if c >= 0xac00 && c <= 0xd7a3 { return if (c - 0xac00) % 28 == 0 { 3 } else { 4 } }
+    0
+}
+
+/// Whether two Hangul characters are in the same cluster.
+fn hangul_combine(prev_type: u8, t: u8) -> bool {
+    match prev_type {
+        1 => t >= 1 && t <= 4,
+        2 | 3 => t == 2 || t == 5,
+        4 | 5 => t == 5,
+        _ => false,
+    }
+}
+
+/// The end of the grapheme cluster that starts at `start`.
+fn grapheme_end(s: js.SV, start: u64) -> u64 {
+    let len = s.len()
+    let idx = start
+    let prev_c = s.getc(mut idx)
+    let prev_type = hangul_jamo_type(prev_c)
+    while idx < len {
+        let next_idx = idx
+        let c2 = s.getc(mut next_idx)
+        let type2 = hangul_jamo_type(c2)
+        if !hangul_combine(prev_type, type2) && !is_grapheme_extender(prev_c, c2) { break }
+        prev_c = c2
+        prev_type = type2
+        idx = next_idx
+    }
+    idx
+}
+
+fn is_surrogate(c: u32) -> bool { c >= 0xd800 && c <= 0xdfff }
+
+/// The word segment with the code unit `pos`: start, length, whether it is like a word.
+fn word_containing(s: js.SV, pos: u64) -> (u64, u64, bool) {
+    let len = s.len()
+    let idx: u64 = 0
+    let start: u64 = 0
+    let first: Option<bool> = .None
+    while idx < len {
+        let c = s.getc(mut idx)
+        let w = is_word_char(c)
+        let first_word = first ?? w
+        first = .Some(first_word)
+        if idx >= len { return (start, idx - start, first_word) }
+        let peek = idx
+        let next_c = s.getc(mut peek)
+        let next_w = is_word_char(next_c)
+        if w != next_w || is_surrogate(c) || is_surrogate(next_c) {
+            if start <= pos && pos < idx { return (start, idx - start, first_word) }
+            start = idx
+            first = .Some(next_w)
+        }
+    }
+    (start, 0, false)
+}
+
+fn js_segments_containing(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let seg = js_get_opaque2(mut cx, this, CL_INTL_SEGMENTS)?
+    let granularity = state_int(cx, cx.objs[seg].vals[SEGS_SEGMENTER].payload(), SEG_GRANULARITY)
+    let str_val = cx.keep(cx.objs[seg].vals[SEGS_STRING])
+    let pos1 = js.js_to_int32_sat(mut cx, cx.arg(args, 0))?
+    let _ = cx.flat(str_val)
+    let len = cx.str_len(str_val).to_u64()
+    if pos1 < 0 || pos1.to_u64() >= len { return js.UNDEFINED }
+    let pos = pos1.to_u64()
+    if granularity == GRANULARITY_SENTENCE { return create_segment_data(mut cx, str_val, 0, len, false, false)? }
+    if granularity == GRANULARITY_GRAPHEME {
+        let start: u64 = 0
+        let end = grapheme_end(cx.sv(str_val), 0)
+        while end <= pos {
+            start = end
+            end = grapheme_end(cx.sv(str_val), start)
+        }
+        return create_segment_data(mut cx, str_val, start, end - start, false, false)?
+    }
+    let r = word_containing(cx.sv(str_val), pos)
+    create_segment_data(mut cx, str_val, r.0, r.1, r.2, true)?
+}
+
+fn js_segments_iterator(mut cx: js.Rt, this: js.Val) -> js.Val fails { js.Throw } {
+    let seg = js_get_opaque2(mut cx, this, CL_INTL_SEGMENTS)?
+    let obj = js.js_new_object_class(mut cx, CL_INTL_SEGMENT_ITERATOR)
+    cx.objs[obj.payload()].vals = [cx.objs[seg].vals[SEGS_SEGMENTER], cx.objs[seg].vals[SEGS_STRING], js.mk_int(0)]
+    obj
+}
+
+fn js_segment_iterator_next(mut cx: js.Rt, this: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
+    let it = js_get_opaque2(mut cx, this, CL_INTL_SEGMENT_ITERATOR)?
+    let granularity = state_int(cx, cx.objs[it].vals[SEGS_SEGMENTER].payload(), SEG_GRANULARITY)
+    let str_val = cx.keep(cx.objs[it].vals[SEGS_STRING])
+    let _ = cx.flat(str_val)
+    let len = cx.str_len(str_val).to_u64()
+    let start = state_int(cx, it, SEGS_NEXT_INDEX).to_u64()
+    if start >= len {
+        cx.iter_done = js.ITER_DONE
+        return js.UNDEFINED
+    }
+    let end = len
+    let is_word_like = false
+    if granularity == GRANULARITY_SENTENCE {
+        start = 0
+    } else if granularity == GRANULARITY_GRAPHEME {
+        end = grapheme_end(cx.sv(str_val), start)
+    } else {
+        let s = cx.sv(str_val)
+        let idx = start
+        is_word_like = is_word_char(s.getc(mut idx))
+        while idx < len {
+            let prev_idx = idx
+            if is_word_char(s.getc(mut idx)) != is_word_like {
+                idx = prev_idx
+                break
+            }
+        }
+        end = idx
+    }
+    cx.objs[it].vals[SEGS_NEXT_INDEX] = js.mk_int(end.to_i32())
+    let value = create_segment_data(mut cx, str_val, start, end - start, is_word_like, granularity == GRANULARITY_WORD)?
+    cx.iter_done = js.ITER_VALUE
+    value
+}
+
+fn js_segmenter_segment(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let _ = js_get_opaque2(mut cx, this, CL_INTL_SEGMENTER)?
+    let str_val = js.js_to_string(mut cx, cx.arg(args, 0))?
+    let obj = js.js_new_object_class(mut cx, CL_INTL_SEGMENTS)
+    cx.objs[obj.payload()].vals = [this, str_val]
+    obj
+}
+
+fn js_segmenter_resolved_options(mut cx: js.Rt, this: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = js_get_opaque2(mut cx, this, CL_INTL_SEGMENTER)?
+    let obj = js.js_new_object(mut cx)
+    define_field(mut cx, obj, "locale", cx.objs[s].vals[SEG_LOCALE])?
+    define_str_field(mut cx, obj, "granularity", GRANULARITY_NAMES[state_int(cx, s, SEG_GRANULARITY).to_u64()])?
+    obj
+}
+
+const JS_SEGMENTS_PROTO_FUNCS: [js.Def; 2] = [
+    js.Def { name: "containing", len: 1, id: ID_SEGMENTER | 1 },
+    js.Def { name: "[Symbol.iterator]", id: ID_SEGMENTER | 2 },
+]
+const JS_SEGMENT_ITERATOR_PROTO_FUNCS: [js.Def; 1] = [
+    js.Def { name: "next", id: ID_SEGMENTER | 3, cf: js.CF_ITERATOR_NEXT },
+]
+const JS_SEGMENTER_PROTO_FUNCS: [js.Def; 3] = [
+    js.Def { name: "[Symbol.toStringTag]", kind: js.DEF_STR, flags: js.PF_CONFIGURABLE, s: "Intl.Segmenter" },
+    js.Def { name: "segment", len: 1, id: ID_SEGMENTER | 4 },
+    js.Def { name: "resolvedOptions", id: ID_SEGMENTER | 5 },
+]
+const JS_SEGMENTER_STATIC_FUNCS: [js.Def; 1] = [
+    js.Def { name: "supportedLocalesOf", len: 1, id: ID_SEGMENTER | 6 },
+]
+
+pub fn segmenter_call(mut cx: js.Rt, i: u32, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    match i {
+        0 => js_segmenter_constructor(mut cx, this, args)?,
+        1 => js_segments_containing(mut cx, this, args)?,
+        2 => js_segments_iterator(mut cx, this)?,
+        3 => js_segment_iterator_next(mut cx, this)?,
+        4 => js_segmenter_segment(mut cx, this, args)?,
+        5 => js_segmenter_resolved_options(mut cx, this)?,
+        6 => js_intl_supported_locales_of(mut cx, this, args)?,
+        _ => { fail unknown_function(mut cx) },
+    }
+}
+
+pub fn js_add_segmenter(mut cx: js.Rt, intl_obj: js.Val) {
+    let segments_proto = js.js_new_object(mut cx)
+    js.js_set_property_function_list(mut cx, segments_proto, JS_SEGMENTS_PROTO_FUNCS)
+    js.js_set_class_proto(mut cx, CL_INTL_SEGMENTS, segments_proto)
+    let segiter_proto = js.js_new_object(mut cx)
+    js.js_set_property_function_list(mut cx, segiter_proto, JS_SEGMENT_ITERATOR_PROTO_FUNCS)
+    js.js_set_class_proto(mut cx, CL_INTL_SEGMENT_ITERATOR, segiter_proto)
+    js_intl_new_constructor(mut cx, intl_obj, -1, CL_INTL_SEGMENTER, "Segmenter", ID_SEGMENTER, 0, js.CF_CTOR, 0, JS_SEGMENTER_STATIC_FUNCS, JS_SEGMENTER_PROTO_FUNCS)
+}
