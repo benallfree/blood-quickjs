@@ -207,7 +207,10 @@ pub fn js_poll_interrupts(mut cx: Rt) needs { Host } fails { Throw } {
 /// collect.
 pub fn js_check_memory(mut cx: Rt, extra: u64) fails { Throw } {
     if cx.mem_limit == 0 || cx.live_bytes + cx.alloc + extra <= cx.mem_limit { return }
-    if cx.live_bytes + extra <= cx.mem_limit && cx.alloc < gc_step(cx) { return }
+    // After a failure there is a little room, so that a handler can run while the program still
+    // holds everything.
+    let most = if cx.oom_wait > 0 { cx.mem_limit + cx.mem_limit / 4 } else { cx.mem_limit }
+    if cx.live_bytes + extra <= most && cx.alloc < gc_step(cx) { return }
     // A program that goes on without letting anything go fails more and more often without a
     // collection.
     if cx.oom_skip == 0 && extra <= cx.mem_limit {

@@ -422,6 +422,16 @@ pub fn Rt.new_obj(mut cx: Rt, shape: u32, class: u16) -> u32 {
     h
 }
 
+/// A block for `cap` from a larger free one, whose rest stays free.
+fn Rt.split_slots(mut cx: Rt, cap: u8) -> Option<u32> {
+    for k in cap.to_u64() + 1..cx.slots_free.len() {
+        if cx.slots_free[k].try_pop() is .Some(at) {
+            for j in cap.to_u64()..k { cx.slots_free[j].push(at + (1u32 << (j - 1).to_u32())) }
+            return .Some(at)
+        }
+    }
+    .None
+}
 /// Makes room for `n` property values.
 pub fn Rt.grow_slots(mut cx: Rt, h: u32, n: u64) {
     let old_cap = cx.objs[h].cap
@@ -432,6 +442,8 @@ pub fn Rt.grow_slots(mut cx: Rt, h: u32, n: u64) {
     while cx.slots_free.len() <= cap.to_u64() { cx.slots_free.push([]) }
     let at: u32 = 0
     if cx.slots_free[cap].try_pop() is .Some(i) {
+        at = i
+    } else if cx.split_slots(cap) is .Some(i) {
         at = i
     } else {
         at = cx.slots.len().to_u32()

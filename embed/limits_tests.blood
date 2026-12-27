@@ -14,7 +14,7 @@ test "jobs without end stay under the memory limit" {
             i += 1
             most = std.num.max(most, js.js_memory_usage(cx).bytes)
         }
-        assert most < 10 << 20
+        assert most < 12 << 20
         assert js.js_memory_usage(cx).jobs < 30000
     }
 }
@@ -46,8 +46,7 @@ test "deep recursion throws, and the engine goes on" {
     let st = std.sync.Mutex.new(App {})
     defer close_app(move st)
     provide { AppHost(st) } {
-        // A dev build needs about 40 KB of native stack for a level, a release build 4 KB.
-        let cx = new_engine(st, js.Limits { depth: 100, memory: 64 << 20 })?
+        let cx = new_engine(st, js.Limits { memory: 64 << 20 })?
         for s in DEEP {
             let r = eval_text(mut cx, s)
             let ok = r == "InternalError: stack overflow" || r == "SyntaxError: stack overflow"
@@ -78,6 +77,7 @@ test "the memory limit throws an error that JavaScript can catch" {
     provide { AppHost(st) } {
         for s in LARGE {
             let cx = new_engine(st, js.Limits { memory: 6 << 20 })?
+            // The handler runs while the globals still hold everything.
             let r = eval_text(mut cx, "try { $s } catch (e) { e.name + ' ' + e.message }")
             let ok = r == "InternalError out of memory" || r == "InternalError: out of memory" || (s.contains("n ") && r.starts_with("RangeError"))
             assert "$s => $r $ok" == "$s => $r true"

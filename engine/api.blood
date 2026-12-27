@@ -441,7 +441,7 @@ pub fn js_memory_usage(cx: Rt) -> MemoryUsage {
 pub fn js_new_bytes(mut cx: Rt, bytes: [u8]) -> Val fails { Throw } { js_new_uint8_array_copy2(mut cx, bytes, false)? }
 /// A copy of the bytes that a typed array or an ArrayBuffer covers. Throws for other
 /// values and for detached buffers.
-pub fn js_to_bytes(mut cx: Rt, v: Val) -> Vec<u8> fails { Throw } {
+pub fn js_to_bytes(mut cx: Rt, v: Val) -> Vec<u8> needs { Host } fails { Throw } {
     let m = cx.mark()
     let buffer = v
     let start: u64 = 0

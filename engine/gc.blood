@@ -182,8 +182,8 @@ pub fn js_run_gc(mut cx: Rt) {
         let least = gc_step(cx)
         if room < least { room = least }
         if room < cx.gc_threshold { cx.gc_threshold = room }
-        // Over it: every function entry fails until something is let go.
-        if cx.live_bytes > cx.mem_limit { cx.gc_threshold = 0 }
+        // Far over it: every check fails until something is let go.
+        if cx.live_bytes > cx.mem_limit + cx.mem_limit / 4 { cx.gc_threshold = 0 }
     }
 }
 
