@@ -508,17 +508,6 @@ fn js_new_arguments(mut cx: Rt, class: u16, argc: u32) -> Val {
     let r = cx.realm
     let mapped = class == CL_MAPPED_ARGUMENTS
     let shape = if mapped { cx.realms[r].mapped_arguments_shape } else { cx.realms[r].arguments_shape }
-    if shape == 0 {
-        let p = cx.class_proto(CL_OBJECT).obj()
-        shape = js_new_shape_nohash(mut cx, p)
-        shape_push(mut cx, shape, A_length, PF_WRITABLE | PF_CONFIGURABLE)
-        shape_push(mut cx, shape, A_Symbol_iterator, PF_WRITABLE | PF_CONFIGURABLE)
-        shape_push(mut cx, shape, A_callee, if mapped { PF_WRITABLE | PF_CONFIGURABLE } else { PF_GETSET })
-        cx.shapes[shape].hash = shape_mix(shape_initial_hash(p), if mapped { 2 } else { 1 })
-        shape_link(mut cx, shape)
-        cx.shapes[shape].refs = 1
-        if mapped { cx.realms[r].mapped_arguments_shape = shape } else { cx.realms[r].arguments_shape = shape }
-    }
     let h = cx.new_obj(shape, class)
     cx.objs[h].flags = OF_EXTENSIBLE | OF_EXOTIC | OF_FAST_ARRAY
     set_prop_value(mut cx, h, 0, mk_u32(argc))
