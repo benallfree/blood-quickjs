@@ -6,9 +6,6 @@ fn no_function(mut cx: Rt, i: u32) -> Throw { cx.internal_error("unknown native 
 
 pub fn b_array_init(mut _cx: Rt) {}
 pub fn b_iterator_init(mut _cx: Rt) {}
-pub fn b_number_init(mut _cx: Rt) {}
-pub fn b_string_init(mut _cx: Rt) {}
-pub fn b_math_init(mut _cx: Rt) {}
 pub fn b_date_init(mut _cx: Rt) {}
 pub fn b_regexp_init(mut _cx: Rt) {}
 pub fn b_json_init(mut _cx: Rt) {}
@@ -20,16 +17,11 @@ pub fn b_weakref_init(mut _cx: Rt) {}
 pub fn b_generator_init(mut _cx: Rt) {}
 pub fn b_disposable_stack_init(mut _cx: Rt) {}
 pub fn b_promise_init(mut _cx: Rt) {}
-pub fn b_global_init(mut _cx: Rt) {}
-pub fn b_bigint_init(mut _cx: Rt) {}
 pub fn b_typed_array_init(mut _cx: Rt) {}
 pub fn b_atomics_init(mut _cx: Rt) {}
 
 pub fn b_array_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 pub fn b_iterator_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
-pub fn b_number_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
-pub fn b_string_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
-pub fn b_math_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 pub fn b_date_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 pub fn b_regexp_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 pub fn b_json_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
@@ -37,8 +29,6 @@ pub fn b_reflect_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs 
 pub fn b_map_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 pub fn b_generator_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 pub fn b_promise_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
-pub fn b_global_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
-pub fn b_bigint_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 pub fn b_typed_array_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 pub fn b_atomics_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 
@@ -71,11 +61,3 @@ pub fn js_typed_array_is_resizable(_cx: Rt, _o: u32) -> bool { false }
 
 /// `Array.isArray`
 pub fn js_is_array(mut _cx: Rt, v: Val) -> bool fails { Throw } { v.is_obj() && _cx.objs[v.payload()].class == CL_ARRAY }
-/// `a + b + c`; `b` is converted to a string.
-pub fn js_concat_string3(mut cx: Rt, a: str, b: Val, c: str) -> Val needs { Host } fails { Throw } {
-    let s = StrBuf {}
-    s.put(a)
-    s.put_val(mut cx, b)?
-    s.put(c)
-    s.end(mut cx)
-}

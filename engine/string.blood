@@ -130,6 +130,12 @@ pub fn StrBuf.put_str(mut s: StrBuf, mut cx: Rt, v: Val) {
 pub fn StrBuf.put_val(mut s: StrBuf, mut cx: Rt, v: Val) needs { Host } fails { Throw } {
     let x = js_to_string(mut cx, v)?
     s.put_str(mut cx, x)
+    s.check(mut cx)?
+}
+/// Throws when the text is longer than a string can be. Loops that can grow a buffer without
+/// limit call it.
+pub fn StrBuf.check(s: StrBuf, mut cx: Rt) fails { Throw } {
+    if s.len() > STR_MAX_LEN { fail cx.internal_error("string too long") }
 }
 /// Appends `n` times the unit `c`.
 pub fn StrBuf.fill(mut s: StrBuf, c: u32, n: u64) {
@@ -238,6 +244,14 @@ pub fn js_concat_string(mut cx: Rt, a: Val, b: Val) -> Val needs { Host } fails 
     let x = if a.is_str() { a } else { js_to_string(mut cx, a)? }
     let y = if b.is_str() { b } else { js_to_string(mut cx, b)? }
     js_concat_str(mut cx, x, y)?
+}
+/// `a + b + c`; `b` is converted to a string.
+pub fn js_concat_string3(mut cx: Rt, a: str, b: Val, c: str) -> Val needs { Host } fails { Throw } {
+    let s = StrBuf {}
+    s.put(a)
+    s.put_val(mut cx, b)?
+    s.put(c)
+    s.end(mut cx)
 }
 fn str_join(mut cx: Rt, a: Val, b: Val) -> Val {
     let sa = cx.sv(a)
