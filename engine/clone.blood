@@ -1,0 +1,273 @@
+namespace js
+
+// Copies of values for another runtime: numbers, strings, plain objects, arrays, dates, wrapped
+// primitives, buffers and typed arrays. Shared and circular references are kept.
+
+const BC_TAG_NULL: u8 = 1
+const BC_TAG_UNDEFINED: u8 = 2
+const BC_TAG_BOOL_FALSE: u8 = 3
+const BC_TAG_BOOL_TRUE: u8 = 4
+const BC_TAG_INT32: u8 = 5
+const BC_TAG_FLOAT64: u8 = 6
+const BC_TAG_STRING: u8 = 7
+const BC_TAG_OBJECT: u8 = 8
+const BC_TAG_ARRAY: u8 = 9
+const BC_TAG_BIG_INT: u8 = 10
+const BC_TAG_TYPED_ARRAY: u8 = 14
+const BC_TAG_ARRAY_BUFFER: u8 = 15
+const BC_TAG_DATE: u8 = 17
+const BC_TAG_OBJECT_VALUE: u8 = 18
+const BC_TAG_OBJECT_REFERENCE: u8 = 19
+
+priv struct BCWriterState {
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// The number of each object written.
+    list: Map<u32, u32> = Map.new()
+}
+
+/// `v` as bytes for `js_read_object`.
+pub fn js_write_object(mut cx: Rt, v: Val) -> std.bytes.Bytes fails { Throw } {
+    let s = BCWriterState {}
+    let depth = cx.depth
+    let r = try js_write_object_rec(mut cx, mut s, v)
+    cx.depth = depth
+    if r.is_err() { fail Throw {} }
+    s.out
+}
+
+priv fn js_write_string(mut cx: Rt, mut s: BCWriterState, v: Val) {
+    let t = cx.sv(cx.flat(v))
+    s.out.push_byte(if t.wide { 1 } else { 0 })
+    s.out.push_u32_le(t.b.len().to_u32())
+    s.out.push_bytes(t.b)
+}
+
+priv fn js_write_array(mut cx: Rt, mut s: BCWriterState, o: u32) fails { Throw } {
+    s.out.push_byte(BC_TAG_ARRAY)
+    let l = prop_value(cx, o, 0)
+    let len = if l.is_int() { l.as_int().to_u32() } else { l.as_f64().to_u32() }
+    s.out.push_u32_le(len)
+    let fast = (cx.objs[o].flags & OF_FAST_ARRAY) != 0
+    for i in 0..len {
+        let v = UNDEFINED
+        if fast {
+            if i.to_u64() < cx.objs[o].vals.len() { v = cx.objs[o].vals[i] }
+        } else {
+            let a = cx.atom_u32(i)
+            let k = find_own_property(cx, o, a)
+            if k != NO_PROP && (prop_flags(cx, o, k) & PF_ENUMERABLE) != 0 {
+                if (prop_flags(cx, o, k) & PF_TMASK) != 0 { fail cx.type_error("only value properties are supported") }
+                v = prop_value(cx, o, k)
+            }
+        }
+        js_write_object_rec(mut cx, mut s, v)?
+    }
+}
+
+priv fn js_write_object_tag(mut cx: Rt, mut s: BCWriterState, o: u32) fails { Throw } {
+    s.out.push_byte(BC_TAG_OBJECT)
+    let list: Vec<u32> = []
+    for i in 0..cx.shapes[cx.objs[o].shape].props.len() {
+        let p = cx.shapes[cx.objs[o].shape].props[i]
+        if p.atom == 0 || cx.atom_is_symbol(p.atom) || (p.flags & PF_ENUMERABLE) == 0 { continue }
+        if (p.flags & PF_TMASK) != 0 { fail cx.type_error("only value properties are supported") }
+        list.push(i.to_u32())
+    }
+    s.out.push_u32_le(list.len().to_u32())
+    for i in list {
+        let name = cx.atom_str(cx.shapes[cx.objs[o].shape].props[i].atom)
+        js_write_string(mut cx, mut s, name)
+        js_write_object_rec(mut cx, mut s, prop_value(cx, o, i))?
+    }
+}
+
+priv fn js_write_object_rec(mut cx: Rt, mut s: BCWriterState, v: Val) fails { Throw } {
+    if cx.depth >= cx.max_depth { fail cx.stack_overflow() }
+    cx.depth += 1
+    if v.is_null() { s.out.push_byte(BC_TAG_NULL) }
+    else if v.is_undef() { s.out.push_byte(BC_TAG_UNDEFINED) }
+    else if v == FALSE { s.out.push_byte(BC_TAG_BOOL_FALSE) }
+    else if v == TRUE { s.out.push_byte(BC_TAG_BOOL_TRUE) }
+    else if v.is_int() {
+        s.out.push_byte(BC_TAG_INT32)
+        s.out.push_u32_le((v.as_int().to_i64() & 0xffff_ffff).to_u32())
+    }
+    else if v.is_f64() {
+        s.out.push_byte(BC_TAG_FLOAT64)
+        s.out.push_u64_le(v.as_f64().to_bits())
+    }
+    else if v.is_str() {
+        s.out.push_byte(BC_TAG_STRING)
+        js_write_string(mut cx, mut s, v)
+    }
+    else if v.is_bigint() {
+        s.out.push_byte(BC_TAG_BIG_INT)
+        let t = js_bigint_to_string(mut cx, v, 16)
+        js_write_string(mut cx, mut s, t)
+    }
+    else if v.is_obj() { js_write_object_obj(mut cx, mut s, v.obj())? }
+    else { fail cx.internal_error("unsupported tag") }
+    cx.depth -= 1
+}
+priv fn js_write_object_obj(mut cx: Rt, mut s: BCWriterState, o: u32) fails { Throw } {
+    if s.list.lookup(o) is .Some(idx) {
+        s.out.push_byte(BC_TAG_OBJECT_REFERENCE)
+        s.out.push_u32_le(idx)
+        return
+    }
+    s.list.insert(o, s.list.len().to_u32())
+    let class = cx.objs[o].class
+    if class == CL_ARRAY { js_write_array(mut cx, mut s, o)? }
+    else if class == CL_OBJECT { js_write_object_tag(mut cx, mut s, o)? }
+    else if class == CL_ARRAY_BUFFER {
+        let b = abuf_of(cx, o)
+        if cx.ext.buf.bufs[b].detached { fail cx.type_error("ArrayBuffer is detached") }
+        s.out.push_byte(BC_TAG_ARRAY_BUFFER)
+        s.out.push_u64_le((cx.ext.buf.bufs[b].max_len + 1).to_u64())
+        s.out.push_u32_le(cx.ext.buf.bufs[b].data.len().to_u32())
+        s.out.push_bytes(cx.ext.buf.bufs[b].data)
+    }
+    else if class == CL_SHARED_ARRAY_BUFFER { fail cx.type_error("a SharedArrayBuffer cannot be sent to a worker") }
+    else if class == CL_DATE {
+        s.out.push_byte(BC_TAG_DATE)
+        js_write_object_rec(mut cx, mut s, js_object_data(cx, o))?
+    }
+    else if class == CL_NUMBER || class == CL_STRING || class == CL_BOOLEAN || class == CL_BIG_INT {
+        s.out.push_byte(BC_TAG_OBJECT_VALUE)
+        js_write_object_rec(mut cx, mut s, js_object_data(cx, o))?
+    }
+    else if class >= CL_UINT8C_ARRAY && class <= CL_FLOAT64_ARRAY {
+        s.out.push_byte(BC_TAG_TYPED_ARRAY)
+        s.out.push_byte((class - CL_UINT8C_ARRAY).to_u8())
+        s.out.push_u32_le(js_typed_array_count(cx, o))
+        s.out.push_u32_le(cx.ext.buf.views[view_of(cx, o)].offset)
+        js_write_object_rec(mut cx, mut s, mk_obj(cx.objs[o].b))?
+    }
+    else { fail cx.type_error("unsupported object class") }
+}
+
+priv struct BCReaderState {
+    b: std.bytes.Bytes
+    at: u64 = 0
+    objects: Vec<Val> = []
+}
+
+/// The value that `js_write_object` wrote.
+pub fn js_read_object(mut cx: Rt, move b: std.bytes.Bytes) -> Val needs { Host } fails { Throw } {
+    let s = BCReaderState { b: move b }
+    let depth = cx.depth
+    let r = try js_read_object_rec(mut cx, mut s)
+    cx.depth = depth
+    if r is .Ok(v) { v } else { fail Throw {} }
+}
+
+/// The next `n` bytes, as a little-endian number for `n` up to 8.
+priv fn bc_get(mut cx: Rt, mut s: BCReaderState, n: u64) -> u64 fails { Throw } {
+    if s.b.len() - s.at < n { fail cx.syntax_error("read after the end of the buffer") }
+    let v: u64 = 0
+    for i in 0..n { v |= s.b.byte(s.at + i).to_u64() << (8 * i) }
+    s.at += n
+    v
+}
+priv fn bc_get_bytes(mut cx: Rt, mut s: BCReaderState, n: u64) -> Vec<u8> fails { Throw } {
+    if s.b.len() - s.at < n { fail cx.syntax_error("read after the end of the buffer") }
+    let v: Vec<u8> = []
+    v.push_bytes(s.b.view_of()[s.at..s.at + n])
+    s.at += n
+    v
+}
+priv fn js_read_string(mut cx: Rt, mut s: BCReaderState) -> Val fails { Throw } {
+    let wide = bc_get(mut cx, mut s, 1)? != 0
+    let n = bc_get(mut cx, mut s, 4)?
+    let b = bc_get_bytes(mut cx, mut s, n)?
+    if wide { cx.str16(move b) } else { cx.str8(move b) }
+}
+
+priv fn js_read_object_rec(mut cx: Rt, mut s: BCReaderState) -> Val needs { Host } fails { Throw } {
+    if cx.depth >= cx.max_depth { fail cx.stack_overflow() }
+    cx.depth += 1
+    let tag = bc_get(mut cx, mut s, 1)?.to_u8()
+    let v = match tag {
+        BC_TAG_NULL => NULL,
+        BC_TAG_UNDEFINED => UNDEFINED,
+        BC_TAG_BOOL_FALSE => FALSE,
+        BC_TAG_BOOL_TRUE => TRUE,
+        BC_TAG_INT32 => mk_int(((bc_get(mut cx, mut s, 4)?.to_i64() ^ 0x8000_0000) - 0x8000_0000).to_i32()),
+        BC_TAG_FLOAT64 => mk_f64(std.f64.from_bits(bc_get(mut cx, mut s, 8)?)),
+        BC_TAG_STRING => js_read_string(mut cx, mut s)?,
+        BC_TAG_BIG_INT => {
+            let t = js_read_string(mut cx, mut s)?
+            let d: Vec<u8> = []
+            d.push_bytes(cx.sv(t).b)
+            js_bigint_from_string(mut cx, d, 16)?
+        },
+        BC_TAG_OBJECT => {
+            let obj = js_new_object(mut cx)
+            s.objects.push(obj)
+            let n = bc_get(mut cx, mut s, 4)?
+            for _ in 0..n {
+                let name = js_read_string(mut cx, mut s)?
+                let atom = js_value_to_atom(mut cx, name)?
+                let x = js_read_object_rec(mut cx, mut s)?
+                let _ = js_define_property_value(mut cx, obj, atom, x, PF_C_W_E)?
+            }
+            obj
+        },
+        BC_TAG_ARRAY => {
+            let obj = js_new_array(mut cx)
+            s.objects.push(obj)
+            let n = bc_get(mut cx, mut s, 4)?.to_u32()
+            for i in 0..n {
+                let x = js_read_object_rec(mut cx, mut s)?
+                let _ = js_define_property_value_uint32(mut cx, obj, i, x, PF_C_W_E)?
+            }
+            obj
+        },
+        BC_TAG_ARRAY_BUFFER => {
+            let max = bc_get(mut cx, mut s, 8)?.to_i64() - 1
+            let n = bc_get(mut cx, mut s, 4)?
+            let b = bc_get_bytes(mut cx, mut s, n)?
+            let obj = js_new_array_buffer_copy(mut cx, b)?
+            let i = abuf_of(cx, obj.obj())
+            cx.ext.buf.bufs[i].max_len = max
+            s.objects.push(obj)
+            obj
+        },
+        BC_TAG_TYPED_ARRAY => {
+            let class = CL_UINT8C_ARRAY + bc_get(mut cx, mut s, 1)?.to_u16()
+            if class > CL_FLOAT64_ARRAY { fail cx.type_error("invalid typed array") }
+            let n = bc_get(mut cx, mut s, 4)?
+            let offset = bc_get(mut cx, mut s, 4)?
+            let idx = s.objects.len()
+            s.objects.push(UNDEFINED)
+            let buffer = js_read_object_rec(mut cx, mut s)?
+            if !js_is_array_buffer(cx, buffer) { fail cx.type_error("ArrayBuffer object expected") }
+            let obj = js_typed_array_constructor(mut cx, UNDEFINED, [buffer, mk_i64(offset.to_i64()), mk_i64(n.to_i64())], class)?
+            s.objects[idx] = obj
+            obj
+        },
+        BC_TAG_DATE => {
+            // the object is numbered before what it holds, which is not an object
+            let x = js_read_object_rec(mut cx, mut s)?
+            if !x.is_number() { fail cx.type_error("Number tag expected for date") }
+            let obj = js_new_object_class(mut cx, CL_DATE)
+            s.objects.push(obj)
+            js_set_object_data(mut cx, obj, x)?
+            obj
+        },
+        BC_TAG_OBJECT_VALUE => {
+            let x = js_read_object_rec(mut cx, mut s)?
+            let obj = js_to_object(mut cx, x)?
+            s.objects.push(obj)
+            obj
+        },
+        BC_TAG_OBJECT_REFERENCE => {
+            let i = bc_get(mut cx, mut s, 4)?
+            if i >= s.objects.len() || s.objects[i].is_undef() { fail cx.syntax_error("invalid object reference ($i >= ${s.objects.len()})") }
+            s.objects[i]
+        },
+        _ => { fail cx.syntax_error("invalid tag (tag=$tag pos=${s.at})") },
+    }
+    cx.depth -= 1
+    v
+}

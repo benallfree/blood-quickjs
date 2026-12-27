@@ -8,6 +8,9 @@ const H_INIT_OS: u32 = 2
 const H_PRINT: u32 = 3
 const H_CONSOLE_LOG: u32 = 4
 const H_WORKER: u32 = 5
+const W_POST_MESSAGE: u32 = 6
+const W_GET_ONMESSAGE: u32 = 7
+const W_SET_ONMESSAGE: u32 = 8
 const S_EXIT: u32 = 10
 const S_GC: u32 = 11
 const S_EVAL_SCRIPT: u32 = 12
@@ -203,6 +206,12 @@ fn os_defs() -> Vec<js.Def> {
     d.push(fn_def("kill", 2, O_FN_KILL, 0))
     d.push(fn_def("dup", 1, O_FN_DUP, 0))
     d.push(fn_def("dup2", 2, O_FN_DUP2, 0))
+    d
+}
+fn worker_defs() -> Vec<js.Def> {
+    let d: Vec<js.Def> = []
+    d.push(fn_def("postMessage", 1, W_POST_MESSAGE, 0))
+    d.push(js.Def { name: "onmessage", kind: js.DEF_GETSET, id: HF | W_GET_ONMESSAGE, set: HF | W_SET_ONMESSAGE })
     d
 }
 fn errno_defs() -> Vec<js.Def> {

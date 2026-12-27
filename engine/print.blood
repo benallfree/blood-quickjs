@@ -17,6 +17,7 @@ const PRINT_MAX_DEPTH: u32 = 8
 
 /// Class of the objects a host makes for open files. `Obj.a` is free for the host.
 pub const CL_HOST_FILE: u16 = 67
+pub const CL_HOST_WORKER: u16 = 68
 
 priv struct PrintState {
     out: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -256,8 +257,60 @@ priv fn print_regexp(cx: Rt, mut s: PrintState, o: u32) {
 }
 
 priv fn print_class_name(mut cx: Rt, mut s: PrintState, class: u16) {
+    if class >= CL_HOST_FILE {
+        s.out.push_str(if class == CL_HOST_FILE { "FILE" } else { "Worker" })
+        return
+    }
     print_atom(mut cx, mut s, if class == CL_PROXY { A_Object } else { js_class_name(class) }, false)
 }
+/// `YYYY-MM-DDTHH:mm:ss.sssZ` of a valid time value.
+priv fn print_date(mut s: PrintState, t: f64) {
+    // from a date 1000 eras of 400 years earlier, so that nothing is negative
+    let ms = t.to_i64() + 146_097_000 * 86_400_000
+    let r = ms % 86_400_000
+    // days since March 1 of year 0
+    let z = ms / 86_400_000 + 719_468
+    let era = z / 146_097 - 1000
+    let doe = z % 146_097
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = yoe + era * 400 + (if month <= 2 { 1 } else { 0 })
+    if year < 0 || year > 9999 {
+        s.out.push_byte(if year < 0 { '-' } else { '+' })
+        print_padded(mut s, if year < 0 { 0 - year } else { year }, 6)
+    } else {
+        print_padded(mut s, year, 4)
+    }
+    s.out.push_byte('-')
+    print_padded(mut s, month, 2)
+    s.out.push_byte('-')
+    print_padded(mut s, day, 2)
+    s.out.push_byte('T')
+    print_padded(mut s, r / 3_600_000, 2)
+    s.out.push_byte(':')
+    print_padded(mut s, r / 60_000 % 60, 2)
+    s.out.push_byte(':')
+    print_padded(mut s, r / 1000 % 60, 2)
+    s.out.push_byte('.')
+    print_padded(mut s, r % 1000, 3)
+    s.out.push_byte('Z')
+}
+priv fn print_padded(mut s: PrintState, v: i64, width: u64) {
+    let t = "$v"
+    for _ in t.len()..width { s.out.push_byte('0') }
+    s.out.push_str(t)
+}
+/// The value of a Date object, when it is valid.
+priv fn valid_date(cx: Rt, o: u32) -> Option<f64> {
+    if cx.objs[o].vals.len() == 0 { return .None }
+    let v = cx.objs[o].vals[0]
+    let t: f64 = if v.is_int() { v.as_int().to_f64() } else if v.is_f64() { v.as_f64() } else { return .None }
+    if t >= -8.64e15 && t <= 8.64e15 { .Some(t) } else { .None }
+}
+
 priv fn print_object(mut cx: Rt, mut s: PrintState, o: u32) {
     let state: u8 = 0
     let class = cx.objs[o].class
@@ -281,6 +334,23 @@ priv fn print_object(mut cx: Rt, mut s: PrintState, o: u32) {
                 s.out.push_str("<$n empty item${plural(n)}>")
             }
         }
+    } else if class >= CL_UINT8C_ARRAY && class <= CL_FLOAT64_ARRAY {
+        is_array = true
+        let count = js_typed_array_count(cx, o)
+        print_class_name(mut cx, mut s, class)
+        s.out.push_str("($count) [ ")
+        let len1 = std.num.min(count, max)
+        for i in 0..len1 {
+            print_comma(mut s, mut state)
+            let v = js_typed_array_get(mut cx, o, i)
+            if v.is_bigint() {
+                let t = js_bigint_to_string(mut cx, v, 10)
+                s.out.push_str(cx.text(t))
+            } else {
+                print_value(mut cx, mut s, v)
+            }
+        }
+        if len1 < count { print_more_items(mut s, mut state, count - len1) }
     } else if class != CL_PROXY && js_is_function(cx, mk_obj(o)) {
         let name = get_prop_string(mut cx, o, A_name) ?? ""
         s.out.push_str("[Function ")
@@ -308,6 +378,9 @@ priv fn print_object(mut cx: Rt, mut s: PrintState, o: u32) {
         if i < count { print_more_items(mut s, mut state, count - i) }
     } else if class == CL_ERROR {
         print_error(mut cx, mut s, o)
+        state = 2
+    } else if class == CL_DATE && valid_date(cx, o) is .Some(t) {
+        print_date(mut s, t)
         state = 2
     } else if class == CL_REGEXP {
         if cx.objs[o].vals.len() == 2 { print_regexp(cx, mut s, o) } else { s.out.push_str("[uninitialized_regexp]") }

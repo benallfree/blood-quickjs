@@ -9,6 +9,8 @@ all() {
 Q=$1
 r() { echo "## $*"; timeout 10 "$Q" "$@" </dev/null 2>&1; echo "-> $?"; }
 r --std std_os.js
+r worker.js
+r print.js
 r -e 'print(/a\/[/]b/gi, /(?:)/, new RegExp("\n"))'
 r -e 'throw new TypeError("x")'
 r -e 'function f(){ null.x } f()'

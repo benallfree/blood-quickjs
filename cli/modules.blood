@@ -27,9 +27,9 @@ fn js_std_init(mut cx: js.Rt, st: std.sync.Mutex<CliState>, this: js.Val) -> js.
     }
     js.UNDEFINED
 }
-fn js_os_init(mut cx: js.Rt, this: js.Val) -> js.Val {
+fn js_os_init(mut cx: js.Rt, st: std.sync.Mutex<CliState>, this: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
     js.js_set_module_export_list(mut cx, this.payload(), os_defs())
-    let w = js.js_new_cfunction(mut cx, HF | H_WORKER, "Worker", 1, js.CF_CTOR, 0)
+    let w = js_worker_init(mut cx, st)?
     let _ = js.js_set_module_export(mut cx, this.payload(), "Worker", w)
     js.UNDEFINED
 }

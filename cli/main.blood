@@ -5,7 +5,9 @@ pub fn main() -> u8 {
 }
 
 priv fn run_main() -> u8 needs { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, std.sys.FsSys } {
-    let o = parse_options(std.os.args()) catch {
+    let args = std.os.args()
+    let worker = args.len() == 3 && args[0] == WORKER_ARG
+    let o = parse_options(if worker { [] } else { std.os.args() }) catch {
         Stop { out, err, status } => {
             let _ = write_all(2, std.bytes.of_str(err))
             let _ = write_all(1, std.bytes.of_str(out))
@@ -25,7 +27,17 @@ priv fn run_main() -> u8 needs { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.
     let h = new_state()
     if o.time_limit != 0 { h.limit = std.sys.Clock.now() + o.time_limit * 1_000_000 }
     let st = std.sync.Mutex.new(h)
-    let ok = provide { CliHost(st, sig) } { run(o, st, sig) }
+    if worker {
+        st.with { mut h =>
+            h.is_worker = true
+            // it may be ended at any time
+            h.files[1].line_buffered = true
+        }
+    }
+    else if program_file(st) is .Ok(p) { st.with { mut h => h.program = p.clone() } }
+    let ok = provide { CliHost(st, sig) } { if worker { run_worker(args[1], args[2], st, sig) } else { run(o, st, sig) } }
+    if worker { finish_ports(st) }
+    stop_workers(st)
     flush_all(st)
     restore_tty(st)
     let _ = try std.sys.Signals.close(move sig)
@@ -60,6 +72,23 @@ priv fn run(o: CmdLine, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher
         put(st, 1, std.bytes.of_str("live bytes: ${cx.live_bytes}\nobjects: ${cx.objs.len() - cx.objs_free.len()}\nstrings: ${cx.strs.len() - cx.strs_free.len()}\natoms: ${cx.atoms.len() - cx.atoms_free.len()}\nshapes: ${cx.shapes.len() - cx.shapes_free.len()}\nfunctions: ${cx.funcs.len() - cx.funcs_free.len()}\nbytecode: ${cx.code.len()}\n"))
     }
     ok
+}
+
+/// Runs module `name`, named by script `base`, as a worker.
+priv fn run_worker(base: str, name: str, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher) -> bool needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys } {
+    let cx = js.js_new_runtime()
+    let _ = js.js_new_context(mut cx)
+    if (try js_init_modules(mut cx)).is_err() { return false }
+    js_std_add_helpers(mut cx, [])
+    let r = try load_worker(mut cx, base, name, st, sig)
+    if r.is_err() { js_std_dump_error(mut cx, st) }
+    cx.release(0)
+    js_std_loop(mut cx, st, sig)
+    true
+}
+priv fn load_worker(mut cx: js.Rt, base: str, name: str, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher) needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys } fails { js.Throw } {
+    let p = js.js_load_module(mut cx, base, name)?
+    let _ = js_std_await(mut cx, st, sig, p)?
 }
 
 const STD_PRELUDE: str = "import * as std from 'std';\nimport * as os from 'os';\nglobalThis.std = std;\nglobalThis.os = os;\n"

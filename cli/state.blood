@@ -45,6 +45,13 @@ struct CliState {
     eval_recurse: u32 = 0
     /// Clock value in nanoseconds at which to stop; 0: none.
     limit: u64 = 0
+    ports: Vec<Port> = []
+    /// Root id of `Worker.prototype`.
+    worker_proto: u32 = 0
+    /// This process is a worker.
+    is_worker: bool = false
+    /// Path of this program; "": unknown.
+    program: str = ""
     old_tty: Option<std.sys.TtyMode> = .None
     tty_fd: i32 = 0
 }
@@ -59,6 +66,11 @@ fn new_state() -> CliState needs { std.sys.Env, std.sys.Stdio } {
         h.env.push(EnvVar { name: std.text.from_utf8_lossy(e.key), value: std.text.from_utf8_lossy(e.value) })
     }
     h
+}
+/// Is there a worker to hear from?
+fn CliState.listens(h: CliState) -> bool {
+    for p in h.ports { if p.func.is_some() { return true } }
+    false
 }
 fn CliState.getenv(h: CliState, name: str) -> Option<str> {
     for e in h.env { if e.name == name { return .Some(e.value.clone()) } }
@@ -101,6 +113,7 @@ fn flush_all(st: std.sync.Mutex<CliState>) needs { std.os.FdAtSys } {
 fn exit_process(st: std.sync.Mutex<CliState>, status: i32) needs { std.os.FdAtSys, std.sys.ProcSys, std.sys.Tty } {
     flush_all(st)
     restore_tty(st)
+    stop_workers(st)
     std.sys.ProcSys._exit(status & 255)
 }
 fn restore_tty(st: std.sync.Mutex<CliState>) needs { std.sys.Tty } {

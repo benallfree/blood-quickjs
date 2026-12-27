@@ -51,7 +51,7 @@ fn host_call(mut cx: js.Rt, st: std.sync.Mutex<CliState>, id: u32, this: js.Val,
     }
     match id {
         H_INIT_STD => js_std_init(mut cx, st, this),
-        H_INIT_OS => js_os_init(mut cx, this),
+        H_INIT_OS => js_os_init(mut cx, st, this)?,
         H_PRINT => js_print(mut cx, st, args),
         H_CONSOLE_LOG => {
             let _ = js_print(mut cx, st, args)
@@ -141,7 +141,8 @@ fn host_call(mut cx: js.Rt, st: std.sync.Mutex<CliState>, id: u32, this: js.Val,
             let b = js.js_print_value(mut cx, a0, js.PrintOptions {})
             new_string(mut cx, b)
         },
-        _ => { fail cx.type_error("os.Worker is not supported") },
+        H_WORKER => js_worker_ctor(mut cx, st, this, args)?,
+        _ => worker_call(mut cx, st, id, this, args)?,
     }
 }
 /// A method of the file at entry `i` of the file table.

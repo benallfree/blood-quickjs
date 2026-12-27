@@ -23,6 +23,8 @@ struct Spawn {
     cwd: str = ""
     /// Descriptors that become 0, 1 and 2.
     fds: [i32; 3] = [0, 1, 2]
+    /// Descriptor that becomes 3; -1: none.
+    extra: i32 = -1
     /// "NAME=value" entries.
     env: Vec<str> = []
     /// Bit n - 1: signal n gets its default action.
@@ -66,6 +68,7 @@ priv fn spawn1(s: Spawn, path: str) -> Result<i32, i32> needs { std.os.Libc, std
     for i in 0u64..3 {
         if s.fds[i] != i.to_i32() { let _ = std.sys.ProcSys.actions_dup(mut actions, s.fds[i], i.to_i32()) }
     }
+    if s.extra >= 0 { let _ = std.sys.ProcSys.actions_dup(mut actions, s.extra, 3) }
     let e: i32 = 0
     if !s.cwd.is_empty() { e = std.sys.actions_dir(mut actions, s.cwd) }
     let pid = std.sys.SpawnPid { value: 0 }

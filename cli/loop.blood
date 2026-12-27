@@ -47,7 +47,7 @@ fn js_os_poll(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWa
     }
     let min_delay: i64 = 10000
     let delay = js.js_atomics_poll_waiters(mut cx)
-    if st.with({ mut h => h.handlers.is_empty() && h.timers.is_empty() }) && delay < 0 { return false }
+    if st.with({ mut h => h.handlers.is_empty() && h.timers.is_empty() && !h.listens() }) && delay < 0 { return false }
     if delay >= 0 && delay < min_delay { min_delay = delay }
 
     let now = time_ms()
@@ -73,6 +73,18 @@ fn js_os_poll(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWa
     }
     if limit != 0 { wait = std.num.min(wait, (limit / 1_000_000).to_i64() - now + 1) }
 
+    if handle_posted_message(mut cx, st) { return true }
+
+    // the output of a worker has no other time to appear
+    let ports = st.with { mut h =>
+        if h.is_worker { let _ = h.files[1].flush() }
+        let ports: Vec<(u64, i32, bool, bool)> = []
+        for i in 0..h.ports.len() {
+            let p: view Port = h.ports[i]
+            if !p.closed && (p.func.is_some() || !p.output.is_empty()) { ports.push((i, p.fd, p.func.is_some(), !p.output.is_empty())) }
+        }
+        ports
+    }
     let list = st.with { mut h =>
         let list: Vec<RwHandler> = []
         for x in h.handlers { list.push(x) }
@@ -91,9 +103,28 @@ fn js_os_poll(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWa
         fds.items[n] = std.os.PollFd { fd: x.fd, events, revents: 0 }
         n += 1
     }
+    let first_port = n
+    for (_, fd, reads, writes) in ports {
+        if n == 16 { break }
+        let events: i16 = 0
+        if reads { events |= std.os.POLLIN }
+        if writes { events |= std.os.POLLOUT }
+        fds.items[n] = std.os.PollFd { fd, events, revents: 0 }
+        n += 1
+    }
     let _ = try std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(n), wait.to_i32())
     let bad = std.os.POLLERR | std.os.POLLHUP | 0x20
-    for i in 1..n {
+    for i in first_port..n {
+        let (k, _, _, _) = ports[i - first_port]
+        let got = fds.items[i].revents
+        st.with { mut h =>
+            if got & (bad | std.os.POLLOUT) != 0 { h.ports[k].send() }
+            if got & (bad | std.os.POLLIN) != 0 { h.ports[k].receive() }
+        }
+    }
+    // a worker ends with the program that started it
+    if st.with({ mut h => h.is_worker && h.ports.len() > 0 && h.ports[0].closed && !h.ports[0].has_message() }) { exit_process(st, 0) }
+    for i in 1..first_port {
         let x = list[i - 1]
         let got = fds.items[i].revents
         let func: Option<u32> = .None
