@@ -90,7 +90,7 @@ fn find_jump_target(mut s: Parser, fd: u64, bc_buf: Vec<u8>, label0: i32) -> (i3
     let found = false
     let _ = update_label(mut s, fd, label, -1)
     for _ in 0..10 {
-        let pos = s.fds[fd].labels[label].pos2.to_u64()
+        let pos = s.fds[fd].labels[label.to_u64()].pos2.to_u64()
         while bc_buf[pos] == OP_line_num || bc_buf[pos] == OP_label { pos += 5 }
         op = bc_buf[pos]
         if op == OP_goto {
@@ -148,7 +148,7 @@ fn ref_op(op: u8) -> u8 {
 /// argument of the final code goes through here: captured ones get the `_ref` opcodes.
 fn put_short_code(s: Parser, fd: u64, mut bc: Vec<u8>, op: u8, idx: i32) {
     let f = OPI_FMT[op]
-    if (f == FMT_loc && s.fds[fd].vars[idx].is_captured) || (f == FMT_arg && s.fds[fd].args[idx].is_captured) {
+    if (f == FMT_loc && s.fds[fd].vars[idx.to_u64()].is_captured) || (f == FMT_arg && s.fds[fd].args[idx.to_u64()].is_captured) {
         put_op_u16(mut bc, ref_op(op), idx)
         return
     }
@@ -228,11 +228,11 @@ fn put_prologue(mut s: Parser, fd: u64, mut bc: Vec<u8>) {
 
 /// Emits a jump to `label`. `pos`: of the jump in the phase 2 code.
 fn put_jump(mut s: Parser, fd: u64, mut bc: Vec<u8>, op: u8, label: i32, pos: u64) {
-    let addr = s.fds[fd].labels[label].addr.to_i64()
+    let addr = s.fds[fd].labels[label.to_u64()].addr.to_i64()
     let at = bc.len().to_i64() + 1
     let is_short = op == OP_if_false || op == OP_if_true || op == OP_goto
     // an unresolved label is at most as far as in the phase 2 code
-    let diff = if addr == -1 { s.fds[fd].labels[label].pos2.to_i64() - pos.to_i64() - 1 } else { addr - at }
+    let diff = if addr == -1 { s.fds[fd].labels[label.to_u64()].pos2.to_i64() - pos.to_i64() - 1 } else { addr - at }
     let size: u8 = 4
     let o = op
     if diff >= -128 && diff < 128 && is_short {
@@ -252,7 +252,7 @@ fn put_jump(mut s: Parser, fd: u64, mut bc: Vec<u8>, op: u8, label: i32, pos: u6
     } else {
         bc.push_u32_le(d.to_u32())
     }
-    if addr == -1 { s.fds[fd].labels[label].relocs.push(Reloc { addr: at.to_u32(), size }) }
+    if addr == -1 { s.fds[fd].labels[label.to_u64()].relocs.push(Reloc { addr: at.to_u32(), size }) }
 }
 
 fn patch_jump(mut bc: Vec<u8>, at: u64, size: u8, diff: i32) {
@@ -297,7 +297,7 @@ fn resolve_labels(mut cx: Rt, mut s: Parser, fd: u64) fails { Throw } {
         let pos_next = pos + len
         let act = COPY
         let label: i32 = 0
-        /// The constant of a CONST_TEST.
+        // the constant of a CONST_TEST
         let val = false
         match op {
             OP_line_num => {
@@ -307,14 +307,14 @@ fn resolve_labels(mut cx: Rt, mut s: Parser, fd: u64) fails { Throw } {
             },
             OP_label => {
                 label = bc_u32(bc_buf, pos + 1).to_i32()
-                assert s.fds[fd].labels[label].addr == -1
+                assert s.fds[fd].labels[label.to_u64()].addr == -1
                 let addr = bc.len().to_i32()
-                s.fds[fd].labels[label].addr = addr
-                for i in 0..s.fds[fd].labels[label].relocs.len() {
-                    let r = s.fds[fd].labels[label].relocs[i]
+                s.fds[fd].labels[label.to_u64()].addr = addr
+                for i in 0..s.fds[fd].labels[label.to_u64()].relocs.len() {
+                    let r = s.fds[fd].labels[label.to_u64()].relocs[i]
                     patch_jump(mut bc, r.addr.to_u64(), r.size, addr - r.addr.to_i32())
                 }
-                s.fds[fd].labels[label].relocs.clear()
+                s.fds[fd].labels[label.to_u64()].relocs.clear()
                 act = DONE
             },
             OP_call | OP_call_method => {
@@ -361,13 +361,13 @@ fn resolve_labels(mut cx: Rt, mut s: Parser, fd: u64) fails { Throw } {
             },
             OP_with_get_var | OP_with_put_var | OP_with_delete_var | OP_with_make_ref | OP_with_get_ref => {
                 label = find_jump_target(mut s, fd, bc_buf, bc_u32(bc_buf, pos + 5).to_i32()).0
-                let addr = s.fds[fd].labels[label].addr
+                let addr = s.fds[fd].labels[label.to_u64()].addr
                 add_pc2line_info(mut s, fd, bc.len(), line_num)
                 put_op_u32(mut bc, op, bc_u32(bc_buf, pos + 1))
                 let at = bc.len().to_i32()
                 s.fds[fd].jumps.push(JumpSlot { op, size: 4, pos: at, label })
                 bc.push_u32_le(if addr == -1 { 0 } else { (addr - at).to_u32() })
-                if addr == -1 { s.fds[fd].labels[label].relocs.push(Reloc { addr: at.to_u32(), size: 4 }) }
+                if addr == -1 { s.fds[fd].labels[label.to_u64()].relocs.push(Reloc { addr: at.to_u32(), size: 4 }) }
                 bc.push(bc_buf[pos + 9])
                 act = DONE
             },
@@ -743,7 +743,7 @@ fn shorten_jumps(mut s: Parser, fd: u64, mut bc: Vec<u8>) {
         let j = s.fds[fd].jumps[i]
         if j.op != OP_goto16 && j.op != OP_if_false && j.op != OP_if_true && j.op != OP_goto { continue }
         let delta: i32 = if j.op == OP_goto16 { 1 } else { 3 }
-        let diff = s.fds[fd].labels[j.label].addr - j.pos
+        let diff = s.fds[fd].labels[j.label.to_u64()].addr - j.pos
         if diff >= -128 && diff <= 127 + delta {
             j.size = 1
             j.op = if j.op == OP_goto16 { OP_goto8 } else { OP_if_false8 + (j.op - OP_if_false) }
@@ -776,7 +776,7 @@ fn shorten_jumps(mut s: Parser, fd: u64, mut bc: Vec<u8>) {
     if !changed { return }
     for i in 0..n {
         let j = s.fds[fd].jumps[i]
-        patch_jump(mut bc, j.pos.to_u64(), j.size, s.fds[fd].labels[j.label].addr - j.pos)
+        patch_jump(mut bc, j.pos.to_u64(), j.size, s.fds[fd].labels[j.label.to_u64()].addr - j.pos)
     }
 }
 
@@ -811,7 +811,7 @@ fn ss_check(mut cx: Rt, mut s: StackSizeState, pos: i64, op: u8, stack_len: i32,
 fn ss_catch_level(s: StackSizeState, code: Vec<u8>, catch_pos: i32) -> i32 {
     // for for_of_start and for_await_of_start the catch offset counts as the first stack entry
     // instead of the third
-    s.levels[catch_pos].to_i32() + (if code[catch_pos] != OP_catch { 1 } else { 0 })
+    s.levels[catch_pos.to_u64()].to_i32() + (if code[catch_pos.to_u64()] != OP_catch { 1 } else { 0 })
 }
 
 /// The maximum stack size needed by the final code.
@@ -866,11 +866,11 @@ fn compute_stack_size(mut cx: Rt, code: Vec<u8>) -> i32 fails { Throw } {
             OP_nip_catch => {
                 if catch_pos < 0 { fail cx.internal_error("nip_catch: no catch op (pc=$pos)") }
                 stack_len = ss_catch_level(s, code, catch_pos) + 1
-                catch_pos = s.catch_pos[catch_pos]
+                catch_pos = s.catch_pos[catch_pos.to_u64()]
             },
             _ => {},
         }
-        if catch_level >= 0 && catch_pos >= 0 && catch_level == ss_catch_level(s, code, catch_pos) { catch_pos = s.catch_pos[catch_pos] }
+        if catch_level >= 0 && catch_pos >= 0 && catch_level == ss_catch_level(s, code, catch_pos) { catch_pos = s.catch_pos[catch_pos.to_u64()] }
         ss_check(mut cx, mut s, pos_next, op, stack_len, catch_pos)?
     }
     s.max
