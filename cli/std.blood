@@ -1,0 +1,423 @@
+namespace qjs
+
+// Functions of the `std` module.
+
+fn define(mut cx: js.Rt, o: js.Val, name: str, v: js.Val) {
+    let a = cx.atom(name)
+    js.add_property(mut cx, o.obj(), a, js.PF_C_W_E, v)
+}
+fn get_prop(mut cx: js.Rt, o: js.Val, name: str) -> js.Val needs { js.Host } fails { js.Throw } {
+    let a = cx.atom(name)
+    js.js_get_property(mut cx, o, a)?
+}
+/// The text of `v` as UTF-8.
+fn to_bytes(mut cx: js.Rt, v: js.Val) -> std.bytes.Bytes needs { js.Host } fails { js.Throw } {
+    let s = js.js_to_string(mut cx, v)?
+    js.js_source_text(mut cx, s)
+}
+/// The text of `v` up to a NUL character.
+fn to_cstring(mut cx: js.Rt, v: js.Val) -> str needs { js.Host } fails { js.Throw } {
+    let s = js.js_to_string(mut cx, v)?
+    let t = cx.text(s)
+    let n = t.find("\0") ?? t.len()
+    t[0..n].clone()
+}
+fn new_string(mut cx: js.Rt, b: [u8]) -> js.Val { cx.str(std.text.from_utf8_lossy(b)) }
+
+/// The global object and `eval` of a source text.
+fn eval_bytes(mut cx: js.Rt, src: [u8], filename: str, flags: u32) -> js.Val needs { js.Host } fails { js.Throw } {
+    let g = cx.realms[cx.realm].global_obj
+    js.js_eval_internal(mut cx, g, src, filename, flags, -1)?
+}
+
+const NO_CONV: str = "invalid conversion specifier in format string"
+const NO_ARG: str = "missing argument for conversion specifier"
+
+/// `printf` to bytes.
+fn js_printf_internal(mut cx: js.Rt, args: js.Args) -> std.bytes.Bytes needs { js.Host } fails { js.Throw } {
+    let out = std.bytes.Bytes.new()
+    if args.n == 0 { return out }
+    let a0 = cx.arg(args, 0)
+    let fmt = to_bytes(mut cx, a0)?
+    let i: u32 = 1
+    let p: u64 = 0
+    let end = fmt.len()
+    while p < end {
+        let c = fmt.byte(p)
+        p += 1
+        if c != '%' {
+            out.push_byte(c)
+            continue
+        }
+        let spec = "%"
+        while p < end && is_flag(fmt.byte(p)) { push_ascii(mut spec, fmt, mut p) }
+        printf_number(mut cx, args, mut i, fmt, mut p, mut spec)?
+        if p < end && fmt.byte(p) == '.' {
+            push_ascii(mut spec, fmt, mut p)
+            printf_number(mut cx, args, mut i, fmt, mut p, mut spec)?
+        }
+        let wide = p < end && fmt.byte(p) == 'l'
+        if wide { p += 1 }
+        // the conversion with its options must fit in 31 characters
+        let extra: u64 = if wide { 2 } else { 0 }
+        if p >= end || spec.len() + extra >= 31 || fmt.byte(p) >= 128 { fail cx.type_error(NO_CONV) }
+        let kind = fmt.byte(p)
+        push_ascii(mut spec, fmt, mut p)
+        if kind == '%' {
+            out.push_byte('%')
+            continue
+        }
+        if !"cdiouxXsefgaEFGA".contains(std.text.from_utf8_lossy([kind])) { fail cx.type_error(NO_CONV) }
+        if i >= args.n { fail cx.reference_error(NO_ARG) }
+        let v = cx.arg(args, i)
+        i += 1
+        match kind {
+            'c' => {
+                let code: i32 = 0
+                if v.is_str() {
+                    let t = to_cstring(mut cx, v)?
+                    for ch in t.chars() {
+                        code = ch.to_i32()
+                        break
+                    }
+                } else {
+                    code = js.js_to_int32(mut cx, v)?
+                }
+                js.put_utf8(mut out, if code < 0 || code > 0x10ffff { 0xfffd } else { code.to_u32() })
+            }
+            's' => {
+                let b = to_bytes(mut cx, v)?
+                let n: u64 = 0
+                while n < b.len() && b.byte(n) != 0 { n += 1 }
+                format_str(mut out, parse_conv(spec), b.view_of()[0..n])
+            }
+            'd' | 'i' | 'o' | 'u' | 'x' | 'X' => {
+                let n = js.js_to_int64_ext(mut cx, v)?
+                format_int(mut out, parse_conv(spec), n, wide)
+            }
+            _ => {
+                let d = js.js_to_float64(mut cx, v)?
+                format_float(mut out, parse_conv(spec), d)
+            }
+        }
+    }
+    out
+}
+priv fn is_flag(c: u8) -> bool { c == '0' || c == '#' || c == '+' || c == '-' || c == ' ' || c == 39 }
+priv fn push_ascii(mut s: str, b: std.bytes.Bytes, mut p: u64) {
+    s.push(std.text.from_utf8_lossy([b.byte(p)]))
+    p += 1
+}
+/// A width or precision: digits, or `*` for the next argument.
+priv fn printf_number(mut cx: js.Rt, args: js.Args, mut i: u32, fmt: std.bytes.Bytes, mut p: u64, mut spec: str) needs { js.Host } fails { js.Throw } {
+    if p < fmt.len() && fmt.byte(p) == '*' {
+        if i >= args.n { fail cx.reference_error(NO_ARG) }
+        let v = cx.arg(args, i)
+        i += 1
+        p += 1
+        spec.push("${js.js_to_int32(mut cx, v)?}")
+        return
+    }
+    while p < fmt.len() && fmt.byte(p) >= '0' && fmt.byte(p) <= '9' { push_ascii(mut spec, fmt, mut p) }
+}
+
+/// Reads the option `name`; `v` when it is undefined.
+fn get_bool_option(mut cx: js.Rt, o: js.Val, name: str, v: bool) -> bool needs { js.Host } fails { js.Throw } {
+    let p = get_prop(mut cx, o, name)?
+    if p.is_undef() { v } else { js.js_to_bool(cx, p) }
+}
+
+fn js_evalscript(mut cx: js.Rt, st: std.sync.Mutex<CliState>, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let flags = js.EVAL_TYPE_GLOBAL
+    if args.n >= 2 {
+        let o = cx.arg(args, 1)
+        if get_bool_option(mut cx, o, "backtrace_barrier", false)? { flags |= js.EVAL_BACKTRACE_BARRIER }
+        if get_bool_option(mut cx, o, "async", false)? { flags |= js.EVAL_ASYNC }
+    }
+    let a0 = cx.arg(args, 0)
+    let src = to_bytes(mut cx, a0)?
+    // while the script runs, SIGINT stops it: see CliHost.now_ns
+    let outer = st.with { mut h =>
+        h.eval_recurse += 1
+        h.eval_recurse == 1
+    }
+    let old = cx.deadline
+    if old == 0 { cx.deadline = std.u64.MAX }
+    let r = try eval_bytes(mut cx, src, "<evalScript>", flags)
+    cx.deadline = old
+    let limited = st.with { mut h =>
+        h.eval_recurse -= 1
+        if h.eval_recurse == 0 { h.pending &= ~(1u64 << SIGINT.to_u64()) }
+        h.limit != 0
+    }
+    match r {
+        .Ok(v) => v,
+        .Err(t) => {
+            // so that the interactive mode can catch an interrupt
+            if outer && !(limited && js.Host.now_ns() >= old) { cx.exc_uncatchable = false }
+            fail t
+        },
+    }
+}
+
+/// The contents of a file, or the error number.
+fn js_load_file(st: std.sync.Mutex<CliState>, filename: str) -> Result<std.bytes.Bytes, i32> needs { std.os.FdAtSys, std.os.Libc } {
+    let fd = std.os.FdAtSys.open(full_path(st, filename), 0, 0) catch { std.os.Errno { code } => { return .Err(code) } }
+    let out = std.bytes.Bytes.new()
+    let e: i32 = 0
+    loop {
+        match read_fd(fd, FILE_BUF) {
+            .Ok(b) => {
+                if b.len() == 0 { break }
+                out.push_bytes(b)
+            },
+            .Err(c) => {
+                e = c
+                break
+            },
+        }
+    }
+    std.sys.close_raw(fd)
+    if e != 0 { .Err(e) } else { .Ok(out) }
+}
+fn js_loadscript(mut cx: js.Rt, st: std.sync.Mutex<CliState>, args: js.Args) -> js.Val needs { js.Host, std.os.FdAtSys, std.os.Libc } fails { js.Throw } {
+    let a0 = cx.arg(args, 0)
+    let filename = to_cstring(mut cx, a0)?
+    match js_load_file(st, filename) {
+        .Ok(b) => eval_bytes(mut cx, b, filename, js.EVAL_TYPE_GLOBAL)?,
+        .Err(_) => { fail cx.reference_error("could not load '$filename'") },
+    }
+}
+
+fn js_std_getenviron(mut cx: js.Rt, st: std.sync.Mutex<CliState>) -> js.Val {
+    let o = js.js_new_object(mut cx)
+    let n = st.with { mut h => h.env.len() }
+    for i in 0..n {
+        let (k, v) = st.with { mut h => (h.env[i].name.clone(), h.env[i].value.clone()) }
+        let s = cx.str(v)
+        let a = cx.atom(k)
+        if js.find_own_property(cx, o.obj(), a) == js.NO_PROP { js.add_property(mut cx, o.obj(), a, js.PF_C_W_E, s) }
+    }
+    o
+}
+
+/// A `FILE` object for entry `i` of the file table.
+fn js_new_std_file(mut cx: js.Rt, i: u64, proto: js.Val) -> js.Val {
+    let o = js.js_new_object_proto_class(mut cx, proto.obj(), js.CL_HOST_FILE)
+    cx.objs[o.obj()].a = i.to_u32()
+    o
+}
+/// Adds an open file to the table and makes its object.
+priv fn add_file(mut cx: js.Rt, st: std.sync.Mutex<CliState>, move f: StdFile) -> js.Val needs { js.Host } fails { js.Throw } {
+    let i = st.with { mut h =>
+        h.files.push(move f)
+        h.files.len() - 1
+    }
+    let p = cx.rooted(st.with({ mut h => h.file_proto }))
+    js_new_std_file(mut cx, i, p)
+}
+/// The entry of the open file `v`.
+fn js_std_file_get(mut cx: js.Rt, st: std.sync.Mutex<CliState>, v: js.Val) -> u64 fails { js.Throw } {
+    if cx.class_of(v) != js.CL_HOST_FILE { fail cx.type_error("FILE object expected") }
+    let i = cx.objs[v.obj()].a.to_u64()
+    if st.with({ mut h => h.files[i].fd }) < 0 { fail cx.type_error("invalid file handle") }
+    i
+}
+
+fn js_set_error_object(mut cx: js.Rt, args: js.Args, i: u32, err: i32) needs { js.Host } fails { js.Throw } {
+    if i >= args.n { return }
+    let o = cx.arg(args, i)
+    if o.is_undef() { return }
+    let a = cx.atom("errno")
+    // C ignores a failure here
+    let r = try js.js_set_property(mut cx, o, a, js.mk_int(err))
+    if r.is_err() { let _ = cx.take_exc() }
+}
+/// The mode argument, of characters in `allowed`.
+fn mode_arg(mut cx: js.Rt, args: js.Args, allowed: str) -> str needs { js.Host } fails { js.Throw } {
+    let a1 = cx.arg(args, 1)
+    let mode = to_cstring(mut cx, a1)?
+    for c in std.bytes.of_str(mode) {
+        if !allowed.contains(std.text.from_utf8_lossy([c])) { fail cx.type_error("invalid file mode") }
+    }
+    mode
+}
+
+fn js_std_open(mut cx: js.Rt, st: std.sync.Mutex<CliState>, args: js.Args) -> js.Val needs { js.Host, std.os.FdAtSys } fails { js.Throw } {
+    let a0 = cx.arg(args, 0)
+    let filename = to_cstring(mut cx, a0)?
+    let mode = mode_arg(mut cx, args, "rwa+b")?
+    open_result(mut cx, st, args, open_file(full_path(st, filename), mode))?
+}
+priv fn open_file(path: str, mode: str) -> Result<StdFile, i32> needs { std.os.FdAtSys } {
+    let .Some(m) = file_mode(mode) else { return .Err(std.os.EINVAL) }
+    let fd = std.os.FdAtSys.open(path, m.2, 0o666) catch { std.os.Errno { code } => { return .Err(code) } }
+    .Ok(StdFile { fd, readable: m.0, writable: m.1 })
+}
+/// Reports the error number and makes the file object, or null.
+fn open_result(mut cx: js.Rt, st: std.sync.Mutex<CliState>, args: js.Args, move r: Result<StdFile, i32>) -> js.Val needs { js.Host } fails { js.Throw } {
+    match move r {
+        .Ok(f) => {
+            js_set_error_object(mut cx, args, 2, 0)?
+            add_file(mut cx, st, move f)?
+        },
+        .Err(e) => {
+            js_set_error_object(mut cx, args, 2, e)?
+            js.NULL
+        },
+    }
+}
+fn js_std_fdopen(mut cx: js.Rt, st: std.sync.Mutex<CliState>, args: js.Args) -> js.Val needs { js.Host, std.os.Libc } fails { js.Throw } {
+    let a0 = cx.arg(args, 0)
+    let fd = js.js_to_int32(mut cx, a0)?
+    let mode = mode_arg(mut cx, args, "rwa+")?
+    let r: Result<StdFile, i32> = match file_mode(mode) {
+        .None => .Err(std.os.EINVAL),
+        .Some(m) => if fd_error(fd) != 0 { .Err(std.os.EBADF) } else { .Ok(StdFile { fd, readable: m.0, writable: m.1 }) },
+    }
+    open_result(mut cx, st, args, move r)?
+}
+/// 0 when `fd` is open, else the error number.
+fn fd_error(fd: i32) -> i32 needs { std.os.Libc } {
+    try {
+        let _ = std.os.Libc.fcntl(fd, 1, 0)?
+        0
+    } catch { std.os.Errno { code } => code }
+}
+fn js_std_tmpfile(mut cx: js.Rt, st: std.sync.Mutex<CliState>, args: js.Args) -> js.Val needs { js.Host, std.os.FdAtSys, std.os.Libc, std.sys.FsSys, std.sys.Clock } fails { js.Throw } {
+    let e: i32 = 0
+    for k in 0u64..100 {
+        let path = "/tmp/qjs.${std.sys.FsSys.getpid()}.${std.sys.Clock.now()}.$k"
+        let r = try std.os.FdAtSys.open(path, O_RDWR | std.os.O_CREAT | std.os.O_EXCL, 0o600)
+        match r {
+            .Ok(fd) => {
+                let _ = try std.os.Libc.unlink(path)
+                js_set_error_object(mut cx, args, 0, 0)?
+                return add_file(mut cx, st, StdFile { fd })?
+            },
+            .Err(x) => e = x.code,
+        }
+        if e != std.os.EEXIST { break }
+    }
+    js_set_error_object(mut cx, args, 0, e)?
+    js.NULL
+}
+
+fn js_std_file_puts(mut cx: js.Rt, st: std.sync.Mutex<CliState>, file: u64, args: js.Args) -> js.Val needs { js.Host, std.os.FdAtSys } fails { js.Throw } {
+    for i in 0..args.n {
+        let v = cx.arg(args, i)
+        let b = to_bytes(mut cx, v)?
+        put(st, file, b)
+    }
+    js.UNDEFINED
+}
+fn js_std_file_close(mut cx: js.Rt, st: std.sync.Mutex<CliState>, this: js.Val) -> js.Val needs { std.os.FdAtSys, std.os.Libc, std.sys.ProcSys } fails { js.Throw } {
+    let i = js_std_file_get(mut cx, st, this)?
+    js.mk_int(close_file(st, i))
+}
+/// 0, minus an error number, or the wait status of a `popen` file.
+fn close_file(st: std.sync.Mutex<CliState>, i: u64) -> i32 needs { std.os.FdAtSys, std.os.Libc, std.sys.ProcSys } {
+    let (fd, pid, e) = st.with { mut h =>
+        let e = h.files[i].flush()
+        let fd = h.files[i].fd
+        h.files[i].fd = -1
+        h.files[i].rbuf = []
+        (fd, h.files[i].pid, e)
+    }
+    std.sys.close_raw(fd)
+    if pid != 0 {
+        let (r, status) = wait_pid(pid, 0)
+        return if r < 0 { r } else { status }
+    }
+    0 - e
+}
+fn js_std_file_read_write(mut cx: js.Rt, st: std.sync.Mutex<CliState>, file: u64, args: js.Args) -> js.Val needs { js.Host, std.os.FdAtSys } fails { js.Throw } {
+    let a1 = cx.arg(args, 1)
+    let a2 = cx.arg(args, 2)
+    let pos = js.js_to_index(mut cx, a1)?
+    let len = js.js_to_index(mut cx, a2)?
+    let buf = cx.arg(args, 0)
+    if pos + len > js.js_array_buffer_size(mut cx, buf)? { fail cx.range_error("read/write array buffer overflow") }
+    if args.magic != 0 {
+        let b = js.js_array_buffer_get(mut cx, buf, pos, len)?
+        return js.mk_i64(st.with({ mut h => h.files[file].write(b) }).to_i64())
+    }
+    let b = st.with { mut h => h.files[file].read(len) }
+    js.js_array_buffer_set(mut cx, buf, pos, b)?
+    js.mk_i64(b.len().to_i64())
+}
+fn js_std_file_readasstring(mut cx: js.Rt, st: std.sync.Mutex<CliState>, file: u64, args: js.Args) -> js.Val needs { js.Host, std.os.FdAtSys } fails { js.Throw } {
+    let a0 = cx.arg(args, 0)
+    let max = std.u64.MAX
+    if !a0.is_undef() { max = js.js_to_index(mut cx, a0)? }
+    let b = st.with { mut h => h.files[file].read(max) }
+    new_string(mut cx, b)
+}
+
+const URL_GET_PROGRAM: str = "curl -s -i --"
+
+fn js_std_urlget(mut cx: js.Rt, st: std.sync.Mutex<CliState>, args: js.Args) -> js.Val needs { js.Host, std.os.FdAtSys, std.os.Libc, std.sys.ProcSys } fails { js.Throw } {
+    let a0 = cx.arg(args, 0)
+    let url = to_cstring(mut cx, a0)?
+    let binary = false
+    let full = false
+    if args.n >= 2 {
+        let o = cx.arg(args, 1)
+        binary = get_bool_option(mut cx, o, "binary", false)?
+        full = get_bool_option(mut cx, o, "full", false)?
+    }
+    // a shell single quoted string does not support \'; the others are range or set
+    // specifications for curl
+    let q = url.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]").replace("{", "\\{").replace("}", "\\}").replace("'", "'\\''")
+    let i = match popen(st, "$URL_GET_PROGRAM '$q'", "r") {
+        .Ok(f) => st.with { mut h =>
+            h.files.push(move f)
+            h.files.len() - 1
+        },
+        .Err(_) => { fail cx.type_error("could not start curl") },
+    }
+    let headers = std.bytes.Bytes.new()
+    let first = st.with({ mut h => h.files[i].getline() })
+    let status: i32 = 0
+    let ok = false
+    if first is .Some(l) {
+        status = http_get_status(std.text.from_utf8_lossy(l))
+        ok = full || (status >= 200 && status <= 299)
+        while ok {
+            let line = st.with({ mut h => h.files[i].getline() })
+            let .Some(b) = line else {
+                ok = false
+                break
+            }
+            if b.len() == 1 && b.byte(0) == 13 { break }
+            headers.push_bytes(b)
+            headers.push_byte(10)
+        }
+    }
+    let response = js.NULL
+    if ok {
+        let data = st.with { mut h => h.files[i].read(std.u64.MAX) }
+        response = if binary { js.js_new_array_buffer_copy(mut cx, data)? } else { new_string(mut cx, data) }
+    }
+    let _ = close_file(st, i)
+    if !full { return response }
+    let r = js.js_new_object(mut cx)
+    define(mut cx, r, "response", response)
+    if ok {
+        let h = new_string(mut cx, headers)
+        define(mut cx, r, "responseHeaders", h)
+        define(mut cx, r, "status", js.mk_int(status))
+    }
+    r
+}
+/// The number after the first space of a status line.
+priv fn http_get_status(line: str) -> i32 {
+    let i = line.find(" ") ?? line.len()
+    while i < line.len() && line.byte(i) == ' ' { i += 1 }
+    let n: i32 = 0
+    while i < line.len() && line.byte(i) >= '0' && line.byte(i) <= '9' && n < 100000 {
+        n = n * 10 + (line.byte(i) - '0').to_i32()
+        i += 1
+    }
+    n
+}

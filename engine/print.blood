@@ -15,8 +15,10 @@ pub struct PrintOptions {
 }
 const PRINT_MAX_DEPTH: u32 = 8
 
+/// Class of the objects a host makes for open files. `Obj.a` is free for the host.
+pub const CL_HOST_FILE: u16 = 67
 /// Class names, by class id.
-pub const CLASS_NAME: [str; 67] = ["", "Object", "Array", "Error", "Number", "String", "Boolean", "Symbol", "Arguments", "Arguments", "Date", "Object", "Function", "Function", "Function", "Function", "GeneratorFunction", "ForInIterator", "RegExp", "ArrayBuffer", "SharedArrayBuffer", "Uint8ClampedArray", "Int8Array", "Uint8Array", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "BigInt64Array", "BigUint64Array", "Float16Array", "Float32Array", "Float64Array", "DataView", "BigInt", "Map", "Set", "WeakMap", "WeakSet", "Iterator", "IteratorConcat", "IteratorHelper", "IteratorWrap", "IteratorZip", "ArrayFromAsync", "Map Iterator", "Set Iterator", "Array Iterator", "String Iterator", "RegExp String Iterator", "Generator", "DisposableStack", "Object", "Object", "Object", "Promise", "PromiseResolveFunction", "PromiseRejectFunction", "AsyncFunction", "AsyncFunctionResolve", "AsyncFunctionReject", "", "AsyncGeneratorFunction", "AsyncGenerator", "AsyncDisposableStack", "WeakRef", "FinalizationRegistry"]
+pub const CLASS_NAME: [str; 68] = ["", "Object", "Array", "Error", "Number", "String", "Boolean", "Symbol", "Arguments", "Arguments", "Date", "Object", "Function", "Function", "Function", "Function", "GeneratorFunction", "ForInIterator", "RegExp", "ArrayBuffer", "SharedArrayBuffer", "Uint8ClampedArray", "Int8Array", "Uint8Array", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "BigInt64Array", "BigUint64Array", "Float16Array", "Float32Array", "Float64Array", "DataView", "BigInt", "Map", "Set", "WeakMap", "WeakSet", "Iterator", "IteratorConcat", "IteratorHelper", "IteratorWrap", "IteratorZip", "ArrayFromAsync", "Map Iterator", "Set Iterator", "Array Iterator", "String Iterator", "RegExp String Iterator", "Generator", "DisposableStack", "Object", "Object", "Object", "Promise", "PromiseResolveFunction", "PromiseRejectFunction", "AsyncFunction", "AsyncFunctionResolve", "AsyncFunctionReject", "", "AsyncGeneratorFunction", "AsyncGenerator", "AsyncDisposableStack", "WeakRef", "FinalizationRegistry", "FILE"]
 
 priv struct PrintState {
     out: std.bytes.Bytes = std.bytes.Bytes.new()

@@ -1,16 +1,123 @@
 namespace qjs
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, std.sys.FsSys } {
-        let fd = std.os.FdAtSys.open("/etc/hosts", 0, 0) catch { std.os.Errno { code } => 0 - code }
-        let p = std.os.FdAtSys.lseek(fd, 5, 0) catch { std.os.Errno { .. } => -1 }
-        let d = std.os.Libc.fcntl(fd, 0, 20) catch { std.os.Errno { .. } => -1 }
-        std.sys.close_raw(d)
-        let pair = std.sys.PipePair { read: 0, write: 0 }
-        let _ = std.sys.ProcSys.pipe(mut pair) catch { std.os.Errno { .. } => -1 }
-        std.sys.Stdio.eprintln("$fd $p $d ${std.sys.FsSys.getpid()}")
-        let cx = js.Rt.bare()
-        std.sys.Stdio.eprintln("${cx.atoms.len()}")
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, std.sys.FsSys } { run_main() }
+}
+
+priv fn run_main() -> u8 needs { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, std.sys.FsSys } {
+    let o = parse_options(std.os.args()) catch {
+        Stop { out, err, status } => {
+            let _ = write_all(2, std.bytes.of_str(err))
+            let _ = write_all(1, std.bytes.of_str(out))
+            return status
+        }
     }
-    3
+    let all: Vec<std.sys.Signal> = [.Int, .Term, .Hup, .Quit, .Usr1, .Usr2]
+    let sig = std.sys.Signals.open(all) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("qjs: cannot watch signals")
+            return 2
+        }
+    }
+    // opening the watcher makes the process ignore the signals: back to the default until
+    // os.signal is called
+    for s in all { let _ = std.sys.ProcSys.signal(s.number(), SIG_DFL) }
+    let h = new_state()
+    if o.time_limit != 0 { h.limit = std.sys.Clock.now() + o.time_limit * 1_000_000 }
+    let st = std.sync.Mutex.new(h)
+    let ok = provide { CliHost(st, sig) } { run(o, st, sig) }
+    flush_all(st)
+    restore_tty(st)
+    let _ = try std.sys.Signals.close(move sig)
+    let _ = std.sync.Mutex.into_inner(move st)
+    if ok { 0 } else { 1 }
+}
+
+const DEFAULT_STACK: u64 = 1048576
+
+/// Runs what the command line asks for. False: it failed.
+priv fn run(o: CmdLine, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher) -> bool needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys } {
+    let cx = js.js_new_runtime()
+    cx.mem_limit = o.memory_limit
+    cx.deadline = st.with { mut h => h.limit }
+    if o.stack_size != 0 {
+        // the engine counts values, frames and nested native calls: keep the default proportions
+        let k = std.num.min(o.stack_size.to_f64() / DEFAULT_STACK.to_f64(), 100.0)
+        cx.max_stack = std.num.max((cx.max_stack.to_f64() * k).to_u32(), 1000)
+        cx.max_frames = std.num.max((cx.max_frames.to_f64() * k).to_u32(), 20)
+        // more would overflow the stack of the process
+        cx.max_depth = std.num.max((cx.max_depth.to_f64() * std.num.min(k, 1.0)).to_u32(), 10)
+    }
+    let _ = js.js_new_context(mut cx)
+    cx.ext.rejection.on = o.track_rejections
+    let ok = o.empty_run || run_files(mut cx, o, st, sig)
+    if ok && o.dump_memory {
+        js.js_run_gc(mut cx)
+        put(st, 1, std.bytes.of_str("live bytes: ${cx.live_bytes}\nobjects: ${cx.objs.len() - cx.objs_free.len()}\nstrings: ${cx.strs.len() - cx.strs_free.len()}\natoms: ${cx.atoms.len() - cx.atoms_free.len()}\nshapes: ${cx.shapes.len() - cx.shapes_free.len()}\nfunctions: ${cx.funcs.len() - cx.funcs_free.len()}\nbytecode: ${cx.code.len()}\n"))
+    }
+    ok
+}
+
+const STD_PRELUDE: str = "import * as std from 'std';\nimport * as os from 'os';\nglobalThis.std = std;\nglobalThis.os = os;\n"
+
+priv fn run_files(mut cx: js.Rt, o: CmdLine, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher) -> bool needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys } {
+    let r = try js_init_modules(mut cx)
+    if r.is_err() {
+        js_std_dump_error(mut cx, st)
+        return false
+    }
+    js_std_add_helpers(mut cx, o.rest)
+    cx.release(0)
+    if o.load_std { let _ = eval_buf(mut cx, st, sig, std.bytes.of_str(STD_PRELUDE), "<input>", js.EVAL_TYPE_MODULE) }
+    for f in o.includes {
+        if !eval_file(mut cx, st, sig, f, .Some(false), o.strict) { return false }
+    }
+    let interactive = o.interactive
+    if o.expr is .Some(e) {
+        let flags = if o.module == .Some(true) { js.EVAL_TYPE_MODULE } else if o.strict { js.EVAL_TYPE_GLOBAL | js.EVAL_STRICT } else { js.EVAL_TYPE_GLOBAL }
+        if !eval_buf(mut cx, st, sig, std.bytes.of_str(e), "<cmdline>", flags) { return false }
+    } else if o.rest.is_empty() {
+        interactive = true
+    } else if !eval_file(mut cx, st, sig, o.rest[0], o.module, o.strict) {
+        return false
+    }
+    if interactive {
+        cx.ext.rejection.on = false
+        let _ = eval_buf(mut cx, st, sig, std.bytes.of_str(REPL_JS), "<repl>", js.EVAL_TYPE_MODULE)
+    }
+    js_std_loop(mut cx, st, sig)
+    true
+}
+
+/// Runs source text; a module is awaited. False: it threw, and the error was printed.
+priv fn eval_buf(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher, src: [u8], filename: str, flags: u32) -> bool needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys } {
+    let r = try eval_wait(mut cx, st, sig, src, filename, flags)
+    if r.is_err() { js_std_dump_error(mut cx, st) }
+    cx.release(0)
+    r.is_ok()
+}
+priv fn eval_wait(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher, src: [u8], filename: str, flags: u32) needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys } fails { js.Throw } {
+    if (flags & js.EVAL_TYPE_MASK) != js.EVAL_TYPE_MODULE {
+        let _ = eval_bytes(mut cx, src, filename, flags)?
+        return
+    }
+    let m = eval_bytes(mut cx, src, filename, flags | js.EVAL_COMPILE_ONLY)?
+    js.js_module_set_import_meta(mut cx, m.payload(), true)
+    let p = js.js_eval_function(mut cx, m)?
+    let _ = js_std_await(mut cx, st, sig, p)?
+}
+
+/// Runs a file. `module`: `.None` to decide from the name and the source.
+priv fn eval_file(mut cx: js.Rt, st: std.sync.Mutex<CliState>, sig: std.sys.SignalWatcher, filename: str, module: Option<bool>, strict: bool) -> bool needs { js.Host, std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys } {
+    match js_load_file(st, filename) {
+        .Err(code) => {
+            put(st, 2, std.bytes.of_str("$filename: ${std.os.Errno { code }.message()}\n"))
+            false
+        },
+        .Ok(src) => {
+            let is_module = module ?? (filename.ends_with(".mjs") || js.js_detect_module(src))
+            let flags = if is_module { js.EVAL_TYPE_MODULE } else if strict { js.EVAL_TYPE_GLOBAL | js.EVAL_STRICT } else { js.EVAL_TYPE_GLOBAL }
+            eval_buf(mut cx, st, sig, src, filename, flags)
+        },
+    }
 }
