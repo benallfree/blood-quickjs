@@ -1,0 +1,50 @@
+namespace run262
+
+test "configuration file" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("r/t/sub")?
+        std.sys.write_text("r/t/sub/b10.js", "")?
+        std.sys.write_text("r/t/sub/b9.js", "")?
+        std.sys.write_text("r/t/a_FIXTURE.js", "")?
+        std.sys.write_text("r/t/c.txt", "")?
+        std.sys.write_text("r/x.txt", "t/sub/b9.js\n")?
+        std.sys.write_text("r/c.conf", """
+            # comment
+            [config]
+            style=new
+            mode=both
+            async=no
+            harnessdir=h
+            testdir=t
+            excludefile=x.txt
+            nonsense
+            [features]
+            Foo
+            Bar=yes
+            Baz=skip
+            [exclude]
+            t/old/
+            [tests]
+            t/old/z.js
+            """)?
+        let c = Config {}
+        load_config(mut c, "r/c.conf", "")?
+        assert c.new_style
+        assert c.test_mode == .All
+        assert c.skip_async
+        assert !c.skip_module
+        assert c.harness_dir == "r/h"
+        assert c.harness_features == " Foo Bar"
+        assert c.harness_skip_features == " Baz"
+        assert c.tests == ["r/t/sub/b9.js", "r/t/sub/b10.js", "r/t/old/z.js"]
+        assert c.exclude == ["r/t/sub/b9.js", "r/t/old/"]
+        assert c.notes.contains("syntax error")
+        assert update_exclude_dirs(mut c) == 1
+        assert c.tests.len() == 2
+        assert c.exclude == ["r/t/sub/b9.js"]
+        let d = Config {}
+        load_config(mut d, "r/c.conf", "testdir")?
+        assert d.tests == ["r/t/old/z.js"]
+        assert d.notes.contains("ignoring testdir=t")
+    }
+}

@@ -1,0 +1,16 @@
+namespace qjs
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, std.sys.FsSys } {
+        let fd = std.os.FdAtSys.open("/etc/hosts", 0, 0) catch { std.os.Errno { code } => 0 - code }
+        let p = std.os.FdAtSys.lseek(fd, 5, 0) catch { std.os.Errno { .. } => -1 }
+        let d = std.os.Libc.fcntl(fd, 0, 20) catch { std.os.Errno { .. } => -1 }
+        std.sys.close_raw(d)
+        let pair = std.sys.PipePair { read: 0, write: 0 }
+        let _ = std.sys.ProcSys.pipe(mut pair) catch { std.os.Errno { .. } => -1 }
+        std.sys.Stdio.eprintln("$fd $p $d ${std.sys.FsSys.getpid()}")
+        let cx = js.Rt.bare()
+        std.sys.Stdio.eprintln("${cx.atoms.len()}")
+    }
+    3
+}

@@ -1,0 +1,36 @@
+namespace run262
+
+test "names compare digits as numbers" {
+    assert namelist_cmp("a9.js", "a10.js") < 0
+    assert namelist_cmp("a10.js", "a9.js") > 0
+    assert namelist_cmp("a/b", "a/b") == 0
+    assert namelist_cmp("a", "ab") < 0
+    assert namelist_cmp("a01", "a1") == 0
+    let l: Vec<str> = ["t/b10.js", "t/b9.js", "t/a.js", "t/b9.js"]
+    namelist_sort(mut l, true)
+    assert l.len() == 3
+    assert l[1] == "t/b9.js"
+    assert namelist_find(l, "t/b10.js") is .Some(2)
+    assert namelist_find(l, "t/c.js").is_none()
+}
+
+test "paths and words" {
+    assert compose_path("a/b", "c") == "a/b/c"
+    assert compose_path("a/b/", "c") == "a/b/c"
+    assert compose_path("", "c") == "c"
+    assert compose_path("a", "/c") == "/c"
+    assert get_basename("a/b/c.js") == "a/b"
+    assert get_basename("c.js") == ""
+    assert find_word(" foo bar,baz", "bar") is .Some(5)
+    assert find_word("foobar", "bar").is_none()
+    assert str_strip("  a b\r\n") == "a b"
+}
+
+test "names from list and error files" {
+    let l: Vec<str> = []
+    namelist_load(mut l, "d", "# c\n\n x.js \n;y\nz/\n")
+    assert l == ["d/x.js", "d/z/"]
+    let e: Vec<str> = []
+    namelist_add_from_error_file(mut e, "t/a.js:12: TypeError: x\nt/b.js:1: strict mode: y\n")
+    assert e == ["t/a.js", "t/b.js"]
+}
