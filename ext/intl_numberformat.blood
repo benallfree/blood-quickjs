@@ -1123,13 +1123,6 @@ pub fn js_numberformat_format_number(mut cx: js.Rt, d: f64, args: [js.Val]) -> j
     let r = nf_format_str(mut cx, s, js.mk_f64(d))?
     cx.str(r)
 }
-/// BigInt.prototype.toLocaleString.
-pub fn js_intl_bigint_to_locale_string(mut cx: js.Rt, this: js.Val, args: [js.Val]) -> js.Val needs { js.Host } fails { js.Throw } {
-    let obj = js.js_call_constructor(mut cx, js_get_context_value(cx, JS_INTL_CTOR_NUMBERFORMAT), args)?
-    let _ = cx.keep(obj)
-    let f = js.js_get_property_str(mut cx, obj, "format")?
-    js.js_call(mut cx, f, obj, [this])?
-}
 
 pub fn numberformat_call(mut cx: js.Rt, i: u32, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
     match i {

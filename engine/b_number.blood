@@ -48,7 +48,7 @@ priv const JS_NUMBER_FUNCS: [Def; 14] = [
 fn this_data(cx: Rt, v: Val, class: u16) -> Val {
     if cx.class_of(v) == class && cx.objs[v.payload()].vals.len() > 0 { cx.objs[v.payload()].vals[0] } else { v }
 }
-fn js_this_number_value(mut cx: Rt, this: Val) -> Val fails { Throw } {
+pub fn js_this_number_value(mut cx: Rt, this: Val) -> Val fails { Throw } {
     let v = this_data(cx, this, CL_NUMBER)
     if !v.is_number() { fail cx.type_error("not a number") }
     v

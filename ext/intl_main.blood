@@ -186,16 +186,22 @@ pub fn add_intrinsic(mut cx: js.Rt) needs { js.Host } fails { js.Throw } {
     let sym = js.mk_symbol(cx.new_symbol(d, js.ATOM_SYMBOL))
     js_set_context_value(mut cx, JS_INTL_FALLBACK_SYMBOL, sym)
     let _ = js.js_set_property_str(mut cx, cx.realms[cx.realm].global_obj, "Intl", intl_obj)?
+    js_intl_set_locale_methods(mut cx)?
 }
 const JS_INTL_FUNCS: [js.Def; 3] = [
     js.Def { name: "getCanonicalLocales", len: 1, id: ID_INTL | 1 },
     js.Def { name: "supportedValuesOf", len: 1, id: ID_INTL | 2 },
     js.Def { name: "[Symbol.toStringTag]", kind: js.DEF_STR, flags: 1, s: "Intl" },
 ]
-fn intl_call(mut cx: js.Rt, i: u32, _this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+fn intl_call(mut cx: js.Rt, i: u32, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
     match i {
         1 => js_canonicalize_locale_list(mut cx, cx.arg(args, 0))?,
         2 => js_intl_supported_values_of(mut cx, args)?,
+        3 => js_intl_number_to_locale_string(mut cx, this, args)?,
+        4 => js_intl_bigint_to_locale_string(mut cx, this, args)?,
+        5 => js_intl_date_to_locale_string(mut cx, this, args)?,
+        6 => js_intl_string_locale_compare(mut cx, this, args)?,
+        7 => js_intl_string_to_lower_case(mut cx, this, args)?,
         _ => { fail unknown_function(mut cx) },
     }
 }

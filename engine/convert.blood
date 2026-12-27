@@ -401,10 +401,11 @@ pub fn js_to_string(mut cx: Rt, v: Val) -> Val needs { Host } fails { Throw } {
     if v.is_str() { return cx.flat(v) }
     js_to_string_internal(mut cx, v, false)?
 }
-pub fn js_to_locale_string(mut cx: Rt, v: Val) -> Val needs { Host } fails { Throw } {
+/// `args` go to the method.
+pub fn js_to_locale_string(mut cx: Rt, v: Val, args: [Val]) -> Val needs { Host } fails { Throw } {
     if v.is_nullish() { return js_to_string(mut cx, v)? }
     let f = js_get_property(mut cx, v, A_toLocaleString)?
-    js_call(mut cx, f, v, [])?
+    js_call(mut cx, f, v, args)?
 }
 /// A flat string or a symbol.
 pub fn js_to_property_key(mut cx: Rt, v: Val) -> Val needs { Host } fails { Throw } {

@@ -20,7 +20,7 @@ fn js_bigint_constructor(mut cx: Rt, this: Val, args: Args) -> Val needs { Host 
     if !this.is_undef() { fail cx.not_a_constructor(this) }
     js_to_big_int_ctor(mut cx, cx.arg(args, 0))?
 }
-fn js_this_bigint_value(mut cx: Rt, this: Val) -> Val fails { Throw } {
+pub fn js_this_bigint_value(mut cx: Rt, this: Val) -> Val fails { Throw } {
     let v = this_data(cx, this, CL_BIG_INT)
     if !v.is_bigint() { fail cx.type_error("not a BigInt") }
     v

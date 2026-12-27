@@ -1,5 +1,7 @@
 namespace js
 
+pub const NF_TYPED_ARRAY_JOIN: u32 = M_TYPED | 42
+
 // ArrayBuffer (1..12), typed arrays (20..60) and DataView (70..75) are one module.
 
 const TYPED_ARRAY_BASE_FUNCS: [Def; 3] = [
@@ -490,7 +492,7 @@ fn typed_array_index_of(mut cx: Rt, this: Val, args: Args) -> i32 needs { Host }
     scan_elements(cx, typed_array_size_log2(class), view_abuf(cx, o), ta_base(cx, o), k, len, special == SPECIAL_LAST_INDEX_OF, x)
 }
 
-/// Magic 1: toLocaleString.
+/// Magic 1: toLocaleString. Magic 2: the same with Intl, which passes locales and options on.
 fn js_typed_array_join(mut cx: Rt, this: Val, args: Args) -> Val needs { Host } fails { Throw } {
     let o = get_typed_array(mut cx, this)?
     if typed_array_is_oob(cx, o) { fail js_throw_type_error_array_buffer_oob(mut cx) }
@@ -512,7 +514,8 @@ fn js_typed_array_join(mut cx: Rt, this: Val, args: Args) -> Val needs { Host } 
         let el = js_get_property_uint32(mut cx, this, i.to_u32())?
         // Undefined when the array was detached.
         if !el.is_nullish() {
-            if args.magic != 0 { el = js_to_locale_string(mut cx, el)? }
+            if args.magic == 1 { el = js_to_locale_string(mut cx, el, [])? }
+            if args.magic == 2 { el = js_to_locale_string(mut cx, el, [cx.arg(args, 0), cx.arg(args, 1)])? }
             b.put_val(mut cx, el)?
         }
         cx.release(m)

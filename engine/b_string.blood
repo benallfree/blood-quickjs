@@ -486,7 +486,7 @@ fn string_prevc(s: SV, mut i: u64) -> u32 {
     c
 }
 /// Whether the sigma at `sigma_pos` ends a word.
-fn test_final_sigma(s: SV, sigma_pos: u64) -> bool {
+pub fn test_final_sigma(s: SV, sigma_pos: u64) -> bool {
     let k = sigma_pos
     let c = string_prevc(s, mut k)
     while js.unicode.lre_is_case_ignorable(c) { c = string_prevc(s, mut k) }
@@ -499,8 +499,8 @@ fn test_final_sigma(s: SV, sigma_pos: u64) -> bool {
     true
 }
 /// Bit 0 of the magic number is set for lower case. Bit 1 marks the locale variants, which are the
-/// same: there is no locale.
-fn js_string_to_lower_case(mut cx: Rt, this: Val, args: Args) -> Val needs { Host } fails { Throw } {
+/// same without Intl.
+pub fn js_string_to_lower_case(mut cx: Rt, this: Val, args: Args) -> Val needs { Host } fails { Throw } {
     let v = js_to_string_check_object(mut cx, this)?
     let lower = (args.magic & 1) != 0
     let s = cx.sv(v)

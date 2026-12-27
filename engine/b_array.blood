@@ -4,6 +4,7 @@ const M_ARR: u32 = MOD_ARRAY << 16
 /// The function behind `Array.prototype.values`, `keys` and `entries`.
 pub const NF_CREATE_ARRAY_ITERATOR: u32 = M_ARR | 40
 pub const NF_ARRAY_ITERATOR_NEXT: u32 = M_ARR | 41
+pub const NF_ARRAY_JOIN: u32 = M_ARR | 16
 const NF_ARRAY_FROM_ASYNC_HANDLER: u32 = M_ARR | 42
 
 const ARRAY_EVERY: i32 = 0
@@ -836,7 +837,7 @@ fn js_array_to_string(mut cx: Rt, this: Val, _args: Args) -> Val needs { Host } 
     if !js_is_function(cx, method) { return js_object_to_string(mut cx, obj, Args {})? }
     js_call(mut cx, method, obj, [])?
 }
-/// Magic 1: toLocaleString.
+/// Magic 1: toLocaleString. Magic 2: the same with Intl, which passes locales and options on.
 fn js_array_join(mut cx: Rt, this: Val, args: Args) -> Val needs { Host } fails { Throw } {
     let obj = js_to_object(mut cx, this)?
     let n = js_get_length64(mut cx, obj)?
@@ -852,7 +853,8 @@ fn js_array_join(mut cx: Rt, this: Val, args: Args) -> Val needs { Host } fails 
         js_poll_strbuf(mut cx, b)?
         let el = js_get_property_int64(mut cx, obj, i)?
         if !el.is_nullish() {
-            if args.magic != 0 { el = js_to_locale_string(mut cx, el)? }
+            if args.magic == 1 { el = js_to_locale_string(mut cx, el, [])? }
+            if args.magic == 2 { el = js_to_locale_string(mut cx, el, [cx.arg(args, 0), cx.arg(args, 1)])? }
             b.put_val(mut cx, el)?
         }
         cx.release(m)
