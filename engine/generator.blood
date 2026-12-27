@@ -253,6 +253,15 @@ pub const JS_ASYNC_GENERATOR_PROTO_FUNCS: [Def; 4] = [
     Def { name: "[Symbol.toStringTag]", kind: DEF_STR, s: "AsyncGenerator", flags: PF_CONFIGURABLE },
 ]
 
+/// Generator objects and the hidden `GeneratorFunction` constructor.
+pub fn b_generator_init(mut cx: Rt) {
+    let r = cx.realm
+    let p = js_new_object_proto_list(mut cx, cx.class_proto(CL_ITERATOR), JS_GENERATOR_PROTO_FUNCS)
+    js_set_class_proto(mut cx, CL_GENERATOR, p)
+    let _ = js_new_cconstructor(mut cx, CL_GENERATOR_FUNCTION, "GeneratorFunction", ID_FUNCTION_CONSTRUCTOR, 1, CF_CTOR_OR_FUNC, FK_GENERATOR.to_i32(), cx.realms[r].function_ctor, [], JS_GENERATOR_FUNCTION_PROTO_FUNCS, NEW_CTOR_NO_GLOBAL | NEW_CTOR_READONLY)
+    js_set_constructor2(mut cx, cx.class_proto(CL_GENERATOR_FUNCTION), p, PF_CONFIGURABLE, PF_CONFIGURABLE)
+}
+
 /// Native functions of this module.
 pub fn interp_native(mut cx: Rt, i: u32, this: Val, args: Args) -> Val needs { Host } fails { Throw } {
     match i {

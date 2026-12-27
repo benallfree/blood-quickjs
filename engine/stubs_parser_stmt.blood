@@ -2,16 +2,6 @@ namespace js
 
 // Functions other files will own. Whoever adds the real one deletes the stub.
 
-/// A new promise of constructor `ctor` (undefined: the intrinsic one) and its resolving functions.
-pub fn js_new_promise_capability(mut cx: Rt, _ctor: Val) -> (Val, Val, Val) needs { Host } fails { Throw } {
-    fail cx.internal_error("js_new_promise_capability is not implemented")
-}
-/// Adds reactions `resolve_reject` to a promise without a result promise that anyone uses.
-pub fn js_promise_then(mut cx: Rt, _promise: Val, _resolve_reject: [Val]) -> Val needs { Host } fails { Throw } {
-    fail cx.internal_error("js_promise_then is not implemented")
-}
-/// Queues a call of the native function `id` with `args`.
-pub fn js_enqueue_job(mut _cx: Rt, _id: u32, _args: [Val]) {}
 /// A new Uint8Array with a copy of `buf`.
 pub fn js_new_uint8_array_copy2(mut cx: Rt, _buf: [u8], _is_immutable: bool) -> Val fails { Throw } {
     fail cx.internal_error("js_new_uint8_array_copy2 is not implemented")

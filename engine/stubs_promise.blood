@@ -1,6 +1,114 @@
 namespace js
 
-// Functions of async.blood, which defines them: delete this file when it lands.
+// Stand-in for the promise section: the calls that async functions and modules make, without
+// `Promise` itself and without thenables. Delete it when the real one lands.
 
-pub fn js_add_intrinsic_async_function(mut _cx: Rt) {}
-pub fn js_add_intrinsic_async_generator(mut _cx: Rt) {}
+pub const PROMISE_PENDING: i32 = 0
+pub const PROMISE_FULFILLED: i32 = 1
+pub const PROMISE_REJECTED: i32 = 2
+/// `PROMISE_*`, or -1 when `v` is not a promise.
+pub fn js_promise_state(cx: Rt, v: Val) -> i32 { if cx.class_of(v) == CL_PROMISE { cx.objs[v.payload()].a.to_i32() } else { -1 } }
+pub fn js_promise_result(cx: Rt, v: Val) -> Val { if cx.class_of(v) == CL_PROMISE { cx.objs[v.payload()].vals[0] } else { UNDEFINED } }
+
+/// `vals` of `promise_ctor` is the job queue: handler, argument, and two resolving functions each.
+pub fn b_promise_init(mut cx: Rt) {
+    let r = cx.realm
+    cx.realms[r].promise_ctor = js_new_object(mut cx)
+    js_add_intrinsic_async_function(mut cx)
+    cx.realms[r].async_iterator_proto = js_new_object(mut cx)
+    js_add_intrinsic_async_generator(mut cx)
+}
+fn stub_job(mut cx: Rt, job: [Val]) {
+    let q = cx.realms[cx.realm].promise_ctor.payload()
+    for v in job { cx.objs[q].vals.push(v) }
+}
+/// Runs the next pending job. False: there was none.
+pub fn js_execute_pending_job(mut cx: Rt) -> bool needs { Host } fails { Throw } {
+    let q = cx.realms[cx.realm].promise_ctor.payload()
+    if cx.objs[q].vals.len() == 0 { return false }
+    let m = cx.mark()
+    let job: Vec<Val> = []
+    for i in 0u64..5 { job.push(cx.keep(cx.objs[q].vals[i])) }
+    let n = cx.objs[q].vals.len()
+    for i in 5..n { cx.objs[q].vals[i - 5] = cx.objs[q].vals[i] }
+    cx.objs[q].vals.truncate(n - 5)
+    let reject = job[4] == TRUE
+    let v = job[1]
+    if js_is_function(cx, job[0]) {
+        let r = try js_call(mut cx, job[0], UNDEFINED, [v])
+        reject = false
+        if r is .Ok(x) { v = x } else {
+            if cx.exc_uncatchable { fail Throw {} }
+            v = cx.take_exc()
+            reject = true
+        }
+    }
+    let f = job[if reject { 3 } else { 2 }]
+    if js_is_function(cx, f) { let _ = js_call(mut cx, f, UNDEFINED, [v])? }
+    cx.release(m)
+    true
+}
+fn stub_settle(mut cx: Rt, p: u32, v: Val, reject: bool) {
+    if cx.objs[p].a != 0 { return }
+    if !reject && cx.class_of(v) == CL_PROMISE {
+        let f = stub_functions(mut cx, mk_obj(p))
+        stub_then(mut cx, v.payload(), UNDEFINED, UNDEFINED, f.0, f.1)
+        return
+    }
+    cx.objs[p].a = if reject { 2 } else { 1 }
+    cx.objs[p].vals[0] = v
+    let n = cx.objs[p].vals.len()
+    let i: u64 = 1
+    while i < n {
+        let h = cx.objs[p].vals[if reject { i + 1 } else { i }]
+        stub_job(mut cx, [h, v, cx.objs[p].vals[i + 2], cx.objs[p].vals[i + 3], mk_bool(reject)])
+        i += 4
+    }
+    cx.objs[p].vals.truncate(1)
+}
+fn stub_then(mut cx: Rt, p: u32, a: Val, b: Val, c: Val, d: Val) {
+    let st = cx.objs[p].a
+    if st == 0 {
+        for v in [a, b, c, d] { cx.objs[p].vals.push(v) }
+    } else {
+        stub_job(mut cx, [if st == 1 { a } else { b }, cx.objs[p].vals[0], c, d, mk_bool(st == 2)])
+    }
+}
+fn stub_functions(mut cx: Rt, p: Val) -> (Val, Val) {
+    let a = js_new_object_class(mut cx, CL_PROMISE_RESOLVE_FUNCTION)
+    let b = js_new_object_class(mut cx, CL_PROMISE_REJECT_FUNCTION)
+    cx.objs[a.payload()].vals.push(p)
+    cx.objs[b.payload()].vals.push(p)
+    (a, b)
+}
+/// A new promise of constructor `ctor` (undefined: the intrinsic one) and its resolving functions.
+pub fn js_new_promise_capability(mut cx: Rt, _ctor: Val) -> (Val, Val, Val) needs { Host } fails { Throw } {
+    let p = js_new_object_class(mut cx, CL_PROMISE)
+    cx.objs[p.payload()].vals.push(UNDEFINED)
+    let f = stub_functions(mut cx, p)
+    (p, f.0, f.1)
+}
+/// Calls a resolving function of a promise.
+pub fn js_promise_resolve_func_call(mut cx: Rt, f: Val, _this: Val, args: [Val]) -> Val needs { Host } fails { Throw } {
+    let v = if args.len() > 0 { args[0] } else { UNDEFINED }
+    stub_settle(mut cx, cx.objs[f.payload()].vals[0].payload(), v, cx.class_of(f) == CL_PROMISE_REJECT_FUNCTION)
+    UNDEFINED
+}
+/// PromiseResolve, or PromiseReject.
+pub fn js_promise_resolve(mut cx: Rt, ctor: Val, v: Val, is_reject: bool) -> Val needs { Host } fails { Throw } {
+    if !is_reject && cx.class_of(v) == CL_PROMISE { return v }
+    let c = js_new_promise_capability(mut cx, ctor)?
+    stub_settle(mut cx, c.0.payload(), v, is_reject)
+    c.0
+}
+/// PerformPromiseThen: `cap` has the resolving functions of the result promise, or undefined.
+pub fn perform_promise_then(mut cx: Rt, promise: Val, resolve_reject: [Val], cap: [Val]) needs { Host } fails { Throw } {
+    stub_then(mut cx, promise.payload(), resolve_reject[0], resolve_reject[1], cap[0], cap[1])
+}
+/// Adds reactions `resolve_reject` to a promise without a result promise that anyone uses.
+pub fn js_promise_then(mut cx: Rt, promise: Val, resolve_reject: [Val]) -> Val needs { Host } fails { Throw } {
+    stub_then(mut cx, promise.payload(), resolve_reject[0], resolve_reject[1], UNDEFINED, UNDEFINED)
+    UNDEFINED
+}
+/// Queues a call of the native function `id` with `args`.
+pub fn js_enqueue_job(mut _cx: Rt, _id: u32, _args: [Val]) {}

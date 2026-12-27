@@ -12,7 +12,7 @@ pub fn b_proxy_init(mut _cx: Rt) {}
 pub fn b_symbol_init(mut _cx: Rt) {}
 pub fn b_map_init(mut _cx: Rt) {}
 pub fn b_weakref_init(mut _cx: Rt) {}
-pub fn b_generator_init(mut _cx: Rt) {}
+pub fn b_disposable_stack_init(mut _cx: Rt) {}
 pub fn b_typed_array_init(mut _cx: Rt) {}
 pub fn b_atomics_init(mut _cx: Rt) {}
 
