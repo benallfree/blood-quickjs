@@ -277,6 +277,7 @@ pub struct Ext {
     pub bigs: BigPool = BigPool {}
     pub reserved: u8 = 0
     pub gen: GenExt = GenExt {}
+    pub module: ModuleExt = ModuleExt {}
 }
 
 /// Everything one engine owns. Handles are indexes into its pools; 0 is never a valid handle.

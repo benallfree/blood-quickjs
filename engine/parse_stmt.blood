@@ -20,9 +20,9 @@ pub fn push_break_entry(mut s: Parser, fd: u64, label_name: u32, label_break: i3
 /// Emits the disposal of the `using` variables of `scope`, last first.
 pub fn js_emit_dispose_scope(mut s: Parser, scope: i32, is_await_using: bool) {
     let fd = s.fd
-    let idx = s.fds[fd].scopes[scope].first
+    let idx = s.fds[fd].scopes[scope.to_u64()].first
     while idx >= 0 {
-        let vd = s.fds[fd].vars[idx]
+        let vd = s.fds[fd].vars[idx.to_u64()]
         if vd.scope_level != scope { break }
         if vd.kind == VK_USING {
             if is_await_using {
@@ -244,8 +244,8 @@ priv fn js_add_using_method_var(mut cx: Rt, mut s: Parser, name: u32) -> i32 fai
     let fd = s.fd
     let method_name = js_get_using_method_name(mut cx, name)
     let idx = add_scope_var(mut cx, mut s, fd, method_name, VK_USING_METHOD)?
-    s.fds[fd].vars[idx].is_lexical = true
-    s.fds[fd].vars[idx].is_const = true
+    s.fds[fd].vars[idx.to_u64()].is_lexical = true
+    s.fds[fd].vars[idx.to_u64()].is_const = true
     idx
 }
 
@@ -974,7 +974,7 @@ priv fn js_parse_switch(mut cx: Rt, mut s: Parser, label_name: u32) fails { Thro
         // the switch expression can end in dead code
         if label_case < 0 { label_case = new_label(mut s) }
         fd_put_u32(mut s, fd, default_label_pos, label_case.to_u32())
-        s.fds[fd].labels[label_case].pos = default_label_pos + 4
+        s.fds[fd].labels[label_case.to_u64()].pos = default_label_pos + 4
     } else {
         let _ = emit_label(mut s, label_case)
     }

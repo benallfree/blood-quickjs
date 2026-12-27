@@ -52,9 +52,9 @@ pub fn js_parse_class_default_ctor(mut cx: Rt, mut s: Parser, has_super: bool) -
 
 /// Finds a private name in the scope `scope_level`; -1: none.
 pub fn find_private_class_field(s: Parser, fd: u64, name: u32, scope_level: i32) -> i32 {
-    let idx = s.fds[fd].scopes[scope_level].first
+    let idx = s.fds[fd].scopes[scope_level.to_u64()].first
     while idx != -1 {
-        let vd = s.fds[fd].vars[idx]
+        let vd = s.fds[fd].vars[idx.to_u64()]
         if vd.scope_level != scope_level { break }
         if vd.name == name { return idx }
         idx = vd.scope_next
@@ -81,18 +81,6 @@ pub fn emit_class_field_init(mut s: Parser) {
 pub fn get_private_setter_name(mut cx: Rt, name: u32) -> u32 {
     js_atom_concat_str(mut cx, name, "<set>")
 }
-/// The string atom for the text of `name` followed by `str1`.
-pub fn js_atom_concat_str(mut cx: Rt, name: u32, str1: str) -> u32 {
-    let v = cx.atom_str(name)
-    let _ = cx.flat(v)
-    let b = StrBuf {}
-    let sv = cx.sv(v)
-    b.put_sv(sv, 0, sv.len())
-    b.put(str1)
-    let r = b.end(mut cx)
-    cx.atom_of(r)
-}
-
 @derive(Copy)
 priv struct ClassFieldsDef {
     /// Index in `Parser.fds`, or -1.
@@ -224,7 +212,7 @@ pub fn js_parse_class(mut cx: Rt, mut s: Parser, is_class_expr: bool, export_fla
         // define the brand field in 'this' of the initializer
         if c.instance.fields_init_fd < 0 { emit_class_init_start(mut s, mut c.instance) }
         // enable the OP_add_brand code at the start of the function
-        s.fds[c.instance.fields_init_fd.to_u64()].code[c.instance.brand_push_pos] = OP_push_true
+        s.fds[c.instance.fields_init_fd.to_u64()].code[c.instance.brand_push_pos.to_u64()] = OP_push_true
     }
 
     // store the function that initializes the fields, for the constructor
@@ -394,12 +382,12 @@ priv fn js_parse_class_accessor(mut cx: Rt, mut s: Parser, mut c: ClassParse, na
         let other = if is_set { VK_PRIVATE_GETTER } else { VK_PRIVATE_SETTER }
         let idx = find_private_class_field(s, fd, name, s.fds[fd].scope_level)
         if idx >= 0 {
-            let vd = s.fds[fd].vars[idx]
+            let vd = s.fds[fd].vars[idx.to_u64()]
             if vd.kind == VK_PRIVATE_FIELD || vd.kind == VK_PRIVATE_METHOD || vd.kind == VK_PRIVATE_GETTER_SETTER
                 || vd.kind == own || (vd.kind == other && is_static != vd.is_static_private) {
                 fail private_field_error(mut cx, mut s)
             }
-            s.fds[fd].vars[idx].kind = VK_PRIVATE_GETTER_SETTER
+            s.fds[fd].vars[idx.to_u64()].kind = VK_PRIVATE_GETTER_SETTER
         } else {
             let _ = add_private_class_field(mut cx, mut s, fd, name, own, is_static)?
         }

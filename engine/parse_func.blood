@@ -260,7 +260,7 @@ pub fn js_parse_function_decl2(mut cx: Rt, mut s: Parser, func_type: u8, func_ki
 /// Is `name` a global definition made at the current scope level of `fd`?
 priv fn global_var_in_scope(s: Parser, fd: u64, name: u32) -> bool {
     let i = find_global_var(s, fd, name)
-    i >= 0 && s.fds[fd].global_vars[i].scope_level == s.fds[fd].scope_level
+    i >= 0 && s.fds[fd].global_vars[i.to_u64()].scope_level == s.fds[fd].scope_level
 }
 
 priv fn accessor_args_error(mut cx: Rt, mut s: Parser) -> Throw {
@@ -391,9 +391,9 @@ priv fn js_parse_named_arg(mut cx: Rt, mut s: Parser, rest: bool, has_opt_arg: b
 priv fn js_copy_arg_scope(mut cx: Rt, mut s: Parser) fails { Throw } {
     let fd = s.fd
     let scope = s.fds[fd].scope_level
-    let idx = s.fds[fd].scopes[scope].first
+    let idx = s.fds[fd].scopes[scope.to_u64()].first
     while idx >= 0 {
-        let vd = s.fds[fd].vars[idx]
+        let vd = s.fds[fd].vars[idx.to_u64()]
         if vd.scope_level != scope { break }
         if find_var(s, fd, vd.name) < 0 {
             let _ = add_var(mut cx, mut s, fd, vd.name)?
@@ -476,8 +476,8 @@ priv fn js_define_function(mut cx: Rt, mut s: Parser, fd: u64, func_type: u8, is
                 let hf = add_global_var(mut s, cur, func_name)
                 // it is considered as defined at the top level (needed for annex B.3.3.4 and
                 // B.3.3.5 checks)
-                s.fds[cur].global_vars[hf].scope_level = 0
-                s.fds[cur].global_vars[hf].force_init = s.fds[cur].strict
+                s.fds[cur].global_vars[hf.to_u64()].scope_level = 0
+                s.fds[cur].global_vars[hf.to_u64()].force_init = s.fds[cur].strict
             } else if find_var(s, cur, func_name) < 0 {
                 // do not call define_var to bypass lexical scope check
                 let _ = add_var(mut cx, mut s, cur, func_name)?
@@ -488,7 +488,7 @@ priv fn js_define_function(mut cx: Rt, mut s: Parser, fd: u64, func_type: u8, is
         }
         if lexical_func_idx >= 0 {
             // lexical variable will be initialized upon entering scope
-            s.fds[cur].vars[lexical_func_idx].func_pool_idx = idx
+            s.fds[cur].vars[lexical_func_idx.to_u64()].func_pool_idx = idx
             emit_op(mut s, OP_drop)
         } else {
             // store function object into its lexical name
@@ -498,15 +498,15 @@ priv fn js_define_function(mut cx: Rt, mut s: Parser, fd: u64, func_type: u8, is
         let var_idx = define_var(mut cx, mut s, cur, func_name, VD_VAR)?
         // the variable will be assigned at the top of the function
         if (var_idx & ARGUMENT_VAR_OFFSET) != 0 {
-            s.fds[cur].args[var_idx - ARGUMENT_VAR_OFFSET].func_pool_idx = idx
+            s.fds[cur].args[(var_idx - ARGUMENT_VAR_OFFSET).to_u64()].func_pool_idx = idx
         } else {
-            s.fds[cur].vars[var_idx].func_pool_idx = idx
+            s.fds[cur].vars[var_idx.to_u64()].func_pool_idx = idx
         }
     } else {
         let func_var_name = if func_name == 0 { A__default_ } else { func_name } // export default
         // the variable will be assigned at the top of the function
         let hf = add_global_var(mut s, cur, func_var_name)
-        s.fds[cur].global_vars[hf].cpool_idx = idx
+        s.fds[cur].global_vars[hf.to_u64()].cpool_idx = idx
         if export_flag != EXPORT_NONE {
             let _ = add_export_entry(mut cx, mut s, s.fds[cur].module, func_var_name,
                 if export_flag == EXPORT_NAMED { func_var_name } else { A_default }, EXP_LOCAL)?
