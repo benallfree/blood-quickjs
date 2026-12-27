@@ -34,3 +34,11 @@ Read `docs/DESIGN.md` first, then the kernel files it names. Load the `blood` sk
 - Commit every working piece on your branch, at least after each finished group of functions.
 - After each commit, append one line to `/Volumes/Code/repos/quickjs-blood/logs/progress/<topic>.md`: time, what is done, what is next.
 - Stuck on one problem for more than 3 attempts: write it in the progress file, work around it or skip to the next piece.
+
+## Worktrees and merging
+
+- Work only in your own worktree and branch, `/Volumes/Code/repos/worktrees/quickjs-blood-<topic>`. `ref` in it is a link to the shared C sources: read and run them, never change them. `ref/quickjs-dump/qjs` prints the bytecode it compiles.
+- Merge often: at every point where `blood check --all-errors` and `blood test` pass. Commit, `git rebase main`, run both again, then `git -C /Volumes/Code/repos/quickjs-blood merge --ff-only <branch>`. If main moved, repeat. Resolve conflicts by keeping both sides. Never stash, reset, or touch another branch, and never edit files in the main checkout.
+- Never push, and never open issues or pull requests.
+- Commit messages: one plain line, no attribution lines.
+- Start no schedules and no other agents. Use no browser.
