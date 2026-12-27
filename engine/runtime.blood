@@ -269,6 +269,11 @@ pub struct Realm {
     pub regexp_shape: u32 = 0
     pub regexp_result_shape: u32 = 0
     pub random_state: u64 = 1
+    /// Legacy static properties of RegExp: the subject of the last match (undefined: not
+    /// available), the value set for `input` (undefined: none), and the captures of the match.
+    pub regexp_legacy_str: Val = UNDEFINED
+    pub regexp_legacy_str_set: Val = UNDEFINED
+    pub regexp_legacy_capture: Vec<u32> = []
 }
 
 /// Pools and other state that one source file owns. Each file defines its own state struct with
@@ -278,6 +283,7 @@ pub struct Ext {
     pub reserved: u8 = 0
     pub gen: GenExt = GenExt {}
     pub module: ModuleExt = ModuleExt {}
+    pub regexp: js.regexp.ReExec = js.regexp.ReExec {}
 }
 
 /// Everything one engine owns. Handles are indexes into its pools; 0 is never a valid handle.

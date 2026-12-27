@@ -7,7 +7,6 @@ fn no_function(mut cx: Rt, i: u32) -> Throw { cx.internal_error("unknown native 
 pub fn b_array_init(mut _cx: Rt) {}
 pub fn b_iterator_init(mut _cx: Rt) {}
 pub fn b_date_init(mut _cx: Rt) {}
-pub fn b_regexp_init(mut _cx: Rt) {}
 pub fn b_json_init(mut _cx: Rt) {}
 pub fn b_reflect_init(mut _cx: Rt) {}
 pub fn b_proxy_init(mut _cx: Rt) {}
@@ -23,7 +22,6 @@ pub fn b_atomics_init(mut _cx: Rt) {}
 pub fn b_array_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 pub fn b_iterator_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 pub fn b_date_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
-pub fn b_regexp_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 pub fn b_json_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 pub fn b_reflect_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }
 pub fn b_map_call(mut cx: Rt, i: u32, _this: Val, _args: Args) -> Val needs { Host } fails { Throw } { fail no_function(mut cx, i) }

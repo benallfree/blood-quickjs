@@ -137,6 +137,8 @@ fn gc_mark_realm(mut cx: Rt, r: u32) {
     gc_mark(mut cx, cx.realms[r].array_proto_values)
     gc_mark(mut cx, cx.realms[r].throw_type_error)
     gc_mark(mut cx, cx.realms[r].eval_obj)
+    gc_mark(mut cx, cx.realms[r].regexp_legacy_str)
+    gc_mark(mut cx, cx.realms[r].regexp_legacy_str_set)
     let shapes: [u32; 5] = [cx.realms[r].array_shape, cx.realms[r].arguments_shape,
         cx.realms[r].mapped_arguments_shape, cx.realms[r].regexp_shape, cx.realms[r].regexp_result_shape]
     for s in shapes { if s != 0 { gc_mark_shape(mut cx, s) } }

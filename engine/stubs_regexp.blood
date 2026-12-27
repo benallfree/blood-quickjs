@@ -1,0 +1,18 @@
+namespace js
+
+// Stand-ins for functions of b_string.blood. Delete them when it lands.
+
+pub fn string_indexof_char(s: SV, c: u32, from: u64) -> Option<u64> {
+    for i in from..s.len() { if s.at(i) == c { return .Some(i) } }
+    .None
+}
+pub fn string_advance_index(s: SV, index: i64, unicode: bool) -> i64 {
+    if !unicode || index >= s.len().to_i64() || !s.wide { return index + 1 }
+    let i = index.to_u64()
+    let _ = s.getc(mut i)
+    i.to_i64()
+}
+pub fn js_string_get_substitution(mut cx: Rt, mut b: StrBuf, _matched: Val, _sp: Val, _position: u32, _captures_val: Val,
+    _named_captures: Val, rep: Val, _captures: [u32]) needs { Host } fails { Throw } {
+    b.put_val(mut cx, rep)?
+}
