@@ -1,6 +1,7 @@
-/* Compiles JavaScript files with the C QuickJS, without running them. The library is built with
+/* Compiles JavaScript files with the C QuickJS. The library is built with
    DUMP_BYTECODE and prints the bytecode of each function to stdout.
-   usage: bcdump-c LIST    a line of LIST: "g FILE" (script) or "m FILE" (module) */
+   usage: bcdump-c LIST    a line of LIST: "g FILE" (script), "m FILE" (module) or
+   "x FILE" (script that is also run, for eval and Function) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,7 +28,7 @@ int main(int argc, char **argv)
         fclose(f);
         JSRuntime *rt = JS_NewRuntime();
         JSContext *ctx = JS_NewContext(rt);
-        JSValue v = JS_Eval(ctx, buf, n, line + 2, JS_EVAL_FLAG_COMPILE_ONLY |
+        JSValue v = JS_Eval(ctx, buf, n, line + 2, (line[0] == 'x' ? 0 : JS_EVAL_FLAG_COMPILE_ONLY) |
                             (line[0] == 'm' ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL));
         if (JS_IsException(v)) {
             JSValue e = JS_GetException(ctx);

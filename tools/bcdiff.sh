@@ -1,7 +1,8 @@
 #!/bin/sh
 # Compiles JavaScript files with C QuickJS and with ours and compares the bytecode.
 # usage: tools/bcdiff.sh [-n] FILE...    or    tools/bcdiff.sh [-n] -l LIST
-#   LIST has a line for each file: "g FILE" (script) or "m FILE" (module).
+#   LIST has a line for each file: "g FILE" (script), "m FILE" (module) or
+#   "x FILE" (script that is also run, for eval and Function).
 #   -n: do not rebuild.
 # Output in logs/bcdiff: c.txt and ours.txt (dumps), report.txt (all differences).
 top=$(cd "$(dirname "$0")/.." && pwd)

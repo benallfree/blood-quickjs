@@ -1,7 +1,7 @@
 namespace bcdump
 
-/// The argument is a file with one line for each source file: "g FILE" (script) or "m FILE"
-/// (module).
+/// The argument is a file with one line for each source file: "g FILE" (script), "m FILE"
+/// (module) or "x FILE" (script that is also run, for eval and Function).
 pub fn main() fails { std.sys.IoError, std.Malformed } {
     provide { std.sys.Host } {
         for l in std.sys.Fs.read_text(std.os.args()[0])?.lines() {
@@ -10,7 +10,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed } {
             std.sys.Stdio.write_out("#### $name\n")?
             let src = std.text.from_utf8_lossy(std.sys.Fs.read(name)?)
             let out = std.bytes.Bytes.new()
-            provide { NoModules } { dump(mut out, src, name, if l.starts_with("m") { js.EVAL_TYPE_MODULE } else { js.EVAL_TYPE_GLOBAL }) }
+            provide { NoModules } { dump(mut out, src, name, if l.starts_with("m") { js.EVAL_TYPE_MODULE | js.EVAL_COMPILE_ONLY } else if l.starts_with("x") { js.EVAL_TYPE_GLOBAL } else { js.EVAL_TYPE_GLOBAL | js.EVAL_COMPILE_ONLY }) }
             std.sys.Stdio.write_out(out.view_of())?
         }
     }
@@ -21,7 +21,7 @@ fn dump(mut out: std.bytes.Bytes, src: str, name: str, flags: u32) needs { js.Ho
     let _ = js.js_new_context(mut cx)
     let first = cx.funcs.len()
     let failed = false
-    try { let _ = js.js_eval(mut cx, src, name, flags | js.EVAL_COMPILE_ONLY)? } catch { js.Throw {} => { failed = true } }
+    try { let _ = js.js_eval(mut cx, src, name, flags)? } catch { js.Throw {} => { failed = true } }
     let e = if failed { cx.take_exc() } else { js.UNDEFINED }
     for b in first..cx.funcs.len() { js.js_dump_function_bytecode(mut cx, b.to_u32(), mut out) }
     if failed {

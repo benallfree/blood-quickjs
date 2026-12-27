@@ -47,6 +47,7 @@ def normalize(text):
         if l == '!!!! ':
             continue
         if l.startswith('!!!!'):
+            l = l.replace('module filename', 'module')
             funcs.append([re.sub(r'^!!!! \w*Error: ', '!!!! ', l), [], 0, False])
             cur = None
             continue
