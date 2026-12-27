@@ -1,0 +1,397 @@
+namespace temporal
+
+/// Largest valid Instant, in seconds from 1970.
+pub const INSTANT_MAX_SECS: i64 = 8640000000000
+pub const TI_TIMEZONE_BUF_SIZE: u64 = 128
+/// Days from 0001-01-01 to 1970-01-01.
+pub const EPOCH_ORDINAL: i64 = 719162
+pub const NS_PER_DAY: i64 = 86400000000000
+
+// Classes of the Temporal objects. Their values are the first ones after the engine's; Intl's start at 80.
+pub const CL_INSTANT: u16 = 67
+pub const CL_DURATION: u16 = 68
+pub const CL_PLAIN_TIME: u16 = 69
+pub const CL_PLAIN_DATE: u16 = 70
+pub const CL_PLAIN_DATE_TIME: u16 = 71
+pub const CL_PLAIN_YEAR_MONTH: u16 = 72
+pub const CL_PLAIN_MONTH_DAY: u16 = 73
+pub const CL_ZONED_DATE_TIME: u16 = 74
+
+// First function id of each file. The low byte is the index inside the file.
+pub const FN_TEMPORAL: u32 = 0x1e_0000
+pub const FN_INSTANT: u32 = 0x1e_0100
+pub const FN_DURATION: u32 = 0x1e_0200
+pub const FN_PLAIN_TIME: u32 = 0x1e_0300
+pub const FN_NOW: u32 = 0x1e_0400
+pub const FN_PLAIN_DATE: u32 = 0x1e_0500
+pub const FN_PLAIN_DATE_TIME: u32 = 0x1e_0600
+pub const FN_PLAIN_YEAR_MONTH: u32 = 0x1e_0700
+pub const FN_PLAIN_MONTH_DAY: u32 = 0x1e_0800
+pub const FN_ZONED_DATE_TIME: u32 = 0x1e_0900
+
+// CalendarType
+pub const CAL_UNKNOWN: i32 = -1
+pub const CAL_BUDDHIST: i32 = 0
+pub const CAL_CHINESE: i32 = 1
+pub const CAL_COPTIC: i32 = 2
+pub const CAL_DANGI: i32 = 3
+pub const CAL_ETHIOAA: i32 = 4
+pub const CAL_ETHIOPIC: i32 = 5
+pub const CAL_GREGORY: i32 = 6
+pub const CAL_HEBREW: i32 = 7
+pub const CAL_INDIAN: i32 = 8
+pub const CAL_ISLAMIC_CIVIL: i32 = 9
+pub const CAL_ISLAMIC_TBLA: i32 = 10
+pub const CAL_ISLAMIC_UMALQURA: i32 = 11
+pub const CAL_ISO8601: i32 = 12
+pub const CAL_JAPANESE: i32 = 13
+pub const CAL_PERSIAN: i32 = 14
+pub const CAL_ROC: i32 = 15
+pub const CAL_COUNT: i32 = 16
+
+// TIEra
+pub const TI_ERA_UNKNOWN: i32 = 0
+pub const TI_ERA_CE: i32 = 1
+pub const TI_ERA_BCE: i32 = 2
+pub const TI_ERA_BE: i32 = 3
+pub const TI_ERA_AM: i32 = 4
+pub const TI_ERA_AA: i32 = 5
+pub const TI_ERA_SHAKA: i32 = 6
+pub const TI_ERA_AP: i32 = 7
+pub const TI_ERA_AH: i32 = 8
+pub const TI_ERA_BH: i32 = 9
+pub const TI_ERA_ROC: i32 = 10
+pub const TI_ERA_BROC: i32 = 11
+pub const TI_ERA_MEIJI: i32 = 12
+pub const TI_ERA_TAISHO: i32 = 13
+pub const TI_ERA_SHOWA: i32 = 14
+pub const TI_ERA_HEISEI: i32 = 15
+pub const TI_ERA_REIWA: i32 = 16
+
+// TIUnit
+pub const TI_UNIT_AUTO: i32 = -102
+pub const TI_UNIT_INVALID: i32 = -100
+pub const TI_UNIT_YEAR: i32 = -4
+pub const TI_UNIT_MONTH: i32 = -3
+pub const TI_UNIT_WEEK: i32 = -2
+pub const TI_UNIT_DAY: i32 = -1
+pub const TI_UNIT_HOUR: i32 = 0
+pub const TI_UNIT_MINUTE: i32 = 1
+pub const TI_UNIT_SECOND: i32 = 2
+pub const TI_UNIT_MILLISECOND: i32 = 3
+pub const TI_UNIT_MICROSECOND: i32 = 4
+pub const TI_UNIT_NANOSECOND: i32 = 5
+
+pub const TI_UNIT_OPT_ALLOW_UNDEFINED: u32 = 1
+pub const TI_UNIT_OPT_ALLOW_AUTO: u32 = 2
+
+// TIRoundingMode
+pub const ROUND_CEIL: i32 = 0
+pub const ROUND_FLOOR: i32 = 1
+pub const ROUND_EXPAND: i32 = 2
+pub const ROUND_TRUNC: i32 = 3
+pub const ROUND_HALF_CEIL: i32 = 4
+pub const ROUND_HALF_FLOOR: i32 = 5
+pub const ROUND_HALF_EXPAND: i32 = 6
+pub const ROUND_HALF_TRUNC: i32 = 7
+pub const ROUND_HALF_EVEN: i32 = 8
+
+// Fields of `ti_prepare_calendar_fields`
+pub const TI_FIELD_YEAR: u32 = 0x1
+pub const TI_FIELD_MONTH: u32 = 0x2
+pub const TI_FIELD_MONTH_CODE: u32 = 0x4
+pub const TI_FIELD_DAY: u32 = 0x8
+pub const TI_FIELD_HOUR: u32 = 0x10
+pub const TI_FIELD_MINUTE: u32 = 0x20
+pub const TI_FIELD_SECOND: u32 = 0x40
+pub const TI_FIELD_MILLISECOND: u32 = 0x80
+pub const TI_FIELD_MICROSECOND: u32 = 0x100
+pub const TI_FIELD_NANOSECOND: u32 = 0x200
+pub const TI_FIELD_OFFSET: u32 = 0x400
+pub const TI_FIELD_TIMEZONE: u32 = 0x800
+pub const TI_FIELD_CALENDAR: u32 = 0x1000
+pub const TI_FIELD_ERA: u32 = 0x2000
+pub const TI_FIELD_ERA_YEAR: u32 = 0x4000
+
+// Flags of `ti_parse_iso_datetime_string`
+pub const TI_PARSE_DEFAULT: u32 = 0
+/// Reject Z, require a time, reject ambiguous date-like strings without a T prefix.
+pub const TI_PARSE_PLAIN_TIME: u32 = 1
+/// Accept --MM-DD, MM-DD, MMDD; reject a time, Z or an offset without a full date.
+pub const TI_PARSE_PLAIN_MONTHDAY: u32 = 2
+
+/// Seconds since 1970, rounded down, and nanoseconds 0 to 999,999,999. State of an Instant.
+@derive(Copy, Eq)
+pub struct TimeSpec {
+    pub secs: i64 = 0
+    pub nsecs: u32 = 0
+}
+@derive(Copy, Eq)
+pub struct PlainTimeData {
+    pub hour: i32 = 0
+    pub minute: i32 = 0
+    pub second: i32 = 0
+    pub millisecond: i32 = 0
+    pub microsecond: i32 = 0
+    pub nanosecond: i32 = 0
+}
+/// An ISO date and time.
+@derive(Copy, Eq)
+pub struct PlainDateTimeData {
+    pub year: i32 = 0
+    pub month: i32 = 0
+    pub day: i32 = 0
+    pub hour: i32 = 0
+    pub minute: i32 = 0
+    pub second: i32 = 0
+    pub millisecond: i32 = 0
+    pub microsecond: i32 = 0
+    pub nanosecond: i32 = 0
+    pub calendar: i32 = 12
+}
+@derive(Copy, Eq)
+pub struct DurationData {
+    pub years: i64 = 0
+    pub months: i64 = 0
+    pub weeks: i64 = 0
+    pub days: i64 = 0
+    pub hours: i64 = 0
+    pub minutes: i64 = 0
+    pub seconds: i64 = 0
+    pub milliseconds: i64 = 0
+    pub microseconds: I128 = I128 {}
+    pub nanoseconds: I128 = I128 {}
+}
+/// An ISO date. For PlainMonthDay and PlainYearMonth it is the reference date.
+@derive(Copy, Eq)
+pub struct PlainDateData {
+    pub year: i32 = 0
+    pub month: i32 = 0
+    pub day: i32 = 0
+    pub calendar: i32 = 12
+}
+pub struct ZonedDateTimeData {
+    pub ts: TimeSpec = TimeSpec {}
+    pub time_zone: str = ""
+    pub calendar: i32 = 12
+}
+/// What `ti_prepare_calendar_fields` read from a property bag.
+pub struct TIPreparedFields {
+    pub year: i64 = 0
+    pub month: i32 = 0
+    pub day: i32 = 0
+    pub hour: i32 = 0
+    pub minute: i32 = 0
+    pub second: i32 = 0
+    pub millisecond: i32 = 0
+    pub microsecond: i32 = 0
+    pub nanosecond: i32 = 0
+    pub era_year: i64 = 0
+    pub month_from_code: i32 = 0
+    pub month_code_has_l: bool = false
+    pub offset_ns: i64 = 0
+    pub time_zone: str = ""
+    pub era: i32 = 0
+    /// `TI_FIELD_*` bits of the fields that were present.
+    pub present_mask: u32 = 0
+    pub calendar: i32 = 12
+}
+pub struct TISODateTimeParseResult {
+    pub has_date: bool = false
+    pub has_yearmonth: bool = false
+    pub has_monthday: bool = false
+    pub year: i32 = 0
+    pub month: i32 = 0
+    pub day: i32 = 0
+    pub has_time: bool = false
+    pub hour: i32 = 0
+    pub minute: i32 = 0
+    pub second: i32 = 0
+    pub millisecond: i32 = 0
+    pub microsecond: i32 = 0
+    pub nanosecond: i32 = 0
+    pub has_utc: bool = false
+    pub has_tz_offset: bool = false
+    pub tz_offset_seconds: i32 = 0
+    pub tz_offset_nanoseconds: i32 = 0
+    pub tz_offset_has_seconds: bool = false
+    pub has_calendar: bool = false
+    pub calendar: i32 = 0
+    pub calendar_critical: bool = false
+    pub has_unknown_critical: bool = false
+    pub has_tz_annotation: bool = false
+    pub tz_annotation: str = ""
+}
+
+// Object state in `obj.vals`. `get_*` is JS_GetOpaque: none for a value of another class.
+// `new_*` is JS_CreateFromConstructor and JS_SetOpaque; `new_target` is undefined for the class prototype.
+
+/// The property `name` of `obj` (JS_GetPropertyStr).
+pub fn get_prop(mut cx: js.Rt, obj: js.Val, name: str) -> js.Val needs { js.Host } fails { js.Throw } {
+    let a = cx.atom(name)
+    js.js_get_property(mut cx, obj, a)?
+}
+/// The text of a string value as C code sees it: up to the first NUL.
+pub fn c_text(mut cx: js.Rt, v: js.Val) -> str {
+    let s = cx.text(v)
+    for i in 0..s.len() {
+        if s.byte(i) == 0 { return s[0..i].clone() }
+    }
+    s
+}
+/// Byte `i`, or 0 at the end, as in a C string.
+@inline(always)
+pub fn at(s: str, i: u64) -> u8 { if i < s.len() { s.byte(i) } else { 0 } }
+
+fn is_class(cx: js.Rt, v: js.Val, class: u16) -> bool { v.is_obj() && cx.objs[v.payload()].class == class }
+fn slot(cx: js.Rt, v: js.Val, i: u64) -> f64 { cx.objs[v.payload()].vals[i].num() }
+fn slot32(cx: js.Rt, v: js.Val, i: u64) -> i32 { cx.objs[v.payload()].vals[i].as_int() }
+fn new_state(mut cx: js.Rt, new_target: js.Val, class: u16, vals: Vec<js.Val>) -> js.Val needs { js.Host } fails { js.Throw } {
+    let o = js.js_create_from_constructor(mut cx, new_target, class)?
+    cx.objs[o.payload()].vals = vals.clone()
+    o
+}
+
+pub fn get_instant(cx: js.Rt, v: js.Val) -> Option<TimeSpec> {
+    if !is_class(cx, v, CL_INSTANT) { return .None }
+    .Some(TimeSpec { secs: slot(cx, v, 0).to_i64(), nsecs: slot(cx, v, 1).to_u32() })
+}
+pub fn new_instant(mut cx: js.Rt, new_target: js.Val, ts: TimeSpec) -> js.Val needs { js.Host } fails { js.Throw } {
+    new_state(mut cx, new_target, CL_INSTANT, [js.mk_num(ts.secs.to_f64()), js.mk_num(ts.nsecs.to_f64())])?
+}
+pub fn get_plaintime(cx: js.Rt, v: js.Val) -> Option<PlainTimeData> {
+    if !is_class(cx, v, CL_PLAIN_TIME) { return .None }
+    .Some(PlainTimeData {
+        hour: slot32(cx, v, 0), minute: slot32(cx, v, 1), second: slot32(cx, v, 2)
+        millisecond: slot32(cx, v, 3), microsecond: slot32(cx, v, 4), nanosecond: slot32(cx, v, 5)
+    })
+}
+pub fn new_plaintime(mut cx: js.Rt, new_target: js.Val, t: PlainTimeData) -> js.Val needs { js.Host } fails { js.Throw } {
+    new_state(mut cx, new_target, CL_PLAIN_TIME, [
+        js.mk_int(t.hour), js.mk_int(t.minute), js.mk_int(t.second)
+        js.mk_int(t.millisecond), js.mk_int(t.microsecond), js.mk_int(t.nanosecond)
+    ])?
+}
+fn get_date(cx: js.Rt, v: js.Val, class: u16) -> Option<PlainDateData> {
+    if !is_class(cx, v, class) { return .None }
+    .Some(PlainDateData { year: slot32(cx, v, 0), month: slot32(cx, v, 1), day: slot32(cx, v, 2), calendar: slot32(cx, v, 3) })
+}
+fn new_date(mut cx: js.Rt, new_target: js.Val, class: u16, d: PlainDateData) -> js.Val needs { js.Host } fails { js.Throw } {
+    new_state(mut cx, new_target, class, [js.mk_int(d.year), js.mk_int(d.month), js.mk_int(d.day), js.mk_int(d.calendar)])?
+}
+pub fn get_plaindate(cx: js.Rt, v: js.Val) -> Option<PlainDateData> { get_date(cx, v, CL_PLAIN_DATE) }
+pub fn new_plaindate(mut cx: js.Rt, new_target: js.Val, d: PlainDateData) -> js.Val needs { js.Host } fails { js.Throw } {
+    new_date(mut cx, new_target, CL_PLAIN_DATE, d)?
+}
+pub fn get_plainyearmonth(cx: js.Rt, v: js.Val) -> Option<PlainDateData> { get_date(cx, v, CL_PLAIN_YEAR_MONTH) }
+pub fn new_plainyearmonth(mut cx: js.Rt, new_target: js.Val, d: PlainDateData) -> js.Val needs { js.Host } fails { js.Throw } {
+    new_date(mut cx, new_target, CL_PLAIN_YEAR_MONTH, d)?
+}
+pub fn get_plainmonthday(cx: js.Rt, v: js.Val) -> Option<PlainDateData> { get_date(cx, v, CL_PLAIN_MONTH_DAY) }
+pub fn new_plainmonthday(mut cx: js.Rt, new_target: js.Val, d: PlainDateData) -> js.Val needs { js.Host } fails { js.Throw } {
+    new_date(mut cx, new_target, CL_PLAIN_MONTH_DAY, d)?
+}
+pub fn get_plaindatetime(cx: js.Rt, v: js.Val) -> Option<PlainDateTimeData> {
+    if !is_class(cx, v, CL_PLAIN_DATE_TIME) { return .None }
+    .Some(PlainDateTimeData {
+        year: slot32(cx, v, 0), month: slot32(cx, v, 1), day: slot32(cx, v, 2)
+        hour: slot32(cx, v, 3), minute: slot32(cx, v, 4), second: slot32(cx, v, 5)
+        millisecond: slot32(cx, v, 6), microsecond: slot32(cx, v, 7), nanosecond: slot32(cx, v, 8)
+        calendar: slot32(cx, v, 9)
+    })
+}
+pub fn new_plaindatetime(mut cx: js.Rt, new_target: js.Val, d: PlainDateTimeData) -> js.Val needs { js.Host } fails { js.Throw } {
+    new_state(mut cx, new_target, CL_PLAIN_DATE_TIME, [
+        js.mk_int(d.year), js.mk_int(d.month), js.mk_int(d.day)
+        js.mk_int(d.hour), js.mk_int(d.minute), js.mk_int(d.second)
+        js.mk_int(d.millisecond), js.mk_int(d.microsecond), js.mk_int(d.nanosecond)
+        js.mk_int(d.calendar)
+    ])?
+}
+pub fn get_zoneddatetime(mut cx: js.Rt, v: js.Val) -> Option<ZonedDateTimeData> {
+    if !is_class(cx, v, CL_ZONED_DATE_TIME) { return .None }
+    let tz = cx.text(cx.objs[v.payload()].vals[2])
+    .Some(ZonedDateTimeData {
+        ts: TimeSpec { secs: slot(cx, v, 0).to_i64(), nsecs: slot(cx, v, 1).to_u32() }, time_zone: tz, calendar: slot32(cx, v, 3)
+    })
+}
+pub fn new_zoneddatetime(mut cx: js.Rt, new_target: js.Val, d: ZonedDateTimeData) -> js.Val needs { js.Host } fails { js.Throw } {
+    let tz = cx.str(d.time_zone)
+    new_state(mut cx, new_target, CL_ZONED_DATE_TIME, [js.mk_num(d.ts.secs.to_f64()), js.mk_num(d.ts.nsecs.to_f64()), tz, js.mk_int(d.calendar)])?
+}
+pub fn get_duration(cx: js.Rt, v: js.Val) -> Option<DurationData> {
+    if !is_class(cx, v, CL_DURATION) { return .None }
+    .Some(DurationData {
+        years: slot(cx, v, 0).to_i64(), months: slot(cx, v, 1).to_i64(), weeks: slot(cx, v, 2).to_i64(), days: slot(cx, v, 3).to_i64()
+        hours: slot(cx, v, 4).to_i64(), minutes: slot(cx, v, 5).to_i64(), seconds: slot(cx, v, 6).to_i64()
+        milliseconds: slot(cx, v, 7).to_i64(), microseconds: i128_from_f64(slot(cx, v, 8)), nanoseconds: i128_from_f64(slot(cx, v, 9))
+    })
+}
+/// Every field becomes the nearest double.
+pub fn new_duration(mut cx: js.Rt, new_target: js.Val, d: DurationData) -> js.Val needs { js.Host } fails { js.Throw } {
+    new_state(mut cx, new_target, CL_DURATION, [
+        js.mk_num(d.years.to_f64()), js.mk_num(d.months.to_f64()), js.mk_num(d.weeks.to_f64()), js.mk_num(d.days.to_f64())
+        js.mk_num(d.hours.to_f64()), js.mk_num(d.minutes.to_f64()), js.mk_num(d.seconds.to_f64()), js.mk_num(d.milliseconds.to_f64())
+        js.mk_num(d.microseconds.f64()), js.mk_num(d.nanoseconds.f64())
+    ])?
+}
+/// The error of JS_GetOpaque2, for `this` of another class: `let .Some(s) = get_instant(cx, this) else { fail not_a(mut cx, "Instant") }`.
+pub fn not_a(mut cx: js.Rt, name: str) -> js.Throw { cx.type_error("Temporal.$name object expected") }
+
+pub fn ti_validate_options_object(mut cx: js.Rt, v: js.Val) fails { js.Throw } {
+    if !v.is_undef() && !v.is_obj() { fail cx.type_error("options must be an object") }
+}
+pub fn pmd_get_calendar_date(s: PlainDateData) -> (i32, i32, i32) { ti_iso_to_calendar_date(s.calendar, s.year, s.month, s.day) }
+pub fn pym_get_calendar_date(s: PlainDateData) -> (i32, i32, i32) { ti_iso_to_calendar_date(s.calendar, s.year, s.month, s.day) }
+pub fn ti_sec_nsec_to_ns(secs: i64, nsecs: u32) -> I128 { i128(secs).muli(1000000000).addi(nsecs.to_i64()) }
+pub fn ti_timespec_to_ns(ts: TimeSpec) -> I128 { ti_sec_nsec_to_ns(ts.secs, ts.nsecs) }
+pub fn ti_duration_time_fields_to_ns(d: DurationData) -> I128 {
+    i128(d.hours).muli(3600000000000).add(i128(d.minutes).muli(60000000000)).add(i128(d.seconds).muli(1000000000))
+        .add(i128(d.milliseconds).muli(1000000)).add(d.microseconds.muli(1000)).add(d.nanoseconds)
+}
+@overflow(wrap)
+pub fn ti_ns_to_timespec(ns: I128) -> TimeSpec {
+    let (q, r) = ns.div_rem(i128(1000000000))
+    if r.i64() < 0 { TimeSpec { secs: q.i64() - 1, nsecs: (r.i64() + 1000000000).to_u32() } } else { TimeSpec { secs: q.i64(), nsecs: r.i64().to_u32() } }
+}
+pub fn ti_calendar_string_to_enum_with_aliases(s: str) -> i32 { ti_calendar_string_to_enum(s) }
+/// Month and monthCode may disagree where month numbers shift in leap years.
+pub fn ti_calendar_enforces_month_monthcode_agreement(cal: i32) -> bool { cal != CAL_HEBREW && cal != CAL_CHINESE && cal != CAL_DANGI }
+/// The precision of `toString` for a smallestUnit: 10 for minutes to 14 for nanoseconds, else -1.
+pub fn ti_precision_from_smallest_unit(unit: i32) -> i32 {
+    if unit >= TI_UNIT_MINUTE && unit <= TI_UNIT_NANOSECOND { unit + 9 } else { -1 }
+}
+pub fn timespec_to_ms(ts: TimeSpec) -> f64 { ts.secs.to_f64() * 1000.0 + ts.nsecs.to_f64() / 1000000.0 }
+
+/// `b` is a positive constant.
+@overflow(wrap)
+pub fn floor_div64(a: i64, b: i64) -> i64 { if a >= 0 { a / b } else { (a - b + 1) / b } }
+/// Quotient rounded down, and the remainder, 0 to `b` - 1.
+@overflow(wrap)
+pub fn floor_divrem64(a: i64, b: i64) -> (i64, i64) {
+    let q = a / b
+    let r = a % b
+    if r < 0 { (q - 1, r + b) } else { (q, r) }
+}
+@overflow(wrap)
+pub fn floor_div32(a: i32, b: i32) -> i32 { if a >= 0 { a / b } else { (a - b + 1) / b } }
+
+pub fn pd_is_leap_year(year: i32) -> bool { (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 }
+/// 30 for a month out of range.
+pub fn pd_days_in_month(year: i32, month: i32) -> i32 {
+    if month < 1 || month > 12 { return 30 }
+    if month == 2 && pd_is_leap_year(year) { 29 } else { TI_ISO_MONTH_DAYS[month.to_u64()] }
+}
+pub fn pd_is_valid_date(year: i32, month: i32, day: i32) -> bool {
+    month >= 1 && month <= 12 && day >= 1 && day <= pd_days_in_month(year, month)
+}
+@overflow(wrap)
+pub fn pd_day_of_year(year: i32, month: i32, day: i32) -> i32 {
+    let doy = day
+    let i = 1
+    while i < month && i <= 12 {
+        doy += TI_ISO_MONTH_DAYS[i.to_u64()]
+        i += 1
+    }
+    if month > 2 && pd_is_leap_year(year) { doy + 1 } else { doy }
+}
