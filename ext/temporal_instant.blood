@@ -150,7 +150,7 @@ fn js_instant_get_epoch_milliseconds(mut cx: js.Rt, this: js.Val) -> js.Val fail
 }
 fn js_instant_get_epoch_nanoseconds(mut cx: js.Rt, this: js.Val) -> js.Val fails { js.Throw } {
     let s = this_instant(mut cx, this)?
-    ti_timespec_to_bigint(mut cx, s)
+    ti_timespec_to_bigint(mut cx, s)?
 }
 fn js_instant_equals(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
     let s = this_instant(mut cx, this)?
@@ -520,15 +520,15 @@ pub fn instant_call(mut cx: js.Rt, i: u32, this: js.Val, args: js.Args) -> js.Va
         8 => js_instant_add_subtract(mut cx, this, args, args.magic != 0)?
         9 => js_instant_difference(mut cx, this, args, args.magic != 0)?
         10 => js_instant_round(mut cx, this, args)?
-        11 => fail cx.type_error("cannot compare Temporal.Instant with < or >")
+        11 => { fail cx.type_error("cannot compare Temporal.Instant with < or >") }
         12 => ti_to_temporal_instant(mut cx, cx.arg(args, 0))?
         13 => js_instant_from_epoch_milliseconds(mut cx, args)?
         14 => js_instant_from_epoch_nanoseconds(mut cx, args)?
         15 => js_instant_compare(mut cx, args)?
-        _ => fail cx.internal_error("unknown Temporal.Instant function $i")
+        _ => { fail unknown_function(mut cx) }
     }
 }
 pub fn js_add_instant(mut cx: js.Rt, temporal_obj: js.Val) needs { js.Host } fails { js.Throw } {
     let ctor = js.js_new_cconstructor(mut cx, CL_INSTANT, "Instant", FN_INSTANT, 1, js.CF_CTOR, 0, js.UNDEFINED, JS_INSTANT_STATIC_FUNCS, JS_INSTANT_PROTO_FUNCS, js.NEW_CTOR_NO_GLOBAL)
-    js.js_define_property_value_str(mut cx, temporal_obj, "Instant", ctor, js.PF_WRITABLE | js.PF_CONFIGURABLE)?
+    let _ = js.js_define_property_value_str(mut cx, temporal_obj, "Instant", ctor, js.PF_WRITABLE | js.PF_CONFIGURABLE)?
 }
