@@ -135,51 +135,6 @@ fn op_u32(code: [u8], pc: u64) -> u32 { std.bytes.load_u32_le(code, pc) }
 @inline(always)
 fn op_i8(code: [u8], pc: u64) -> i32 { code[pc].to_i8().to_i32() }
 
-/// Calls bytecode function `f` when that needs nothing but a frame: false means that nothing
-/// changed. The `n` arguments end at `sp`; the result goes to stack slot `base`.
-/// The caller sets the stack from `sp` to `cx.sp` to undefined. `room` is the size of the VM stack.
-@inline(never)
-@overflow(wrap)
-fn call_fast(mut cx: Rt, room: u64, f: Val, this: Val, n: u32, base: u32, sp: u32, pc: u32) -> bool {
-    if cx.class_of(f) != CL_BYTECODE_FUNCTION { return false }
-    let fb = cx.objs[f.payload()].a
-    let argc = cx.funcs[fb].arg_count
-    let vars = cx.funcs[fb].var_count
-    let top = cx.frames.len()
-    if (sp + argc + vars + cx.funcs[fb].stack_size + STACK_SLACK).to_u64() > room || top >= cx.max_frames.to_u64()
-        || cx.funcs[fb].captured.len() != 0 || cx.ticks <= 1 { return false }
-    cx.ticks -= 1
-    cx.frames[top - 1].pc = pc
-    cx.frames[top - 1].sp = base
-    let ap = sp - n
-    let bp = if n > argc { sp } else { ap + argc }
-    let op = bp + vars
-    cx.sp = op
-    cx.pc = cx.funcs[fb].code
-    let realm = cx.realm
-    // All that the caller still needs is on its stack.
-    let tmp = cx.frames[top - 1].tmp
-    cx.tmp.truncate(tmp.to_u64())
-    cx.frames.push(Frame { func: f, this, nt: UNDEFINED, fb, pc: cx.pc, ap, bp, op, sp: op, argc: n, tmp, realm })
-    cx.realm = cx.funcs[fb].realm
-    true
-}
-/// Leaves the frame for the bytecode frame that called it. Gives the value to push there, `r1` or
-/// the new object; UNINIT: nothing changed, `js_end_call` has to do it.
-@inline(never)
-@overflow(wrap)
-fn return_fast(mut cx: Rt, r1: Val) -> Val {
-    let top = cx.frames.len() - 1
-    let flags = cx.frames[top].flags
-    if (flags & ~FR_CTOR) != 0 { return UNINIT }
-    let r = if flags != 0 && !r1.is_obj() { cx.frames[top].this } else { r1 }
-    cx.tmp.truncate(cx.frames[top].tmp.to_u64())
-    cx.realm = cx.frames[top].realm
-    cx.frames.truncate(top)
-    cx.pc = cx.frames[top - 1].pc
-    cx.sp = cx.frames[top - 1].sp
-    r
-}
 /// Arithmetic of the superinstructions: UNINIT when the operands are not simple.
 @inline(always)
 fn add_fast(a: Val, b: Val) -> Val {
@@ -203,6 +158,20 @@ fn lt_fast(a: Val, b: Val) -> u8 {
     if both_int(a, b) { if a.as_int() < b.as_int() { 1 } else { 0 } } else if a.is_number() && b.is_number() { if a.num() < b.num() { 1 } else { 0 } } else { 2 }
 }
 
+/// Moves the captured variables of a function that is being called into `VarRef`s.
+@inline(never)
+fn capture_vars(mut cx: Rt, mut s: [Val], fb: u32, ap: u64, bp: u64) {
+    let argc = cx.funcs[fb].arg_count
+    let m = cx.mark()
+    for i in 0..cx.funcs[fb].captured.len() {
+        let x = cx.funcs[fb].captured[i]
+        let at = if x < argc { ap + x.to_u64() } else { bp + (x - argc).to_u64() }
+        let r = cx.new_vref(s[at])
+        s[at] = mk_cell(CELL_VREF, r)
+    }
+    cx.release(m)
+}
+
 /// Runs opcodes of the top frame, and the bytecode functions it calls, until one comes up
 /// that can throw, run native code or need more stack. Stops before it and returns it: `cx.pc` is then at its operands. Returns 0 when it is time for
 /// `js_safepoint`. All that is slow or rare stays out of this function: it is the hot loop.
@@ -215,15 +184,18 @@ fn js_loop(mut cx: Rt) -> u8 {
     let room = st.len()
     {
         let s = st.items.slice_mut(0, room)
-        let enter = true
-        while enter {
-            enter = false
-            let top = cx.frames.len() - 1
-            let ap = cx.frames[top].ap.to_u64()
-            let bp = cx.frames[top].bp.to_u64()
-            let fobj = cx.frames[top].func.payload()
-            let pc = cx.pc.to_u64()
-            let sp = cx.sp.to_u64()
+        let top = cx.frames.len() - 1
+        let ap = cx.frames[top].ap.to_u64()
+        let bp = cx.frames[top].bp.to_u64()
+        let fobj = cx.frames[top].func.payload()
+        let pc = cx.pc.to_u64()
+        let sp = cx.sp.to_u64()
+        while true {
+            // A call: the number of arguments, and of values below them that the result replaces
+            // (1 or 2); the length of the operand.
+            let n: u64 = 0
+            let below: u64 = 0
+            let skip: u64 = 0
             while true {
                 op = code[pc]
                 pc += 1
@@ -1109,46 +1081,23 @@ fn js_loop(mut cx: Rt) -> u8 {
                         sp -= 3
                     },
                     OP_call0 | OP_call1 | OP_call2 | OP_call3 => {
-                        let n = (op - OP_call0).to_u64()
-                        if !call_fast(mut cx, room, s[sp - n - 1], UNDEFINED, n.to_u32(), (sp - n - 1).to_u32(), sp.to_u32(), pc.to_u32()) { break }
-                        let i = sp
-                        while i < cx.sp.to_u64() {
-                            s[i] = UNDEFINED
-                            i += 1
-                        }
-                        enter = true
+                        n = (op - OP_call0).to_u64()
+                        below = 1
                         break
                     },
                     OP_call => {
-                        let n = op_u16(code, pc)
-                        if !call_fast(mut cx, room, s[sp - n - 1], UNDEFINED, n.to_u32(), (sp - n - 1).to_u32(), sp.to_u32(), (pc + 2).to_u32()) { break }
-                        let i = sp
-                        while i < cx.sp.to_u64() {
-                            s[i] = UNDEFINED
-                            i += 1
-                        }
-                        enter = true
+                        n = op_u16(code, pc)
+                        below = 1
+                        skip = 2
                         break
                     },
                     OP_call_method => {
-                        let n = op_u16(code, pc)
-                        if !call_fast(mut cx, room, s[sp - n - 1], s[sp - n - 2], n.to_u32(), (sp - n - 2).to_u32(), sp.to_u32(), (pc + 2).to_u32()) { break }
-                        let i = sp
-                        while i < cx.sp.to_u64() {
-                            s[i] = UNDEFINED
-                            i += 1
-                        }
-                        enter = true
+                        n = op_u16(code, pc)
+                        below = 2
+                        skip = 2
                         break
                     },
-                    OP_return | OP_return_undef => {
-                        let r = return_fast(mut cx, if op == OP_return { s[sp - 1] } else { UNDEFINED })
-                        if r.is_uninit() { break }
-                        s[cx.sp] = r
-                        cx.sp += 1
-                        enter = true
-                        break
-                    },
+                    OP_return | OP_return_undef => { break },
                     XOP_v_v => {
                         let b = code[pc].to_u64()
                         s[sp] = s[(if (b & 4) == 0 { bp } else { ap }) + (b & 3)]
@@ -1698,11 +1647,66 @@ fn js_loop(mut cx: Rt) -> u8 {
                     0 | XOP_slow | 3 | 4 | 5 | 12 | 13 | 16 | 18 | 20 | 23 | 24 | 25 | 26 | 28 | 29 | 30 | 31 | 32 | 33 | 35 | 37 | 38 | 39 | 42 | 43 | 44 | 45 | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 59 | 60 | 64 | 65 | 66 | 69 | 71 | 72 | 133 | 134 | 135 | 136 | 137 | 149 | 150 | 151 | 157 | 165 | 166 | 175 | 176 | 177 | 178 | 179 | 180 | 181 | 182 | 195 | 208 | 209 | 250 | 251 | 252 | 253 | 254 => { break },
                 }
             }
-            if !enter {
-                cx.sp = sp.to_u32()
-                cx.pc = pc.to_u32()
-                if op != 0 { op = cx.code[pc - 1] }
+            if below != 0 {
+                // Calls bytecode functions that need nothing but a frame.
+                let f = s[sp - n - 1]
+                let h = f.obj()
+                let fb = cx.objs[h].a
+                if cx.objs[h].class == CL_BYTECODE_FUNCTION {
+                    let argc = cx.funcs[fb].arg_count.to_u64()
+                    let vars = cx.funcs[fb].var_count.to_u64()
+                    let top = cx.frames.len()
+                    if sp + argc + vars + (cx.funcs[fb].stack_size + STACK_SLACK).to_u64() <= room
+                        && top < cx.max_frames.to_u64() && cx.ticks > 1 {
+                        cx.ticks -= 1
+                        cx.frames[top - 1].pc = (pc + skip).to_u32()
+                        cx.frames[top - 1].sp = (sp - n - below).to_u32()
+                        // All that the caller still needs is on its stack.
+                        let tmp = cx.frames[top - 1].tmp
+                        cx.tmp.truncate(tmp.to_u64())
+                        let this = if below == 2 { s[sp - n - 2] } else { UNDEFINED }
+                        ap = sp - n
+                        bp = if n > argc { sp } else { ap + argc }
+                        fobj = h
+                        pc = cx.funcs[fb].code.to_u64()
+                        let end = bp + vars
+                        while sp < end {
+                            s[sp] = UNDEFINED
+                            sp += 1
+                        }
+                        let realm = cx.realm
+                        cx.frames.push(Frame { func: f, this, nt: UNDEFINED, fb, pc: 0, ap: ap.to_u32(), bp: bp.to_u32(), op: sp.to_u32(), sp: 0, argc: n.to_u32(), tmp, realm })
+                        cx.realm = cx.funcs[fb].realm
+                        if cx.funcs[fb].captured.len() == 0 { continue }
+                        capture_vars(mut cx, mut s, fb, ap, bp)
+                        if cx.alloc <= cx.gc_threshold { continue }
+                        op = 0
+                    }
+                }
+            } else if op == OP_return || op == OP_return_undef {
+                let top = cx.frames.len() - 1
+                let flags = cx.frames[top].flags
+                if (flags & ~FR_CTOR) == 0 {
+                    let r = if op == OP_return { s[sp - 1] } else { UNDEFINED }
+                    if flags != 0 && !r.is_obj() { r = cx.frames[top].this }
+                    cx.tmp.truncate(cx.frames[top].tmp.to_u64())
+                    cx.realm = cx.frames[top].realm
+                    cx.frames.truncate(top)
+                    let to = cx.frames[top - 1]
+                    ap = to.ap.to_u64()
+                    bp = to.bp.to_u64()
+                    fobj = to.func.payload()
+                    pc = to.pc.to_u64()
+                    sp = to.sp.to_u64()
+                    s[sp] = r
+                    sp += 1
+                    continue
+                }
             }
+            cx.sp = sp.to_u32()
+            cx.pc = pc.to_u32()
+            if op != 0 { op = cx.code[pc - 1] }
+            break
         }
     }
     cx.stack = move st
