@@ -88,7 +88,7 @@ Later, once, `js_resolve(mut cx, d, v)` or `js_reject(mut cx, d, reason)`; a sec
 
 ## Modules
 
-`js_eval_module(mut cx, src, filename)` and `js_import(mut cx, name)` return a promise. Imports come from `Host.module_name` (resolve a name against the importing module) and `Host.module_source`.
+`js_eval_module(mut cx, src, filename)` and `js_import(mut cx, name)` return a promise. Imports come from `Host.module_name` (resolve a name against the importing module) and `Host.module_source`; `Host.module_bytes` gives the content of a `type: "bytes"` module, and by default the bytes of the source text.
 
 ## Calls that wait
 
