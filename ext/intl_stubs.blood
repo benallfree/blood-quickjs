@@ -3,9 +3,6 @@ namespace intl
 // Stubs of files that do not exist yet. Delete each pair when the real one lands.
 fn todo(mut cx: js.Rt) -> js.Throw { cx.internal_error("not implemented") }
 
-pub fn js_add_datetimeformat(mut _cx: js.Rt, _intl_obj: js.Val) {}
-pub fn datetimeformat_call(mut cx: js.Rt, _i: u32, _this: js.Val, _args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
-
 pub fn js_add_locale(mut _cx: js.Rt, _intl_obj: js.Val) {}
 pub fn locale_call(mut cx: js.Rt, _i: u32, _this: js.Val, _args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } { fail todo(mut cx) }
 pub fn js_add_numberformat(mut _cx: js.Rt, _intl_obj: js.Val) {}

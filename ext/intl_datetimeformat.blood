@@ -1,0 +1,1383 @@
+namespace intl
+
+// Option values are indexes into these lists; the length of a list stands for "not set".
+const DTF_STYLE_FULL: i32 = 0
+const DTF_STYLE_LONG: i32 = 1
+const DTF_STYLE_MEDIUM: i32 = 2
+const DTF_STYLE_UNSET: i32 = 4
+const DTF_STYLE_NAMES: [str; 4] = ["full", "long", "medium", "short"]
+
+const DTF_HOURCYCLE_H11: i32 = 0
+const DTF_HOURCYCLE_H12: i32 = 1
+const DTF_HOURCYCLE_H23: i32 = 2
+const DTF_HOURCYCLE_H24: i32 = 3
+const DTF_HOURCYCLE_UNSET: i32 = 4
+const DTF_HOURCYCLE_NAMES: [str; 4] = ["h11", "h12", "h23", "h24"]
+
+/// Weekday, era and day period.
+const DTF_TEXT_NAMES: [str; 3] = ["narrow", "short", "long"]
+const DTF_TEXT_NARROW: i32 = 0
+const DTF_TEXT_SHORT: i32 = 1
+const DTF_TEXT_LONG: i32 = 2
+const DTF_TEXT_UNSET: i32 = 3
+
+/// Year, day, hour, minute and second.
+const DTF_NUM_NAMES: [str; 2] = ["2-digit", "numeric"]
+const DTF_NUM_2DIGIT: i32 = 0
+const DTF_NUM_NUMERIC: i32 = 1
+const DTF_NUM_UNSET: i32 = 2
+
+const DTF_MONTH_NAMES: [str; 5] = ["2-digit", "numeric", "narrow", "short", "long"]
+const DTF_MONTH_2DIGIT: i32 = 0
+const DTF_MONTH_NUMERIC: i32 = 1
+const DTF_MONTH_NARROW: i32 = 2
+const DTF_MONTH_SHORT: i32 = 3
+const DTF_MONTH_LONG: i32 = 4
+const DTF_MONTH_UNSET: i32 = 5
+
+const DTF_TIMEZONENAME_NAMES: [str; 6] = ["short", "long", "shortOffset", "longOffset", "shortGeneric", "longGeneric"]
+const DTF_TIMEZONE_SHORT: i32 = 0
+const DTF_TIMEZONE_LONG: i32 = 1
+const DTF_TIMEZONE_UNSET: i32 = 6
+
+const DTF_FORMATMATCHER_NAMES: [str; 2] = ["basic", "best fit"]
+
+/// Whether a value has the form `alphanum{3,8} (- alphanum{3,8})*`.
+fn is_valid_locale_type(s: str) -> bool {
+    let seg_len = 0u32
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if is_alnum(c.to_u32()) {
+            seg_len += 1
+            if seg_len > 8 { return false }
+        } else if c == '-' {
+            if seg_len < 3 { return false }
+            seg_len = 0
+        } else {
+            return false
+        }
+    }
+    seg_len >= 3
+}
+
+/// The hours and minutes of `±HH`, `±HHMM` or `±HH:MM`.
+fn parse_offset(s: str) -> Option<(i32, i32)> {
+    let n = s.len()
+    if n == 0 || (s.byte(0) != '+' && s.byte(0) != '-') { return .None }
+    if n == 6 { if s.byte(3) != ':' { return .None } } else if n != 5 && n != 3 { return .None }
+    let digits: [i32; 4] = [0, 0, 0, 0]
+    let k: u64 = 0
+    for i in 1..n {
+        if n == 6 && i == 3 { continue }
+        if !is_digit(s.byte(i)) { return .None }
+        digits[k] = (s.byte(i) - '0').to_i32()
+        k += 1
+    }
+    .Some((digits[0] * 10 + digits[1], digits[2] * 10 + digits[3]))
+}
+
+fn eq_ignore_case(a: str, upper: str) -> bool {
+    if a.len() != upper.len() { return false }
+    for i in 0..a.len() {
+        let c = a.byte(i)
+        if (if c >= 'a' && c <= 'z' { c - 32 } else { c }) != upper.byte(i) { return false }
+    }
+    true
+}
+
+fn is_valid_time_zone(s: str) -> bool {
+    if s.len() == 0 { return false }
+    if s.byte(0) == '+' || s.byte(0) == '-' {
+        let .Some(t) = parse_offset(s) else { return false }
+        return t.0 <= 23 && t.1 <= 59
+    }
+    if eq_ignore_case(s, "UTC") || eq_ignore_case(s, "GMT") { return true }
+    // Other names must have a slash.
+    let has_slash = false
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !is_alnum(c.to_u32()) && c != '/' && c != '_' && c != '-' && c != '+' { return false }
+        if c == '/' { has_slash = true }
+    }
+    has_slash
+}
+
+fn is_supported_calendar(s: str) -> bool { temporal.ti_calendar_string_to_enum(s) != temporal.CAL_UNKNOWN }
+
+fn push_2digits(mut s: str, n: i32) {
+    if n < 10 { s.push("0") }
+    std.text.push_i64(mut s, n.to_i64())
+}
+
+/// A valid offset time zone as `±HH:MM`.
+fn canonicalize_offset_time_zone(s: str) -> str {
+    let t = parse_offset(s) ?? (0, 0)
+    let r: str = if s.byte(0) == '-' && (t.0 != 0 || t.1 != 0) { "-" } else { "+" }
+    push_2digits(mut r, t.0)
+    r.push(":")
+    push_2digits(mut r, t.1)
+    r
+}
+
+struct DateTimeFormatData {
+    locale: str = "en-US"
+    time_zone: str = "UTC"
+    calendar: i32 = 6
+    numbering_system: i32 = NS_LATN
+    weekday: i32 = DTF_TEXT_UNSET
+    era: i32 = DTF_TEXT_UNSET
+    year: i32 = DTF_NUM_UNSET
+    month: i32 = DTF_MONTH_UNSET
+    day: i32 = DTF_NUM_UNSET
+    day_period: i32 = DTF_TEXT_UNSET
+    hour: i32 = DTF_NUM_UNSET
+    minute: i32 = DTF_NUM_UNSET
+    second: i32 = DTF_NUM_UNSET
+    time_zone_name: i32 = DTF_TIMEZONE_UNSET
+    date_style: i32 = DTF_STYLE_UNSET
+    time_style: i32 = DTF_STYLE_UNSET
+    /// 0: not set.
+    fractional_second_digits: i32 = 0
+    hour_cycle: i32 = DTF_HOURCYCLE_H12
+    has_hour_cycle: bool = false
+    has_year_option: bool = false
+    has_month_option: bool = false
+    has_day_option: bool = false
+}
+/// Index in the object's state of the cached bound format function; the fields of
+/// `DateTimeFormatData` come before it.
+const DTF_BOUND_FORMAT: u64 = 22
+
+fn dtf_state(mut cx: js.Rt, s: DateTimeFormatData, bound_format: js.Val) -> Vec<js.Val> {
+    let locale = cx.str(s.locale)
+    let time_zone = cx.str(s.time_zone)
+    [
+        locale, time_zone, js.mk_int(s.calendar), js.mk_int(s.numbering_system), js.mk_int(s.weekday), js.mk_int(s.era),
+        js.mk_int(s.year), js.mk_int(s.month), js.mk_int(s.day), js.mk_int(s.day_period), js.mk_int(s.hour),
+        js.mk_int(s.minute), js.mk_int(s.second), js.mk_int(s.time_zone_name), js.mk_int(s.date_style),
+        js.mk_int(s.time_style), js.mk_int(s.fractional_second_digits), js.mk_int(s.hour_cycle),
+        js.mk_bool(s.has_hour_cycle), js.mk_bool(s.has_year_option), js.mk_bool(s.has_month_option),
+        js.mk_bool(s.has_day_option), bound_format,
+    ]
+}
+fn dtf_data(mut cx: js.Rt, h: u32) -> DateTimeFormatData {
+    let locale = state_str(mut cx, h, 0)
+    let time_zone = state_str(mut cx, h, 1)
+    DateTimeFormatData {
+        locale, time_zone, calendar: state_int(cx, h, 2), numbering_system: state_int(cx, h, 3), weekday: state_int(cx, h, 4),
+        era: state_int(cx, h, 5), year: state_int(cx, h, 6), month: state_int(cx, h, 7), day: state_int(cx, h, 8),
+        day_period: state_int(cx, h, 9), hour: state_int(cx, h, 10), minute: state_int(cx, h, 11), second: state_int(cx, h, 12),
+        time_zone_name: state_int(cx, h, 13), date_style: state_int(cx, h, 14), time_style: state_int(cx, h, 15),
+        fractional_second_digits: state_int(cx, h, 16), hour_cycle: state_int(cx, h, 17),
+        has_hour_cycle: cx.objs[h].vals[18] == js.TRUE, has_year_option: cx.objs[h].vals[19] == js.TRUE,
+        has_month_option: cx.objs[h].vals[20] == js.TRUE, has_day_option: cx.objs[h].vals[21] == js.TRUE,
+    }
+}
+
+const ISLAMIC_MONTH_LONG_EN: [str; 12] = [
+    "Muharram", "Safar", "Rabiʻ I", "Rabiʻ II", "Jumada I", "Jumada II", "Rajab", "Shaʻban", "Ramadan", "Shawwal",
+    "Dhuʻl-Qiʻdah", "Dhuʻl-Hijjah"]
+const ISLAMIC_MONTH_SHORT_EN: [str; 12] = [
+    "Muh.", "Saf.", "Rab. I", "Rab. II", "Jum. I", "Jum. II", "Raj.", "Sha.", "Ram.", "Shaw.", "Dhuʻl-Q.", "Dhuʻl-H."]
+const HEBREW_MONTH_LONG_EN: [str; 13] = [
+    "Tishri", "Heshvan", "Kislev", "Tevet", "Shevat", "Adar I", "Adar II", "Nisan", "Iyar", "Sivan", "Tamuz", "Av", "Elul"]
+const HEBREW_MONTH_SHORT_EN: [str; 13] = [
+    "Tishri", "Heshvan", "Kislev", "Tevet", "Shevat", "Adar I", "Adar II", "Nisan", "Iyar", "Sivan", "Tammuz", "Av", "Elul"]
+/// Months of a year without a leap month.
+const HEBREW_NONLEAP_EN: [str; 12] = [
+    "Tishri", "Heshvan", "Kislev", "Tevet", "Shevat", "Adar", "Nisan", "Iyar", "Sivan", "Tamuz", "Av", "Elul"]
+
+fn is_islamic(calendar: i32) -> bool {
+    calendar == temporal.CAL_ISLAMIC_CIVIL || calendar == temporal.CAL_ISLAMIC_TBLA || calendar == temporal.CAL_ISLAMIC_UMALQURA
+}
+fn is_chinese(calendar: i32) -> bool { calendar == temporal.CAL_CHINESE || calendar == temporal.CAL_DANGI }
+
+/// The English name of a month of a non-Gregorian calendar. `cal_month` is from 1; `width`: 3 short,
+/// 4 and more long.
+fn get_calendar_month_name(calendar: i32, locale: str, cal_year: i32, cal_month: i32, width: u32) -> Option<str> {
+    if !locale.starts_with("en") || cal_month < 1 { return .None }
+    let idx = (cal_month - 1).to_u64()
+    if is_islamic(calendar) {
+        if idx >= 12 || width < 3 { return .None }
+        return .Some(if width >= 4 { ISLAMIC_MONTH_LONG_EN[idx].clone() } else { ISLAMIC_MONTH_SHORT_EN[idx].clone() })
+    }
+    if calendar == temporal.CAL_HEBREW {
+        if !temporal.ti_calendar_is_leap_year(temporal.CAL_HEBREW, cal_year) {
+            return if idx >= 12 { .None } else { .Some(HEBREW_NONLEAP_EN[idx].clone()) }
+        }
+        if idx >= 13 { return .None }
+        return .Some(if width == 3 { HEBREW_MONTH_SHORT_EN[idx].clone() } else { HEBREW_MONTH_LONG_EN[idx].clone() })
+    }
+    .None
+}
+
+/// The name of an era. `style`: 0 long, 1 short, 2 narrow.
+fn get_calendar_era(calendar: i32, era: i32, style: i32, ld: u32) -> Option<str> {
+    if era == temporal.TI_ERA_UNKNOWN || is_chinese(calendar) { return .None }
+    let names: [str; 3] = match calendar {
+        temporal.CAL_ISLAMIC_CIVIL | temporal.CAL_ISLAMIC_TBLA | temporal.CAL_ISLAMIC_UMALQURA =>
+            if era == temporal.TI_ERA_BH { ["Before Hijra", "BH", "B"] } else { ["AH", "AH", "A"] },
+        temporal.CAL_JAPANESE => match era {
+            temporal.TI_ERA_BCE => ["Before Christ", "BC", "B"],
+            temporal.TI_ERA_MEIJI => ["Meiji", "Meiji", "M"],
+            temporal.TI_ERA_TAISHO => ["Taisho", "Taisho", "T"],
+            temporal.TI_ERA_SHOWA => ["Showa", "Showa", "S"],
+            temporal.TI_ERA_HEISEI => ["Heisei", "Heisei", "H"],
+            temporal.TI_ERA_REIWA => ["Reiwa", "Reiwa", "R"],
+            _ => ["Anno Domini", "AD", "A"],
+        },
+        temporal.CAL_ROC => if era == temporal.TI_ERA_BROC { ["Before ROC", "B.R.O.C.", "B"] } else { ["ROC", "R.O.C.", "R"] },
+        temporal.CAL_ETHIOPIC => if era == temporal.TI_ERA_AA { ["AA", "AA", "A"] } else { ["AM", "AM", "A"] },
+        temporal.CAL_ETHIOAA => ["AA", "AA", "A"],
+        temporal.CAL_BUDDHIST => ["BE", "BE", "B"],
+        temporal.CAL_COPTIC | temporal.CAL_HEBREW => ["AM", "AM", "A"],
+        temporal.CAL_INDIAN => ["Saka", "Saka", "S"],
+        temporal.CAL_PERSIAN => ["AP", "AP", "A"],
+        _ => { return .Some(ld_era(ld, style, if era == temporal.TI_ERA_BCE { 0 } else { 1 })) },
+    }
+    .Some(names[style.to_u64()].clone())
+}
+
+/// Day period of an hour in English: 0 morning, 1 noon, 2 afternoon, 3 evening, 4 night.
+fn get_en_dayperiod_idx(hour: i32) -> i32 {
+    if hour >= 6 && hour <= 11 { return 0 }
+    if hour == 12 { return 1 }
+    if hour >= 13 && hour <= 17 { return 2 }
+    if hour >= 18 && hour <= 20 { return 3 }
+    4
+}
+
+@derive(Copy)
+struct DTFDateFields {
+    year: i32
+    /// From 0.
+    month: i32
+    day: i32
+    hour: i32
+    minute: i32
+    second: i32
+    ms: i32
+    /// 0 is Sunday.
+    weekday: i32
+    /// Seconds since 1970, in local time.
+    epoch_sec: i64
+}
+
+/// A piece of the text: bytes `off..off + len`.
+struct DTFPartInfo {
+    part_type: str
+    off: u64
+    len: u64
+}
+
+/// Formatted text and its parts.
+struct DTFOutput {
+    db: std.bytes.Bytes = std.bytes.Bytes.new()
+    parts: Vec<DTFPartInfo> = []
+}
+
+/// Offset in minutes of a time zone like `+01:00`.
+fn dtf_parse_offset_timezone(tz: str) -> Option<i32> {
+    let .Some(t) = parse_offset(tz) else { return .None }
+    let m = t.0 * 60 + t.1
+    .Some(if tz.byte(0) == '-' { -m } else { m })
+}
+
+fn dtf_extract_fields(ms: f64, time_zone: str) -> DTFDateFields {
+    let ms_i = ms.to_i64()
+    let sec = temporal.floor_div64(ms_i, 1000)
+    let ms_val = (ms_i - sec * 1000).to_i32()
+    let tz_id = temporal.ti_tz_find_id(time_zone)
+    if tz_id >= 0 {
+        sec += temporal.ti_tz_offset_at_sec(tz_id, sec).to_i64()
+    } else if dtf_parse_offset_timezone(time_zone) is .Some(m) {
+        sec += m.to_i64() * 60
+    }
+    let d = temporal.ti_epoch_sec_to_date(sec)
+    let days = temporal.floor_div64(sec, 86400)
+    let wday = ((days + 4) % 7).to_i32()
+    DTFDateFields {
+        year: d.year, month: d.month - 1, day: d.day, hour: d.hour, minute: d.minute, second: d.second, ms: ms_val,
+        weekday: if wday < 0 { wday + 7 } else { wday }, epoch_sec: sec,
+    }
+}
+
+const DTF_NUMBERING_LOCALES: [str; 18] = [
+    "ar", "th", "bn", "hi", "mr", "ne", "sa", "pa", "gu", "ta", "te", "kn", "ml", "or", "my", "km", "lo", "am"]
+const DTF_NUMBERING_SYSTEMS: [i32; 18] = [
+    NS_ARAB, NS_THAI, NS_BENG, NS_DEVA, NS_DEVA, NS_DEVA, NS_DEVA, NS_GURU, NS_GUJR, NS_TAML, NS_TELU, NS_KNDA, NS_MLYM,
+    NS_ORYA, NS_MYMR, NS_KHMR, NS_LAOO, NS_ETHI]
+
+/// The default numbering system of a language.
+fn dtf_default_numbering_system(locale: str) -> i32 {
+    for i in 0..DTF_NUMBERING_LOCALES.len() { if locale.starts_with(DTF_NUMBERING_LOCALES[i]) { return DTF_NUMBERING_SYSTEMS[i] } }
+    NS_LATN
+}
+
+/// The separator before a day period.
+fn dtf_get_dayperiod_separator(locale: str) -> str { if locale == "en-US" { "\u{202f}" } else { " " } }
+
+/// Replaces `dateStyle` and `timeStyle` by the fields they stand for.
+fn dtf_expand_styles(s: DateTimeFormatData) -> DateTimeFormatData {
+    let r = s.clone()
+    dtf_expand_date_style(mut r)
+    dtf_expand_time_style(mut r)
+    if s.time_style != DTF_STYLE_UNSET {
+        r.time_zone_name = if s.time_style == DTF_STYLE_FULL { DTF_TIMEZONE_LONG } else if s.time_style == DTF_STYLE_LONG { DTF_TIMEZONE_SHORT } else { DTF_TIMEZONE_UNSET }
+    }
+    r
+}
+fn dtf_expand_date_style(mut s: DateTimeFormatData) {
+    if s.date_style == DTF_STYLE_UNSET { return }
+    s.weekday = if s.date_style == DTF_STYLE_FULL { DTF_TEXT_LONG } else { DTF_TEXT_UNSET }
+    s.day = DTF_NUM_NUMERIC
+    s.year = DTF_NUM_NUMERIC
+    match s.date_style {
+        DTF_STYLE_FULL | DTF_STYLE_LONG => { s.month = DTF_MONTH_LONG },
+        DTF_STYLE_MEDIUM => { s.month = DTF_MONTH_SHORT },
+        _ => {
+            s.year = DTF_NUM_2DIGIT
+            s.month = DTF_MONTH_NUMERIC
+        },
+    }
+}
+fn dtf_expand_time_style(mut s: DateTimeFormatData) {
+    if s.time_style == DTF_STYLE_UNSET { return }
+    s.hour = DTF_NUM_NUMERIC
+    s.minute = DTF_NUM_NUMERIC
+    s.second = if s.time_style <= DTF_STYLE_MEDIUM { DTF_NUM_NUMERIC } else { DTF_NUM_UNSET }
+}
+
+/// The class of a Temporal object that can be formatted; 0 for any other value.
+fn dtf_temporal_class(cx: js.Rt, v: js.Val) -> u16 {
+    let c = cx.class_of(v)
+    match c {
+        temporal.CL_INSTANT | temporal.CL_ZONED_DATE_TIME | temporal.CL_PLAIN_DATE_TIME | temporal.CL_PLAIN_DATE | temporal.CL_PLAIN_TIME | temporal.CL_PLAIN_YEAR_MONTH | temporal.CL_PLAIN_MONTH_DAY =>
+            if cx.objs[v.payload()].vals.len() == 0 { 0 } else { c },
+        _ => 0,
+    }
+}
+/// Whether objects of a class have no time zone.
+fn is_plain_class(c: u16) -> bool { c != 0 && c != temporal.CL_INSTANT && c != temporal.CL_ZONED_DATE_TIME }
+
+/// TypeError when the options and the fields of a Temporal object have nothing in common.
+fn dtf_check_temporal_overlap(mut cx: js.Rt, s: DateTimeFormatData, v: js.Val) fails { js.Throw } {
+    let c = dtf_temporal_class(cx, v)
+    if c == 0 { return }
+    if c == temporal.CL_ZONED_DATE_TIME { fail cx.type_error("format() does not support Temporal.ZonedDateTime") }
+    let ok = true
+    if s.date_style != DTF_STYLE_UNSET || s.time_style != DTF_STYLE_UNSET {
+        if c == temporal.CL_PLAIN_TIME { ok = s.time_style != DTF_STYLE_UNSET }
+        if c == temporal.CL_PLAIN_DATE || c == temporal.CL_PLAIN_YEAR_MONTH || c == temporal.CL_PLAIN_MONTH_DAY { ok = s.date_style != DTF_STYLE_UNSET }
+    } else {
+        // era and timeZoneName do not count.
+        let weekday = s.weekday != DTF_TEXT_UNSET
+        let time = has_time_option(s)
+        if weekday || s.has_year_option || s.has_month_option || s.has_day_option || time {
+            ok = match c {
+                temporal.CL_PLAIN_TIME => time,
+                temporal.CL_PLAIN_DATE => weekday || s.has_year_option || s.has_month_option || s.has_day_option,
+                temporal.CL_PLAIN_YEAR_MONTH => s.has_year_option || s.has_month_option,
+                temporal.CL_PLAIN_MONTH_DAY => s.has_month_option || s.has_day_option,
+                _ => true,
+            }
+        }
+    }
+    if !ok { fail cx.type_error("no overlap between dateTimeFormat options and Temporal object fields") }
+}
+fn has_time_option(s: DateTimeFormatData) -> bool {
+    s.day_period != DTF_TEXT_UNSET || s.hour != DTF_NUM_UNSET || s.minute != DTF_NUM_UNSET || s.second != DTF_NUM_UNSET || s.fractional_second_digits != 0
+}
+fn has_date_option(s: DateTimeFormatData) -> bool {
+    s.weekday != DTF_TEXT_UNSET || s.year != DTF_NUM_UNSET || s.month != DTF_MONTH_UNSET || s.day != DTF_NUM_UNSET
+}
+
+/// Appends `n` with at least `width` characters.
+fn dtf_append_number(mut db: std.bytes.Bytes, n: i32, width: u64, numbering_system: i32) {
+    let t: str = ""
+    std.text.push_i64(mut t, if n < 0 { -n.to_i64() } else { n.to_i64() })
+    let len = t.len()
+    if n < 0 {
+        db.push_byte('-')
+        len += 1
+    }
+    let ns = numbering_system
+    while len < width {
+        if ns == NS_LATN { db.push_byte('0') } else { nf_put_digit(mut db, ns, 0) }
+        len += 1
+    }
+    for i in 0..t.len() { if ns == NS_LATN { db.push_byte(t.byte(i)) } else { nf_put_digit(mut db, ns, (t.byte(i) - '0').to_i32()) } }
+}
+
+/// Appends text that is one part.
+fn dtf_add_part(mut o: DTFOutput, part_type: str, s: str) {
+    o.parts.push(DTFPartInfo { part_type: part_type.clone(), off: o.db.len(), len: s.len() })
+    o.db.push_str(s)
+}
+fn dtf_add_literal(mut o: DTFOutput, s: str) { dtf_add_part(mut o, "literal", s) }
+
+/// Time value of a Temporal object of class `c`.
+fn dtf_temporal_ms(mut cx: js.Rt, v: js.Val, c: u16) -> f64 {
+    if c == temporal.CL_INSTANT {
+        if temporal.get_instant(cx, v) is .Some(ts) { return temporal.timespec_to_ms(ts) }
+    } else if c == temporal.CL_ZONED_DATE_TIME {
+        if temporal.get_zoneddatetime(mut cx, v) is .Some(z) { return temporal.timespec_to_ms(z.ts) }
+    } else if c == temporal.CL_PLAIN_DATE_TIME {
+        if temporal.get_plaindatetime(cx, v) is .Some(d) { return dtf_iso_to_epoch_ms(d.year, d.month, d.day, d.hour, d.minute, d.second, d.millisecond) }
+    } else if c == temporal.CL_PLAIN_TIME {
+        if temporal.get_plaintime(cx, v) is .Some(t) { return dtf_iso_to_epoch_ms(1970, 1, 1, t.hour, t.minute, t.second, t.millisecond) }
+    } else {
+        let d = if c == temporal.CL_PLAIN_DATE { temporal.get_plaindate(cx, v) } else if c == temporal.CL_PLAIN_YEAR_MONTH { temporal.get_plainyearmonth(cx, v) } else { temporal.get_plainmonthday(cx, v) }
+        if d is .Some(x) { return dtf_iso_to_epoch_ms(x.year, x.month, x.day, 12, 0, 0, 0) }
+    }
+    0.0
+}
+
+/// The time value of an argument of `formatRange`, not clipped yet.
+fn dtf_to_datetimeformattable(mut cx: js.Rt, arg: js.Val) -> f64 needs { js.Host } fails { js.Throw } {
+    if arg.is_undef() { fail cx.type_error("date argument is undefined") }
+    let c = dtf_temporal_class(cx, arg)
+    if c != 0 { return dtf_temporal_ms(mut cx, arg, c) }
+    js.js_to_float64(mut cx, arg)?
+}
+
+fn dtf_get_temporal_calendar(mut cx: js.Rt, v: js.Val) -> i32 {
+    match dtf_temporal_class(cx, v) {
+        temporal.CL_PLAIN_DATE_TIME => if temporal.get_plaindatetime(cx, v) is .Some(d) { d.calendar } else { -1 },
+        temporal.CL_PLAIN_DATE => if temporal.get_plaindate(cx, v) is .Some(d) { d.calendar } else { -1 },
+        temporal.CL_PLAIN_YEAR_MONTH => if temporal.get_plainyearmonth(cx, v) is .Some(d) { d.calendar } else { -1 },
+        temporal.CL_PLAIN_MONTH_DAY => if temporal.get_plainmonthday(cx, v) is .Some(d) { d.calendar } else { -1 },
+        temporal.CL_ZONED_DATE_TIME => if temporal.get_zoneddatetime(mut cx, v) is .Some(d) { d.calendar } else { -1 },
+        temporal.CL_PLAIN_TIME | temporal.CL_INSTANT => temporal.CAL_ISO8601,
+        _ => -1,
+    }
+}
+
+/// Removes the options for fields that objects of class `c` do not have.
+fn dtf_clear_non_overlapping_fields(mut s: DateTimeFormatData, c: u16) {
+    if c == temporal.CL_PLAIN_DATE || c == temporal.CL_PLAIN_YEAR_MONTH || c == temporal.CL_PLAIN_MONTH_DAY {
+        s.hour = DTF_NUM_UNSET
+        s.minute = DTF_NUM_UNSET
+        s.second = DTF_NUM_UNSET
+        s.day_period = DTF_TEXT_UNSET
+        s.fractional_second_digits = 0
+        s.time_style = DTF_STYLE_UNSET
+    }
+    if c == temporal.CL_PLAIN_TIME || c == temporal.CL_PLAIN_YEAR_MONTH || c == temporal.CL_PLAIN_MONTH_DAY { s.weekday = DTF_TEXT_UNSET }
+    if c == temporal.CL_PLAIN_TIME || c == temporal.CL_PLAIN_MONTH_DAY {
+        s.year = DTF_NUM_UNSET
+        s.has_year_option = false
+    }
+    if c == temporal.CL_PLAIN_TIME || c == temporal.CL_PLAIN_YEAR_MONTH {
+        s.day = DTF_NUM_UNSET
+        s.has_day_option = false
+    }
+    if c == temporal.CL_PLAIN_TIME {
+        s.month = DTF_MONTH_UNSET
+        s.has_month_option = false
+        s.era = DTF_TEXT_UNSET
+        s.date_style = DTF_STYLE_UNSET
+    }
+}
+
+/// `hourCycle` when neither the options nor the locale set it.
+fn dtf_default_hour_cycle(mut s: DateTimeFormatData) {
+    if s.has_hour_cycle || (s.hour == DTF_NUM_UNSET && s.time_style == DTF_STYLE_UNSET) { return }
+    s.hour_cycle = if locale_is(s.locale, "ja") || locale_is(s.locale, "de") { DTF_HOURCYCLE_H23 } else { DTF_HOURCYCLE_H12 }
+    s.has_hour_cycle = true
+}
+
+/// Adapts the options to a Temporal object of class `c` (0: another value): styles become fields, so
+/// that those the object does not have can be left out, and missing fields get defaults.
+fn dtf_resolve_style_for_temporal(mut s: DateTimeFormatData, c: u16) {
+    let no_day = c == temporal.CL_PLAIN_YEAR_MONTH || c == temporal.CL_PLAIN_MONTH_DAY
+    if s.date_style != DTF_STYLE_UNSET && (c == temporal.CL_PLAIN_TIME || no_day) {
+        dtf_expand_date_style(mut s)
+        s.date_style = DTF_STYLE_UNSET
+    }
+    if s.time_style != DTF_STYLE_UNSET && (c == temporal.CL_PLAIN_DATE || no_day) {
+        dtf_expand_time_style(mut s)
+        s.time_style = DTF_STYLE_UNSET
+    }
+    dtf_clear_non_overlapping_fields(mut s, c)
+    if s.date_style != DTF_STYLE_UNSET || s.time_style != DTF_STYLE_UNSET { return }
+    let has_date = has_date_option(s)
+    let has_time = has_time_option(s)
+    let set_date = false
+    let set_time = false
+    if c == temporal.CL_PLAIN_DATE || no_day {
+        set_date = !has_date
+    } else if c == temporal.CL_PLAIN_TIME {
+        set_time = !has_time
+    } else if (c == temporal.CL_PLAIN_DATE_TIME || c == temporal.CL_INSTANT) && !has_time {
+        set_date = !has_date
+        set_time = !has_date || (s.weekday == DTF_TEXT_UNSET && !s.has_year_option && !s.has_month_option && !s.has_day_option)
+    }
+    if set_date {
+        if c != temporal.CL_PLAIN_MONTH_DAY { s.year = DTF_NUM_NUMERIC }
+        s.month = DTF_MONTH_NUMERIC
+        if c != temporal.CL_PLAIN_YEAR_MONTH { s.day = DTF_NUM_NUMERIC }
+    }
+    if set_time {
+        s.hour = DTF_NUM_NUMERIC
+        s.minute = DTF_NUM_NUMERIC
+        s.second = DTF_NUM_NUMERIC
+    }
+    dtf_default_hour_cycle(mut s)
+}
+
+fn dtf_append_number_part(mut o: DTFOutput, part_type: str, n: i32, width: u64, numbering_system: i32) {
+    let off = o.db.len()
+    dtf_append_number(mut o.db, n, width, numbering_system)
+    o.parts.push(DTFPartInfo { part_type: part_type.clone(), off, len: o.db.len() - off })
+}
+
+fn dtf_text(b: std.bytes.Bytes, from: u64, to: u64) -> str { std.text.from_utf8_lossy(b.view_of()[from..to]) }
+fn dtf_part_text(o: DTFOutput, i: u64) -> str { dtf_text(o.db, o.parts[i].off, o.parts[i].off + o.parts[i].len) }
+
+/// The text as a string.
+fn dtf_format_result(mut cx: js.Rt, o: DTFOutput) -> js.Val { cx.str(dtf_text(o.db, 0, o.db.len())) }
+
+/// Sets items from `idx` of `arr` to parts `from..to`, with a `source` unless that is empty.
+/// Returns the next index.
+fn dtf_push_parts(mut cx: js.Rt, arr: js.Val, idx: u32, o: DTFOutput, from: u64, to: u64, source: str) -> u32 needs { js.Host } fails { js.Throw } {
+    let k = idx
+    for i in from..to {
+        dtf_push_part(mut cx, arr, k, o.parts[i].part_type, dtf_part_text(o, i), source)?
+        k += 1
+    }
+    k
+}
+fn dtf_push_part(mut cx: js.Rt, arr: js.Val, idx: u32, part_type: str, value: str, source: str) needs { js.Host } fails { js.Throw } {
+    let m = cx.mark()
+    let obj = js.js_new_object(mut cx)
+    define_str_field(mut cx, obj, "type", part_type)?
+    define_str_field(mut cx, obj, "value", value)?
+    if source.len() > 0 { define_str_field(mut cx, obj, "source", source)? }
+    let _ = js.js_define_property_value_uint32(mut cx, arr, idx, obj, js.PF_C_W_E)?
+    cx.release(m)
+}
+
+fn dtf_display_hour(hour: i32, hour_cycle: i32) -> i32 {
+    match hour_cycle {
+        DTF_HOURCYCLE_H11 => hour % 12,
+        DTF_HOURCYCLE_H12 => if hour % 12 == 0 { 12 } else { hour % 12 },
+        DTF_HOURCYCLE_H24 => if hour == 0 { 24 } else { hour },
+        _ => hour,
+    }
+}
+
+/// Long names of time zones; the C code has only these.
+fn dtf_get_embedded_tz_long_name(tz: str, offset_sec: i32) -> Option<str> {
+    if tz == "Europe/Vienna" {
+        if offset_sec == 3600 { return .Some("Central European Standard Time") }
+        if offset_sec == 7200 { return .Some("Central European Summer Time") }
+    }
+    .None
+}
+
+/// A date in the calendar of the format, with what the text needs.
+@derive(Copy)
+struct CalendarDate {
+    year: i32
+    /// From 1.
+    month: i32
+    day: i32
+    era: i32
+    era_year: i32
+    /// Chinese and Dangi: the ISO year, the number of the month and whether it is a leap month.
+    related_year: i32
+    lmonth: i32
+    is_leap_month: bool
+}
+fn dtf_calendar_date(calendar: i32, f: DTFDateFields) -> CalendarDate {
+    let d = temporal.ti_iso_to_calendar_date(calendar, f.year, f.month + 1, f.day)
+    let e = temporal.ti_calendar_era_and_era_year(calendar, f.year, f.month + 1, f.day, d.0)
+    let r = CalendarDate { year: d.0, month: d.1, day: d.2, era: e.0, era_year: e.1, related_year: f.year, lmonth: d.1, is_leap_month: false }
+    if is_chinese(calendar) {
+        r.related_year = temporal.ti_chinese_related_year(calendar, f.year, f.month + 1, f.day)
+        let m = temporal.ti_calendar_month_to_month_code(calendar, d.0, d.1)
+        r.lmonth = m.0
+        r.is_leap_month = m.1
+    }
+    r
+}
+
+/// The `style` of `get_calendar_era` for the option `era`.
+fn dtf_era_style(era: i32) -> i32 { if era == DTF_TEXT_LONG { 0 } else if era == DTF_TEXT_SHORT { 1 } else { 2 } }
+
+/// Appends a month number, with `L` after a leap month.
+fn dtf_append_month_number(mut o: DTFOutput, s: DateTimeFormatData, cd: CalendarDate, width: u64) {
+    dtf_append_number_part(mut o, "month", if is_chinese(s.calendar) { cd.lmonth } else { cd.month }, width, s.numbering_system)
+    if is_chinese(s.calendar) && cd.is_leap_month {
+        o.db.push_byte('L')
+        o.parts[o.parts.len() - 1].len += 1
+    }
+}
+
+/// Appends the quoted text that starts after the quote at `p`; returns the offset after it.
+fn dtf_append_quoted(mut o: DTFOutput, pattern: str, p: u64) -> u64 {
+    let n = pattern.len()
+    let i = p + 1
+    if i < n && pattern.byte(i) == '\'' {
+        dtf_add_literal(mut o, "'")
+        return i + 1
+    }
+    let start = i
+    while i < n && pattern.byte(i) != '\'' { i += 1 }
+    dtf_add_literal(mut o, pattern[start..i])
+    if i < n { i + 1 } else { i }
+}
+/// Appends the character at `p` as a part; returns the offset after it.
+fn dtf_append_char(mut o: DTFOutput, pattern: str, p: u64) -> u64 {
+    let i = p + 1
+    while i < pattern.len() && (pattern.byte(i) & 0xc0) == 0x80 { i += 1 }
+    dtf_add_literal(mut o, pattern[p..i])
+    i
+}
+
+/// Removes the last `n` bytes, and the last part when it ended there.
+fn dtf_drop_space(mut o: DTFOutput, n: u64) {
+    let size = o.db.len()
+    o.db.truncate(size - n)
+    let k = o.parts.len()
+    if k > 0 && o.parts[k - 1].off + o.parts[k - 1].len == size { o.parts.truncate(k - 1) }
+}
+
+/// Formats with a CLDR pattern: y M d E G h H K k m s a b B z Z v V and quoted text.
+fn dtf_format_from_pattern(mut o: DTFOutput, pattern: str, s: DateTimeFormatData, ld: u32, f: DTFDateFields) {
+    let cd = dtf_calendar_date(s.calendar, f)
+    let ns = s.numbering_system
+    let p: u64 = 0
+    while p < pattern.len() {
+        let c = pattern.byte(p)
+        if c == '\'' {
+            p = dtf_append_quoted(mut o, pattern, p)
+            continue
+        }
+        if !is_alpha(c) {
+            p = dtf_append_char(mut o, pattern, p)
+            continue
+        }
+        let start = p
+        while p < pattern.len() && pattern.byte(p) == c { p += 1 }
+        let width = (p - start).to_u32()
+        let num_width: u64 = if width == 2 { 2 } else { 0 }
+        match c {
+            'y' => {
+                let yr = if is_chinese(s.calendar) { cd.related_year } else { cd.era_year }
+                if width == 2 { yr = yr % 100 }
+                dtf_append_number_part(mut o, "year", yr, num_width, ns)
+                if s.era != DTF_TEXT_UNSET && get_calendar_era(s.calendar, cd.era, dtf_era_style(s.era), ld) is .Some(e) {
+                    dtf_add_literal(mut o, " ")
+                    dtf_add_part(mut o, "era", e)
+                }
+            },
+            'M' => {
+                if get_calendar_month_name(s.calendar, s.locale, cd.year, cd.month, width) is .Some(name) {
+                    dtf_add_part(mut o, "month", name)
+                } else if width <= 2 {
+                    dtf_append_month_number(mut o, s, cd, num_width)
+                } else {
+                    dtf_add_part(mut o, "month", if width == 3 { ld_month_short(ld, f.month) } else { ld_month_long(ld, f.month) })
+                }
+            },
+            'd' => dtf_append_number_part(mut o, "day", cd.day, num_width, ns),
+            'E' => dtf_add_part(mut o, "weekday", if width <= 3 { ld_weekday_short(ld, f.weekday) } else if width == 4 { ld_weekday_long(ld, f.weekday) } else { ld_weekday_narrow(ld, f.weekday) }),
+            'G' => {
+                let style = if width <= 3 { 1 } else if width == 4 { 0 } else { 2 }
+                if get_calendar_era(s.calendar, cd.era, style, ld) is .Some(e) { dtf_add_part(mut o, "era", e) }
+            },
+            'h' | 'K' | 'H' | 'k' => dtf_append_number_part(mut o, "hour", dtf_display_hour(f.hour, s.hour_cycle), num_width, ns),
+            'm' => dtf_append_number_part(mut o, "minute", f.minute, num_width, ns),
+            's' => dtf_append_number_part(mut o, "second", f.second, num_width, ns),
+            'a' | 'b' | 'B' => {
+                if s.hour_cycle == DTF_HOURCYCLE_H11 || s.hour_cycle == DTF_HOURCYCLE_H12 {
+                    dtf_add_part(mut o, "dayPeriod", if c == 'B' { ld_dayperiod(ld, get_en_dayperiod_idx(f.hour)) } else { ld_ampm(ld, if f.hour < 12 { 0 } else { 1 }) })
+                } else {
+                    // No day period: remove the space or U+202F before it.
+                    let n = o.db.len()
+                    let b = o.db.view_of()
+                    let space: u64 = if n >= 1 && b[n - 1] == ' ' { 1 } else if n >= 3 && b[n - 3] == 0xe2 && b[n - 2] == 0x80 && b[n - 1] == 0xaf { 3 } else { 0 }
+                    if space > 0 { dtf_drop_space(mut o, space) }
+                }
+            },
+            'z' | 'Z' | 'v' | 'V' => dtf_add_part(mut o, "timeZoneName", dtf_time_zone_name(s.time_zone, f.epoch_sec, width >= 4, true)),
+            _ => dtf_add_literal(mut o, pattern[start..p]),
+        }
+    }
+}
+
+/// The display name of a time zone at `sec`. `raw`: an offset time zone or an unknown one is shown as
+/// it is.
+fn dtf_time_zone_name(tz: str, sec: i64, is_long: bool, raw: bool) -> str {
+    if tz == "UTC" || tz == "GMT" || tz == "Etc/UTC" || tz == "Etc/GMT" { return if is_long { "Coordinated Universal Time" } else { "UTC" } }
+    if raw && (tz.starts_with("+") || tz.starts_with("-")) { return tz.clone() }
+    let tz_id = temporal.ti_tz_find_id(tz)
+    if tz_id < 0 { return if raw { tz.clone() } else { dtf_format_offset_timezone(tz, is_long) } }
+    let offset_sec = temporal.ti_tz_offset_at_sec(tz_id, sec)
+    if is_long && dtf_get_embedded_tz_long_name(tz, offset_sec) is .Some(name) { return name.clone() }
+    dtf_format_offset_timezone(dtf_sec_to_offset_str(offset_sec), is_long)
+}
+
+fn dtf_merge_subformat(mut o: DTFOutput, sub: DTFOutput) {
+    let base = o.db.len()
+    o.db.push_bytes(sub.db.view_of())
+    for p in sub.parts { o.parts.push(DTFPartInfo { part_type: p.part_type.clone(), off: base + p.off, len: p.len }) }
+}
+
+/// Joins date and time with a pattern like `{1}, {0}`: `{1}` is the date, `{0}` the time.
+fn dtf_format_combined(mut o: DTFOutput, pattern: str, date_sub: DTFOutput, time_sub: DTFOutput) {
+    let n = pattern.len()
+    let p: u64 = 0
+    while p < n {
+        let c = pattern.byte(p)
+        if c == '\'' {
+            p = dtf_append_quoted(mut o, pattern, p)
+        } else if c == '{' && p + 2 < n && (pattern.byte(p + 1) == '0' || pattern.byte(p + 1) == '1') && pattern.byte(p + 2) == '}' {
+            if pattern.byte(p + 1) == '0' { dtf_merge_subformat(mut o, time_sub) } else { dtf_merge_subformat(mut o, date_sub) }
+            p += 3
+        } else {
+            p = dtf_append_char(mut o, pattern, p)
+        }
+    }
+}
+
+/// An offset in seconds as `±HH:MM`.
+fn dtf_sec_to_offset_str(offset_sec: i32) -> str {
+    let abs_sec = if offset_sec < 0 { -offset_sec } else { offset_sec }
+    let r: str = if offset_sec < 0 { "-" } else { "+" }
+    push_2digits(mut r, abs_sec / 3600)
+    r.push(":")
+    push_2digits(mut r, abs_sec % 3600 / 60)
+    r
+}
+
+/// `±HH:MM` for display: `GMT`, `GMT+1`, `GMT+5:30`, or `GMT+01:00` when `is_long`. Other text is
+/// returned as it is.
+fn dtf_format_offset_timezone(tz: str, is_long: bool) -> str {
+    if tz.len() != 6 { return tz.clone() }
+    let .Some(t) = parse_offset(tz) else { return tz.clone() }
+    if t.0 == 0 && t.1 == 0 { return "GMT" }
+    if is_long { return "GMT$tz" }
+    let r: str = if tz.byte(0) == '-' { "GMT-" } else { "GMT+" }
+    std.text.push_i64(mut r, t.0.to_i64())
+    if t.1 != 0 {
+        r.push(":")
+        push_2digits(mut r, t.1)
+    }
+    r
+}
+
+/// The style number of `ld_date_pattern`, `ld_time_pattern` and `ld_combined_pattern`.
+fn ld_style(style: i32) -> i32 { 3 - style }
+
+fn dtf_format_date(s: DateTimeFormatData, ms: f64) -> DTFOutput {
+    let o = DTFOutput {}
+    let ld = js_intl_find_locale_data(s.locale)
+    let f = dtf_extract_fields(ms, s.time_zone)
+    let e = dtf_expand_styles(s)
+    let has_hour = e.hour != DTF_NUM_UNSET
+    let has_minute = e.minute != DTF_NUM_UNSET
+    let has_second = e.second != DTF_NUM_UNSET
+    let has_date = has_date_option(e)
+    let has_time = has_hour || has_minute || has_second
+    let has_dayperiod = s.day_period != DTF_TEXT_UNSET
+    let dayperiod_str: str = ""
+    if has_dayperiod {
+        let i = get_en_dayperiod_idx(f.hour)
+        dayperiod_str = if s.day_period == DTF_TEXT_NARROW { ld_dayperiod_narrow(ld, i) } else { ld_dayperiod(ld, i) }
+    }
+    let both_styles = s.date_style != DTF_STYLE_UNSET && s.time_style != DTF_STYLE_UNSET
+
+    if has_date {
+        if both_styles {
+            let date_sub = DTFOutput {}
+            dtf_format_from_pattern(mut date_sub, ld_date_pattern(ld, ld_style(s.date_style)), s, ld, f)
+            let time_sub = DTFOutput {}
+            dtf_format_from_pattern(mut time_sub, ld_time_pattern(ld, ld_style(s.time_style)), s, ld, f)
+            dtf_format_combined(mut o, ld_combined_pattern(ld, ld_style(s.date_style)), date_sub, time_sub)
+        } else if s.date_style != DTF_STYLE_UNSET {
+            dtf_format_from_pattern(mut o, ld_date_pattern(ld, ld_style(s.date_style)), s, ld, f)
+        } else {
+            dtf_format_date_fields(mut o, s, ld, f)
+        }
+    }
+
+    // Between date and time
+    if has_date && has_time && !both_styles { dtf_add_literal(mut o, ", ") }
+
+    if has_time && !both_styles {
+        if s.time_style != DTF_STYLE_UNSET {
+            dtf_format_from_pattern(mut o, ld_time_pattern(ld, ld_style(s.time_style)), s, ld, f)
+        } else {
+            dtf_format_time_fields(mut o, s, ld, f, dayperiod_str)
+        }
+    }
+
+    // Time zone without a time
+    if !has_time && e.time_zone_name != DTF_TIMEZONE_UNSET {
+        if has_date { dtf_add_literal(mut o, ", ") }
+        dtf_add_part(mut o, "timeZoneName", dtf_time_zone_name(s.time_zone, f.epoch_sec, e.time_zone_name == DTF_TIMEZONE_LONG, false))
+    }
+
+    if has_dayperiod && !has_date && !has_time { dtf_add_part(mut o, "dayPeriod", dayperiod_str) }
+    o
+}
+
+/// The date without `dateStyle`.
+fn dtf_format_date_fields(mut o: DTFOutput, s: DateTimeFormatData, ld: u32, f: DTFDateFields) {
+    let cd = dtf_calendar_date(s.calendar, f)
+    let ns = s.numbering_system
+    let has_year = s.year != DTF_NUM_UNSET
+    let has_month = s.month != DTF_MONTH_UNSET
+    let has_day = s.day != DTF_NUM_UNSET
+    if s.weekday != DTF_TEXT_UNSET {
+        dtf_add_part(mut o, "weekday", if s.weekday == DTF_TEXT_LONG { ld_weekday_long(ld, f.weekday) } else if s.weekday == DTF_TEXT_SHORT { ld_weekday_short(ld, f.weekday) } else { ld_weekday_narrow(ld, f.weekday) })
+        if has_month || has_day || has_year { dtf_add_literal(mut o, ", ") }
+    }
+    let is_en_numeric_month = s.locale.starts_with("en") && has_month && s.month != DTF_MONTH_LONG && s.month != DTF_MONTH_SHORT
+    if has_month {
+        let month_width: u32 = if s.month == DTF_MONTH_LONG { 4 } else if s.month == DTF_MONTH_SHORT { 3 } else if s.month == DTF_MONTH_NARROW { 5 } else { 1 }
+        if get_calendar_month_name(s.calendar, s.locale, cd.year, cd.month, month_width) is .Some(name) {
+            dtf_add_part(mut o, "month", name)
+        } else if s.month == DTF_MONTH_LONG {
+            dtf_add_part(mut o, "month", ld_month_long(ld, f.month))
+        } else if s.month == DTF_MONTH_SHORT {
+            dtf_add_part(mut o, "month", ld_month_short(ld, f.month))
+        } else if s.month == DTF_MONTH_NARROW {
+            dtf_add_part(mut o, "month", ld_month_narrow(ld, f.month))
+        } else {
+            dtf_append_month_number(mut o, s, cd, if s.month == DTF_MONTH_2DIGIT { 2 } else { 0 })
+        }
+        if has_day || has_year { dtf_add_literal(mut o, if is_en_numeric_month { "/" } else { " " }) }
+    }
+    if has_day {
+        dtf_append_number_part(mut o, "day", cd.day, if s.day == DTF_NUM_2DIGIT { 2 } else { 0 }, ns)
+        if has_year { dtf_add_literal(mut o, if is_en_numeric_month { "/" } else { ", " }) }
+    }
+    if !has_year { return }
+    if !is_chinese(s.calendar) {
+        let two = s.year == DTF_NUM_2DIGIT
+        dtf_append_number_part(mut o, "year", if two { cd.era_year % 100 } else { cd.era_year }, if two { 2 } else { 0 }, ns)
+        if s.era != DTF_TEXT_UNSET && get_calendar_era(s.calendar, cd.era, dtf_era_style(s.era), ld) is .Some(e) {
+            dtf_add_literal(mut o, " ")
+            dtf_add_part(mut o, "era", e)
+        }
+        return
+    }
+    if s.locale.starts_with("zh") {
+        dtf_add_part(mut o, "yearName", if cd.related_year == 2019 { "己亥" } else { "Year" })
+        dtf_add_literal(mut o, "年")
+    } else {
+        dtf_append_number_part(mut o, "relatedYear", cd.related_year, 0, ns)
+        dtf_add_part(mut o, "yearName", "Year")
+    }
+}
+
+/// The time without `timeStyle`.
+fn dtf_format_time_fields(mut o: DTFOutput, s: DateTimeFormatData, ld: u32, f: DTFDateFields, dayperiod_str: str) {
+    let ns = s.numbering_system
+    let has_hour = s.hour != DTF_NUM_UNSET
+    let has_minute = s.minute != DTF_NUM_UNSET
+    let has_second = s.second != DTF_NUM_UNSET
+    let is_12h = s.hour_cycle == DTF_HOURCYCLE_H11 || s.hour_cycle == DTF_HOURCYCLE_H12
+    let show_ampm = has_hour && is_12h
+    if has_hour {
+        let two = s.hour == DTF_NUM_2DIGIT || (!is_12h && (has_minute || has_second))
+        dtf_append_number_part(mut o, "hour", dtf_display_hour(f.hour, s.hour_cycle), if two { 2 } else { 0 }, ns)
+    }
+    if has_minute {
+        if has_hour { dtf_add_literal(mut o, ":") }
+        dtf_append_number_part(mut o, "minute", f.minute, if has_hour || has_second || s.minute == DTF_NUM_2DIGIT { 2 } else { 0 }, ns)
+    }
+    if has_second {
+        if has_hour || has_minute { dtf_add_literal(mut o, ":") }
+        dtf_append_number_part(mut o, "second", f.second, if has_minute || s.second == DTF_NUM_2DIGIT { 2 } else { 0 }, ns)
+        let fsd = s.fractional_second_digits
+        if fsd > 0 {
+            dtf_add_literal(mut o, if ns == NS_ARAB { "\u{66b}" } else { "." })
+            dtf_append_number_part(mut o, "fractionalSecond", if fsd == 1 { f.ms / 100 } else if fsd == 2 { f.ms / 10 } else { f.ms }, fsd.to_u64(), ns)
+        }
+    }
+    if s.day_period != DTF_TEXT_UNSET {
+        dtf_add_literal(mut o, dtf_get_dayperiod_separator(s.locale))
+        dtf_add_part(mut o, "dayPeriod", dayperiod_str)
+    } else if show_ampm {
+        dtf_add_literal(mut o, dtf_get_dayperiod_separator(s.locale))
+        dtf_add_part(mut o, "dayPeriod", ld_ampm(ld, if f.hour < 12 { 0 } else { 1 }))
+    }
+    if s.time_zone_name != DTF_TIMEZONE_UNSET {
+        dtf_add_literal(mut o, " ")
+        dtf_add_part(mut o, "timeZoneName", dtf_time_zone_name(s.time_zone, f.epoch_sec, s.time_zone_name == DTF_TIMEZONE_LONG, false))
+    }
+}
+
+/// The DateTimeFormat of a `this` value: itself, or the one that a plain call of the constructor put
+/// in it.
+fn js_datetimeformat_unwrap(mut cx: js.Rt, this: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
+    if !this.is_obj() { fail cx.type_error("DateTimeFormat object expected") }
+    if js_get_opaque(cx, this, CL_INTL_DATETIMEFORMAT).is_some() { return this }
+    let ctor = js_get_context_value(cx, JS_INTL_CTOR_DATETIMEFORMAT)
+    if !js.js_ordinary_is_instance_of(mut cx, this, ctor)? { fail cx.type_error("DateTimeFormat object expected") }
+    let sym = js_get_context_value(cx, JS_INTL_FALLBACK_SYMBOL)
+    let atom = js.js_value_to_atom(mut cx, sym)?
+    js.js_get_property(mut cx, this, atom)?
+}
+/// The object behind a `this` value.
+fn dtf_this(mut cx: js.Rt, this: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
+    let v = js_datetimeformat_unwrap(mut cx, this)?
+    let _ = js_get_opaque2(mut cx, v, CL_INTL_DATETIMEFORMAT)?
+    v
+}
+
+/// The hour cycle after `-u-hc-`.
+fn hour_cycle_extension(locale: str) -> Option<i32> {
+    let i = locale.find("-u-hc-") ?? locale.len()
+    if i + 9 > locale.len() { return .None }
+    let t = locale[i + 6..locale.len()]
+    for k in 0..DTF_HOURCYCLE_NAMES.len() { if locale_is(t, DTF_HOURCYCLE_NAMES[k]) { return .Some(k.to_i32()) } }
+    .None
+}
+/// The hour cycle in the text of the first requested locale. Errors are ignored: reading the list
+/// again after it was canonicalized.
+fn requested_hour_cycle(mut cx: js.Rt, locales: js.Val) -> Option<i32> needs { js.Host } {
+    if locales.is_undef() { return .None }
+    let r = try {
+        let item = locales
+        if !locales.is_str() {
+            let arr = js.js_to_object(mut cx, locales)?
+            item = js.js_get_property_uint32(mut cx, arr, 0)?
+        }
+        if item.is_str() { js_to_cstring(mut cx, item)? } else { "" }
+    }
+    match r {
+        .Ok(t) => hour_cycle_extension(t),
+        .Err(_) => {
+            let _ = cx.take_exc()
+            .None
+        },
+    }
+}
+
+const DTF_CONFLICTING: [str; 11] = [
+    "weekday", "era", "year", "month", "day", "dayPeriod", "hour", "minute", "second", "fractionalSecondDigits",
+    "timeZoneName"]
+
+/// `is_new`: called with `new`; `this` is new.target then.
+pub fn js_datetimeformat_constructor(mut cx: js.Rt, func_obj: js.Val, this: js.Val, locales: js.Val, options1: js.Val, is_new: bool) -> js.Val needs { js.Host } fails { js.Throw } {
+    let s = DateTimeFormatData { calendar: temporal.CAL_GREGORY }
+    s.time_zone = temporal.ti_get_default_timezone()
+    s.locale = js_intl_extract_locale(mut cx, locales)?
+    let canonical = ""
+    if js_canonicalize_locale_list_first(mut cx, locales)? is .Some(c) {
+        canonical = c.clone()
+        if js_intl_locale_get_numbering_system(c) is .Some(t) {
+            let ns = js_intl_string_to_numbering_system(t)
+            if ns != NS_UNKNOWN { s.numbering_system = ns }
+        } else {
+            s.numbering_system = dtf_default_numbering_system(s.locale)
+        }
+        if js_intl_locale_get_unicode_key(c, "ca") is .Some(t) {
+            let cal = temporal.ti_calendar_string_to_enum(t)
+            s.calendar = if cal == temporal.CAL_UNKNOWN { temporal.CAL_GREGORY } else { cal }
+        }
+    }
+    let hc_from_ext = requested_hour_cycle(mut cx, locales)
+    s.hour_cycle = hc_from_ext ?? DTF_HOURCYCLE_H12
+    s.has_hour_cycle = hc_from_ext.is_some()
+
+    let has_calendar_option = false
+    let has_numbering_system_option = false
+    let has_hour12 = false
+    let has_hour_cycle_option = false
+    if !options1.is_undef() {
+        let options = js.js_to_object(mut cx, options1)?
+        let _ = js_intl_get_string_option(mut cx, options, "localeMatcher", INTL_LOCALEMATCHER_NAMES, INTL_LOCALEMATCHER_BESTFIT)?
+
+        let v = js.js_get_property_str(mut cx, options, "calendar")?
+        if !v.is_undef() {
+            let t = js_to_cstring(mut cx, v)?
+            if !is_valid_locale_type(t) { fail cx.range_error("invalid calendar option") }
+            let cal = temporal.ti_calendar_string_to_enum(ascii_lower(t))
+            if cal != temporal.CAL_UNKNOWN {
+                has_calendar_option = true
+                s.calendar = cal
+            }
+        }
+
+        let v = js.js_get_property_str(mut cx, options, "numberingSystem")?
+        if !v.is_undef() {
+            let t = js_to_cstring(mut cx, v)?
+            if !is_valid_locale_type(t) { fail cx.range_error("invalid numberingSystem option") }
+            let ns = js_intl_string_to_numbering_system(t)
+            if ns != NS_UNKNOWN {
+                has_numbering_system_option = true
+                s.numbering_system = ns
+            }
+        }
+
+        let hour12 = false
+        let v = js.js_get_property_str(mut cx, options, "hour12")?
+        if !v.is_undef() {
+            has_hour12 = true
+            hour12 = js.js_to_bool(cx, v)
+            s.hour_cycle = if !hour12 { DTF_HOURCYCLE_H23 } else if locale_is(s.locale, "ja") { DTF_HOURCYCLE_H11 } else { DTF_HOURCYCLE_H12 }
+            s.has_hour_cycle = true
+        }
+        let hc = js_intl_get_string_option(mut cx, options, "hourCycle", DTF_HOURCYCLE_NAMES, DTF_HOURCYCLE_UNSET)?
+        if hc != DTF_HOURCYCLE_UNSET {
+            has_hour_cycle_option = true
+            s.has_hour_cycle = true
+            // hour12 wins.
+            s.hour_cycle = if !has_hour12 { hc } else if hour12 { DTF_HOURCYCLE_H12 } else { DTF_HOURCYCLE_H23 }
+        }
+
+        let v = js.js_get_property_str(mut cx, options, "timeZone")?
+        if !v.is_undef() {
+            let sv = js.js_to_string(mut cx, v)?
+            let t = cx.text(sv)
+            if !is_valid_time_zone(t) { fail cx.range_error("invalid timeZone option") }
+            s.time_zone = if t.byte(0) == '+' || t.byte(0) == '-' { canonicalize_offset_time_zone(t) } else if eq_ignore_case(t, "UTC") { "UTC" } else { t }
+        }
+
+        s.weekday = js_intl_get_string_option(mut cx, options, "weekday", DTF_TEXT_NAMES, DTF_TEXT_UNSET)?
+        s.era = js_intl_get_string_option(mut cx, options, "era", DTF_TEXT_NAMES, DTF_TEXT_UNSET)?
+        s.year = js_intl_get_string_option(mut cx, options, "year", DTF_NUM_NAMES, DTF_NUM_UNSET)?
+        s.has_year_option = s.year != DTF_NUM_UNSET
+        s.month = js_intl_get_string_option(mut cx, options, "month", DTF_MONTH_NAMES, DTF_MONTH_UNSET)?
+        s.has_month_option = s.month != DTF_MONTH_UNSET
+        s.day = js_intl_get_string_option(mut cx, options, "day", DTF_NUM_NAMES, DTF_NUM_UNSET)?
+        s.has_day_option = s.day != DTF_NUM_UNSET
+        s.day_period = js_intl_get_string_option(mut cx, options, "dayPeriod", DTF_TEXT_NAMES, DTF_TEXT_UNSET)?
+        s.hour = js_intl_get_string_option(mut cx, options, "hour", DTF_NUM_NAMES, DTF_NUM_UNSET)?
+        s.minute = js_intl_get_string_option(mut cx, options, "minute", DTF_NUM_NAMES, DTF_NUM_UNSET)?
+        s.second = js_intl_get_string_option(mut cx, options, "second", DTF_NUM_NAMES, DTF_NUM_UNSET)?
+        s.fractional_second_digits = js_intl_get_number_option(mut cx, options, "fractionalSecondDigits", 1, 3)? ?? 0
+        s.time_zone_name = js_intl_get_string_option(mut cx, options, "timeZoneName", DTF_TIMEZONENAME_NAMES, DTF_TIMEZONE_UNSET)?
+        let _ = js_intl_get_string_option(mut cx, options, "formatMatcher", DTF_FORMATMATCHER_NAMES, 2)?
+        let date_style = js_intl_get_string_option(mut cx, options, "dateStyle", DTF_STYLE_NAMES, DTF_STYLE_UNSET)?
+        let time_style = js_intl_get_string_option(mut cx, options, "timeStyle", DTF_STYLE_NAMES, DTF_STYLE_UNSET)?
+        if date_style != DTF_STYLE_UNSET || time_style != DTF_STYLE_UNSET {
+            for name in DTF_CONFLICTING {
+                let v = js.js_get_property_str(mut cx, options, name)?
+                if !v.is_undef() { fail cx.type_error("conflicting formatting option") }
+            }
+            if date_style != DTF_STYLE_UNSET {
+                s.year = DTF_NUM_UNSET
+                s.month = DTF_MONTH_UNSET
+                s.day = DTF_NUM_UNSET
+                s.date_style = date_style
+            }
+            if time_style != DTF_STYLE_UNSET {
+                s.hour = DTF_NUM_UNSET
+                s.minute = DTF_NUM_UNSET
+                s.second = DTF_NUM_UNSET
+                s.time_style = time_style
+            }
+        }
+        dtf_default_hour_cycle(mut s)
+    }
+
+    // Keep the extensions of the locale that the options did not override.
+    let ext: str = ""
+    if js_intl_locale_get_unicode_key(canonical, "ca") is .Some(v) {
+        if is_supported_calendar(v) && (!has_calendar_option || temporal.ti_calendar_string_to_enum(v) == s.calendar) { ext.push("-ca-$v") }
+    }
+    if js_intl_locale_get_unicode_key(canonical, "nu") is .Some(v) {
+        if !has_numbering_system_option || js_intl_string_to_numbering_system(v) == s.numbering_system { ext.push("-nu-$v") }
+    }
+    if js_intl_locale_get_unicode_key(canonical, "hc") is .Some(v) {
+        let valid = false
+        for n in DTF_HOURCYCLE_NAMES { if n == v { valid = true } }
+        if valid && !has_hour12 && (!has_hour_cycle_option || v == DTF_HOURCYCLE_NAMES[s.hour_cycle.to_u64()]) { ext.push("-hc-$v") }
+    }
+    if ext.len() > 0 { s.locale.push("-u$ext") }
+
+    if s.date_style == DTF_STYLE_UNSET && s.time_style == DTF_STYLE_UNSET && !has_date_option(s) && !has_time_option(s) {
+        s.year = DTF_NUM_NUMERIC
+        s.month = DTF_MONTH_NUMERIC
+        s.day = DTF_NUM_NUMERIC
+    }
+
+    let obj = js.js_create_from_constructor(mut cx, if is_new { this } else { func_obj }, CL_INTL_DATETIMEFORMAT)?
+    let state = dtf_state(mut cx, s, js.UNDEFINED)
+    cx.objs[obj.payload()].vals = state
+    if is_new { return obj }
+
+    // A plain call on a DateTimeFormat puts the new object in it.
+    let ctor = js_get_context_value(cx, JS_INTL_CTOR_DATETIMEFORMAT)
+    if !js.js_ordinary_is_instance_of(mut cx, this, ctor)? { return obj }
+    let sym = js_get_context_value(cx, JS_INTL_FALLBACK_SYMBOL)
+    if !sym.is_undef() {
+        let atom = js.js_value_to_atom(mut cx, sym)?
+        if (try js.js_define_property_value(mut cx, this, atom, obj, 0)).is_err() { let _ = cx.take_exc() }
+    }
+    this
+}
+
+fn ascii_lower(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    for i in 0..s.len() { b.push_byte(if s.byte(i) >= 'A' && s.byte(i) <= 'Z' { s.byte(i) + 32 } else { s.byte(i) }) }
+    b.to_str() ?? ""
+}
+
+/// NaN for a value out of the range of a Date.
+fn time_clip(x: f64) -> f64 { if x >= -8.64e15 && x <= 8.64e15 { std.f64.trunc(x) } else { 0.0 / 0.0 } }
+
+const DTF_MDAYS: [i64; 13] = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+/// The time value of a date and time in UTC.
+fn dtf_iso_to_epoch_ms(year: i32, month: i32, day: i32, hour: i32, minute: i32, second: i32, ms: i32) -> f64 {
+    let y = year.to_i64() - 1
+    let days = y * 365 + temporal.floor_div64(y, 4) - temporal.floor_div64(y, 100) + temporal.floor_div64(y, 400)
+    for i in 1..month { days += DTF_MDAYS[i.to_u64()] }
+    if month > 2 && ((year % 4 == 0 && year % 100 != 0) || year % 400 == 0) { days += 1 }
+    days += day.to_i64() - 1
+    ((days - 719162) * 86400000 + hour.to_i64() * 3600000 + minute.to_i64() * 60000 + second.to_i64() * 1000 + ms.to_i64()).to_f64()
+}
+
+/// The time value of an argument of `format` or `formatToParts`.
+fn datetimeformat_validate_date(mut cx: js.Rt, arg: js.Val) -> f64 needs { js.Host } fails { js.Throw } {
+    let c = dtf_temporal_class(cx, arg)
+    if is_plain_class(c) { return dtf_temporal_ms(mut cx, arg, c) }
+    dtf_clip_or_throw(mut cx, if c != 0 { dtf_temporal_ms(mut cx, arg, c) } else { js.js_to_float64(mut cx, arg)? })?
+}
+fn dtf_clip_or_throw(mut cx: js.Rt, x: f64) -> f64 fails { js.Throw } {
+    let t = time_clip(x)
+    if t != t { fail cx.range_error("Invalid time value") }
+    t
+}
+
+/// Formats the argument of `format` or `formatToParts` with the DateTimeFormat `h`.
+fn dtf_format_arg(mut cx: js.Rt, h: u32, arg: js.Val) -> DTFOutput needs { js.Host } fails { js.Throw } {
+    if arg.is_undef() {
+        let s = dtf_data(mut cx, h)
+        return dtf_format_date(s, time_clip(js.Host.now_ms()))
+    }
+    let s = dtf_data(mut cx, h)
+    dtf_check_temporal_overlap(mut cx, s, arg)?
+    let d = datetimeformat_validate_date(mut cx, arg)?
+    // The conversion can run code that changes the state.
+    let s = dtf_data(mut cx, h)
+    let c = dtf_temporal_class(cx, arg)
+    if c != 0 {
+        dtf_use_plain_time_zone(mut s, c)
+        dtf_resolve_style_for_temporal(mut s, c)
+    }
+    dtf_format_date(s, d)
+}
+/// Plain objects have no time zone: their time value is formatted as UTC.
+fn dtf_use_plain_time_zone(mut s: DateTimeFormatData, c: u16) {
+    if is_plain_class(c) {
+        s.time_zone = "+00:00"
+        s.time_zone_name = DTF_TIMEZONE_UNSET
+    }
+}
+
+fn js_datetimeformat_bound_format(mut cx: js.Rt, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let h = js_get_opaque2(mut cx, cx.func_data(args, 0), CL_INTL_DATETIMEFORMAT)?
+    let o = dtf_format_arg(mut cx, h, cx.arg(args, 0))?
+    dtf_format_result(mut cx, o)
+}
+
+/// Getter of `Intl.DateTimeFormat.prototype.format`.
+fn js_datetimeformat_get_format(mut cx: js.Rt, this: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
+    let v = dtf_this(mut cx, this)?
+    let h = v.payload()
+    let bound = cx.objs[h].vals[DTF_BOUND_FORMAT]
+    if !bound.is_undef() { return bound }
+    let f = js.js_new_cfunction_data(mut cx, ID_DATETIMEFORMAT | 1, 1, 0, [v])
+    cx.objs[h].vals[DTF_BOUND_FORMAT] = f
+    f
+}
+
+fn js_datetimeformat_format_to_parts(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let v = dtf_this(mut cx, this)?
+    let o = dtf_format_arg(mut cx, v.payload(), cx.arg(args, 0))?
+    let arr = js.js_new_array(mut cx)
+    let _ = dtf_push_parts(mut cx, arr, 0, o, 0, o.parts.len(), "")?
+    arr
+}
+
+/// Whether both outputs have a part `i` and these are equal.
+fn dtf_part_equal(a: DTFOutput, b: DTFOutput, i: u64) -> bool {
+    i < a.parts.len() && i < b.parts.len() && a.parts[i].part_type == b.parts[i].part_type && dtf_part_text(a, i) == dtf_part_text(b, i)
+}
+
+struct DTFRange {
+    start: DTFOutput
+    end: DTFOutput
+    /// The texts are equal.
+    same: bool
+    /// Parts at the start and at the end that both have.
+    prefix_len: u64 = 0
+    suffix_len: u64 = 0
+}
+
+/// Formats the arguments of `formatRange` and `formatRangeToParts`, and finds what they share.
+fn dtf_format_range(mut cx: js.Rt, this: js.Val, args: js.Args) -> DTFRange needs { js.Host } fails { js.Throw } {
+    let h = dtf_this(mut cx, this)?.payload()
+    let a = cx.arg(args, 0)
+    let b = cx.arg(args, 1)
+    if a.is_undef() || b.is_undef() { fail cx.type_error("date argument is undefined") }
+    let x = dtf_to_datetimeformattable(mut cx, a)?
+    let y = dtf_to_datetimeformattable(mut cx, b)?
+    let c = dtf_temporal_class(cx, a)
+    if c != dtf_temporal_class(cx, b) { fail cx.type_error("cannot format range between different types") }
+    let s = dtf_data(mut cx, h)
+    if c != 0 {
+        if dtf_get_temporal_calendar(mut cx, a) != dtf_get_temporal_calendar(mut cx, b) { fail cx.range_error("cannot format range between different calendars") }
+        dtf_check_temporal_overlap(mut cx, s, a)?
+        dtf_use_plain_time_zone(mut s, c)
+    }
+    if !is_plain_class(c) {
+        x = dtf_clip_or_throw(mut cx, x)?
+        y = dtf_clip_or_throw(mut cx, y)?
+    }
+    dtf_resolve_style_for_temporal(mut s, c)
+    // As in C, the options found for an Instant stay in the object.
+    if !is_plain_class(c) {
+        let state = dtf_state(mut cx, s, cx.objs[h].vals[DTF_BOUND_FORMAT])
+        cx.objs[h].vals = state
+    }
+    let r = DTFRange { start: dtf_format_date(s, x), end: dtf_format_date(s, y), same: false }
+    r.same = r.start.db.view_of().eq(r.end.db.view_of())
+    if r.same { return r }
+
+    let e = dtf_expand_styles(s)
+    let fx = dtf_extract_fields(x, s.time_zone)
+    let fy = dtf_extract_fields(y, s.time_zone)
+    let has_date = e.year != DTF_NUM_UNSET || e.month != DTF_MONTH_UNSET || e.day != DTF_NUM_UNSET
+    let same_day = fx.year == fy.year && fx.month == fy.month && fx.day == fy.day
+    if !(same_day && has_date) && e.month != DTF_MONTH_SHORT && e.month != DTF_MONTH_LONG { return r }
+    if fx.year != fy.year { return r }
+
+    let n = if r.start.parts.len() < r.end.parts.len() { r.start.parts.len() } else { r.end.parts.len() }
+    let first_diff: Option<u64> = .None
+    let after_diff: u64 = 0
+    for i in 0..n {
+        if !dtf_part_equal(r.start, r.end, i) {
+            if first_diff.is_none() { first_diff = .Some(i) }
+            after_diff = i + 1
+        }
+    }
+    if first_diff.is_none() && !dtf_part_equal(r.start, r.end, 0) { after_diff = 1 }
+    if fx.month == fy.month { r.prefix_len = first_diff ?? 0 }
+    let i = after_diff
+    while i < n && dtf_part_equal(r.start, r.end, i) {
+        r.suffix_len += 1
+        i += 1
+    }
+    r
+}
+
+const DTF_RANGE_SEPARATOR: str = " – "
+
+fn js_datetimeformat_format_range(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let r = dtf_format_range(mut cx, this, args)?
+    if r.same { return dtf_format_result(mut cx, r.start) }
+    let t: str = ""
+    if r.prefix_len == 0 && r.suffix_len == 0 {
+        t = dtf_text(r.start.db, 0, r.start.db.len())
+        t.push(DTF_RANGE_SEPARATOR)
+        t.push(dtf_text(r.end.db, 0, r.end.db.len()))
+    } else {
+        for i in 0..r.start.parts.len() - r.suffix_len { t.push(dtf_part_text(r.start, i)) }
+        t.push(DTF_RANGE_SEPARATOR)
+        for i in r.prefix_len..r.end.parts.len() { t.push(dtf_part_text(r.end, i)) }
+    }
+    cx.str(t)
+}
+
+fn js_datetimeformat_format_range_to_parts(mut cx: js.Rt, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    let r = dtf_format_range(mut cx, this, args)?
+    let arr = js.js_new_array(mut cx)
+    let start_len = r.start.parts.len()
+    if r.same {
+        let _ = dtf_push_parts(mut cx, arr, 0, r.start, 0, start_len, "shared")?
+        return arr
+    }
+    let end_len = r.end.parts.len()
+    let k = dtf_push_parts(mut cx, arr, 0, r.start, 0, r.prefix_len, "shared")?
+    k = dtf_push_parts(mut cx, arr, k, r.start, r.prefix_len, start_len - r.suffix_len, "startRange")?
+    dtf_push_part(mut cx, arr, k, "literal", DTF_RANGE_SEPARATOR, "shared")?
+    k = dtf_push_parts(mut cx, arr, k + 1, r.end, r.prefix_len, end_len - r.suffix_len, "endRange")?
+    let _ = dtf_push_parts(mut cx, arr, k, r.end, end_len - r.suffix_len, end_len, "shared")?
+    arr
+}
+
+fn js_datetimeformat_resolved_options(mut cx: js.Rt, this: js.Val) -> js.Val needs { js.Host } fails { js.Throw } {
+    let v = dtf_this(mut cx, this)?
+    let s = dtf_data(mut cx, v.payload())
+    let obj = js.js_new_object(mut cx)
+    define_str_field(mut cx, obj, "locale", s.locale)?
+    define_str_field(mut cx, obj, "calendar", temporal.ti_calendar_enum_to_string(s.calendar))?
+    define_str_field(mut cx, obj, "numberingSystem", js_intl_numbering_system_to_string(s.numbering_system))?
+    define_str_field(mut cx, obj, "timeZone", s.time_zone)?
+    if s.hour != DTF_NUM_UNSET || s.time_style != DTF_STYLE_UNSET {
+        if s.has_hour_cycle { define_option(mut cx, obj, "hourCycle", DTF_HOURCYCLE_NAMES, s.hour_cycle)? }
+        define_field(mut cx, obj, "hour12", js.mk_bool(s.hour_cycle == DTF_HOURCYCLE_H11 || s.hour_cycle == DTF_HOURCYCLE_H12))?
+    }
+    define_option(mut cx, obj, "weekday", DTF_TEXT_NAMES, s.weekday)?
+    define_option(mut cx, obj, "era", DTF_TEXT_NAMES, s.era)?
+    define_option(mut cx, obj, "year", DTF_NUM_NAMES, s.year)?
+    define_option(mut cx, obj, "month", DTF_MONTH_NAMES, s.month)?
+    define_option(mut cx, obj, "day", DTF_NUM_NAMES, s.day)?
+    define_option(mut cx, obj, "dayPeriod", DTF_TEXT_NAMES, s.day_period)?
+    define_option(mut cx, obj, "hour", DTF_NUM_NAMES, s.hour)?
+    define_option(mut cx, obj, "minute", DTF_NUM_NAMES, s.minute)?
+    define_option(mut cx, obj, "second", DTF_NUM_NAMES, s.second)?
+    if s.fractional_second_digits != 0 { define_field(mut cx, obj, "fractionalSecondDigits", js.mk_int(s.fractional_second_digits))? }
+    define_option(mut cx, obj, "timeZoneName", DTF_TIMEZONENAME_NAMES, s.time_zone_name)?
+    define_option(mut cx, obj, "dateStyle", DTF_STYLE_NAMES, s.date_style)?
+    define_option(mut cx, obj, "timeStyle", DTF_STYLE_NAMES, s.time_style)?
+    obj
+}
+/// Defines a property with the name of an option value, unless the option is not set.
+fn define_option(mut cx: js.Rt, obj: js.Val, name: str, names: [str], i: i32) needs { js.Host } fails { js.Throw } {
+    if i.to_u64() < names.len() { define_str_field(mut cx, obj, name, names[i.to_u64()])? }
+}
+
+const JS_DATETIMEFORMAT_PROTO_FUNCS: [js.Def; 6] = [
+    js.Def { name: "[Symbol.toStringTag]", kind: js.DEF_STR, flags: js.PF_CONFIGURABLE, s: "Intl.DateTimeFormat" },
+    js.Def { name: "format", kind: js.DEF_GETSET, flags: js.PF_CONFIGURABLE, id: ID_DATETIMEFORMAT | 2 },
+    js.Def { name: "formatToParts", len: 1, id: ID_DATETIMEFORMAT | 3 },
+    js.Def { name: "formatRange", len: 2, id: ID_DATETIMEFORMAT | 4 },
+    js.Def { name: "formatRangeToParts", len: 2, id: ID_DATETIMEFORMAT | 5 },
+    js.Def { name: "resolvedOptions", id: ID_DATETIMEFORMAT | 6 },
+]
+const JS_DATETIMEFORMAT_STATIC_FUNCS: [js.Def; 1] = [
+    js.Def { name: "supportedLocalesOf", len: 1, id: ID_DATETIMEFORMAT | 7 },
+]
+
+pub fn datetimeformat_call(mut cx: js.Rt, i: u32, this: js.Val, args: js.Args) -> js.Val needs { js.Host } fails { js.Throw } {
+    match i {
+        0 => js_datetimeformat_constructor(mut cx, args.func, this, cx.arg(args, 0), cx.arg(args, 1), !args.nt.is_undef())?,
+        1 => js_datetimeformat_bound_format(mut cx, args)?,
+        2 => js_datetimeformat_get_format(mut cx, this)?,
+        3 => js_datetimeformat_format_to_parts(mut cx, this, args)?,
+        4 => js_datetimeformat_format_range(mut cx, this, args)?,
+        5 => js_datetimeformat_format_range_to_parts(mut cx, this, args)?,
+        6 => js_datetimeformat_resolved_options(mut cx, this)?,
+        7 => js_intl_supported_locales_of(mut cx, this, args)?,
+        _ => { fail unknown_function(mut cx) },
+    }
+}
+
+pub fn js_add_datetimeformat(mut cx: js.Rt, intl_obj: js.Val) {
+    // CF_FUNC, so that a plain call gets its `this`.
+    js_intl_new_constructor(mut cx, intl_obj, JS_INTL_CTOR_DATETIMEFORMAT, CL_INTL_DATETIMEFORMAT, "DateTimeFormat", ID_DATETIMEFORMAT, 0, js.CF_FUNC, 0, JS_DATETIMEFORMAT_STATIC_FUNCS, JS_DATETIMEFORMAT_PROTO_FUNCS)
+    let _ = js.js_set_constructor_bit(mut cx, js_get_context_value(cx, JS_INTL_CTOR_DATETIMEFORMAT), true)
+}
+
+/// Formats a date with a new DateTimeFormat made from `args`: locales and options.
+pub fn js_datetimeformat_format_date(mut cx: js.Rt, date_val: js.Val, args: [js.Val]) -> js.Val needs { js.Host } fails { js.Throw } {
+    let ctor = js_get_context_value(cx, JS_INTL_CTOR_DATETIMEFORMAT)
+    if ctor.is_undef() { fail cx.type_error("DateTimeFormat not available") }
+    let locales = if args.len() > 0 { args[0] } else { js.UNDEFINED }
+    let options = if args.len() > 1 { args[1] } else { js.UNDEFINED }
+    let obj = js_datetimeformat_constructor(mut cx, ctor, ctor, locales, options, true)?
+    let func = js.js_get_property_str(mut cx, obj, "format")?
+    js.js_call(mut cx, func, obj, [date_val])?
+}
