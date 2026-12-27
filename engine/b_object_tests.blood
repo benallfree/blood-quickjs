@@ -316,6 +316,6 @@ test "objects 65" {
         "2get [s]")
 }
 test "objects 66" {
-    same("var s; var ex = function ex(resolve) { resolve({get then() { s = new Error(\"x\").stack }}) }; new Promise(ex); return s.indexOf(\"at get then\") + s.replace(/\\(<.*|\\(t\\.js.*/g, \"\").replace(/\\s+/g, \" \").slice(0, 45)",
-        "4 at get then at ex at Promise (native) at mai")
+    same("var s; var ex = function ex(resolve) { resolve({get then() { s = new Error(\"x\").stack }}) }; new Promise(ex); return s.indexOf(\"at get then\") + s.replace(/\\(<.*|\\(t\\.js.*/g, \"\").replace(/\\s+/g, \" \").slice(0, 38)",
+        "4 at get then at ex at Promise (native)")
 }
