@@ -119,6 +119,7 @@ fn gc_mark_roots(mut cx: Rt) {
     }
     gc_mark_jobs(mut cx)
     gc_mark_embed(mut cx)
+    gc_mark_lanes(mut cx)
     for m in 1..cx.modules.len() { gc_mark_module(mut cx, m.to_u32()) }
     buffer_mark_roots(mut cx)
     for r in 1..cx.realms.len() {
@@ -250,6 +251,7 @@ fn gc_sweep(mut cx: Rt) {
     live += gc_sweep_async(mut cx)
     live += gc_map_bytes(cx)
     live += gc_embed_bytes(cx)
+    live += gc_lanes_bytes(cx)
     live += gc_job_bytes(cx)
     live += gc_table_bytes(cx)
     let unlinked = false
