@@ -2,7 +2,19 @@
 
 [QuickJS](https://bellard.org/quickjs/) by Fabrice Bellard and Charlie Gordon, ported to [Blood](https://github.com/anomalyco/blood), as the package `quickjs` for Blood 0.0.25. The engine has no access to files, the network or the clock. What it needs from outside, such as output and modules, it asks the program for through the service `quickjs.Host`.
 
-## Use
+## Install
+
+### Command line
+
+```bash
+blood pkg add github:benallfree/blood-quickjs@v0.2.0 --name quickjs
+```
+
+This adds the package to `package.blood` and records the exact commit in `package.lock`.
+
+### By hand
+
+Add this to `package.blood`:
 
 ```blood
 deps: [
@@ -10,12 +22,15 @@ deps: [
         name: "quickjs"
         source: .Git {
             url: "https://github.com/benallfree/blood-quickjs.git"
-            rev: "COMMIT"
+            tag: "v0.2.0"
         }
-        caps: []
     }
 ]
 ```
+
+Then run `blood pkg lock`.
+
+## Use
 
 ```blood
 provide { quickjs.Host.Null } {
