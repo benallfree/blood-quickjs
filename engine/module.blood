@@ -101,9 +101,14 @@ priv fn js_find_loaded_module_by_name(cx: Rt, name: u32) -> u32 {
     0
 }
 
+priv fn module_named(mut cx: Rt, base: str, name: str) -> str needs { Host } fails { Throw } {
+    if Host.module_find(mut cx, base, name)? is .Some(n) { return n }
+    Host.module_name(base, name) catch { NoModule {} => { fail cx.reference_error("could not load module '$name'") } }
+}
+
 /// Finds or loads the module `name` imported from `base`.
 priv fn js_host_resolve_imported_module(mut cx: Rt, base: str, name: str, attributes: Val) -> u32 needs { Host } fails { Throw } {
-    let cname = Host.module_name(base, name) catch { NoModule {} => { fail cx.reference_error("could not load module '$name'") } }
+    let cname = module_named(mut cx, base, name)?
     let module_name = cx.atom(cname)
     let m = js_find_loaded_module(mut cx, module_name, attributes)
     if m != 0 { return m }
@@ -129,15 +134,26 @@ priv fn js_module_loader(mut cx: Rt, cname: str, attributes: Val) -> u32 needs {
         let v = js_new_uint8_array_copy2(mut cx, b, true)?
         return data_module(mut cx, cname, v)?
     }
+    if type == "" {
+        if Host.module_load(mut cx, cname)? is .Some(text) {
+            // Its scripts may have imported it.
+            let name = cx.atom(cname)
+            let had = js_find_loaded_module(mut cx, name, attributes)
+            return if had != 0 { had } else { source_module(mut cx, text, cname)? }
+        }
+    }
     let src = Host.module_source(cname) catch { NoModule {} => { fail cx.reference_error("could not load module filename '$cname'") } }
     if type == "" && !cname.ends_with(".json") {
-        let v = js_eval(mut cx, src, cname, EVAL_TYPE_MODULE | EVAL_COMPILE_ONLY)?
-        let m = v.payload()
-        js_module_set_import_meta(mut cx, m, false)
-        return m
+        return source_module(mut cx, src, cname)?
     }
     let val = if type == "text" { cx.str(src) } else { js_parse_json2(mut cx, src, cname, type == "json5")? }
     data_module(mut cx, cname, val)?
+}
+
+priv fn source_module(mut cx: Rt, src: str, cname: str) -> u32 needs { Host } fails { Throw } {
+    let m = js_eval(mut cx, src, cname, EVAL_TYPE_MODULE | EVAL_COMPILE_ONLY)?.payload()
+    js_module_set_import_meta(mut cx, m, false)?
+    m
 }
 
 /// A module that exports `val` as "default".
@@ -149,7 +165,7 @@ priv fn data_module(mut cx: Rt, cname: str, val: Val) -> u32 needs { Host } fail
 }
 
 /// Sets `import.meta.url` and `import.meta.main`.
-pub fn js_module_set_import_meta(mut cx: Rt, m: u32, is_main: bool) needs { Host } {
+pub fn js_module_set_import_meta(mut cx: Rt, m: u32, is_main: bool) needs { Host } fails { Throw } {
     let name = cx.atom_text(cx.modules[m].name)
     let url = Host.module_url(name)
     let meta = js_get_import_meta(mut cx, m)
@@ -158,6 +174,7 @@ pub fn js_module_set_import_meta(mut cx: Rt, m: u32, is_main: bool) needs { Host
     let a_main = cx.atom("main")
     add_property(mut cx, meta.obj(), a_url, PF_C_W_E, u)
     add_property(mut cx, meta.obj(), a_main, PF_C_W_E, mk_bool(is_main))
+    Host.module_meta(mut cx, name, meta)?
 }
 
 /// Only the attribute `type` is supported.
@@ -603,6 +620,16 @@ priv fn js_load_module_fulfilled(mut cx: Rt, args: Args) needs { Host } fails { 
 }
 
 priv fn js_load_module_start(mut cx: Rt, basename: str, filename: str, attributes: Val) -> (u32, Val) needs { Host } fails { Throw } {
+    // One that has run, at least up to its first top-level `await`, has nothing left to do here.
+    let name = cx.atom(module_named(mut cx, basename, filename)?)
+    let had = js_find_loaded_module(mut cx, name, attributes)
+    let ran = had != 0 && cx.modules[had].status >= MS_EVALUATING_ASYNC
+    if !ran { Host.module_begin(mut cx)? }
+    let r = try js_load_module_run(mut cx, basename, filename, attributes)
+    if !ran { Host.module_end(mut cx) }
+    r?
+}
+priv fn js_load_module_run(mut cx: Rt, basename: str, filename: str, attributes: Val) -> (u32, Val) needs { Host } fails { Throw } {
     let m = js_host_resolve_imported_module(mut cx, basename, filename, attributes)?
     js_resolve_module(mut cx, m)?
     (m, js_eval_function(mut cx, mk_cell(CELL_MODULE, m))?)

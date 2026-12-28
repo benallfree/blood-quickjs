@@ -41,6 +41,17 @@ pub service Host {
     fn module_bytes(name: str) -> Vec<u8> fails { NoModule } { std.bytes.of_str(Host.module_source(name)?) }
     /// `import.meta.url` of a module, by canonical name.
     fn module_url(name: str) -> str { if name.contains(":") { name.clone() } else { "file://$name" } }
+    /// For a host that finds modules with its own scripts: `module_name` with the engine. None: ask `module_name`.
+    fn module_find(mut _cx: Rt, _base: str, _name: str) -> Option<str> fails { Throw } { .None }
+    /// `module_source` with the engine, whatever the name ends in. It may run scripts, which may import the module
+    /// too. None: ask `module_source`.
+    fn module_load(mut _cx: Rt, _name: str) -> Option<str> fails { Throw } { .None }
+    /// Adds the host's own members to `import.meta`.
+    fn module_meta(mut _cx: Rt, _name: str, _meta: Val) fails { Throw } {}
+    /// Before and after modules load and run. Where scripts of several callers take turns, the host lets one at a time
+    /// through: a module that another caller still runs would count as part of a circle.
+    fn module_begin(mut _cx: Rt) fails { Throw } {}
+    fn module_end(mut _cx: Rt) {}
     /// Blocks for `Atomics.wait` and similar.
     fn sleep_ns(ns: u64)
     /// Memory shared between threads: `SharedMemory.request`. 0, the default: a SharedArrayBuffer

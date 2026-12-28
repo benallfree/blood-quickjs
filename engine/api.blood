@@ -127,7 +127,7 @@ pub fn js_eval_start(mut cx: Rt, src: str, filename: str) -> Outcome needs { Hos
 /// throws.
 pub fn js_eval_module(mut cx: Rt, src: str, filename: str) -> Val needs { Host } fails { Throw } {
     let m = js_eval(mut cx, src, filename, EVAL_TYPE_MODULE | EVAL_COMPILE_ONLY)?
-    js_module_set_import_meta(mut cx, m.payload(), true)
+    js_module_set_import_meta(mut cx, m.payload(), true)?
     js_eval_function(mut cx, m)?
 }
 /// Loads and runs a module through `Host.module_name` and `Host.module_source`. The result is a
