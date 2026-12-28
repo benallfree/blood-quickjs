@@ -7,7 +7,7 @@
 ### Command line
 
 ```bash
-blood pkg add github:benallfree/blood-quickjs@v0.2.0 --name quickjs
+blood pkg add github:bloodhq/quickjs@v0.2.0
 ```
 
 This adds the package to `package.blood` and records the exact commit in `package.lock`.
@@ -21,7 +21,7 @@ deps: [
     Dep {
         name: "quickjs"
         source: .Git {
-            url: "https://github.com/benallfree/blood-quickjs.git"
+            url: "https://github.com/bloodhq/quickjs.git"
             tag: "v0.2.0"
         }
     }
