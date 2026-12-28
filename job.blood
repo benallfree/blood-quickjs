@@ -1,0 +1,77 @@
+namespace js
+
+/// A queued call of a native function.
+pub struct Job {
+    pub id: u32 = 0
+    pub realm: u32 = 0
+    pub n: u32 = 0
+    pub args: [Val; 5] = [UNDEFINED; 5]
+}
+/// The most arguments that a job has.
+const JOB_ARGS: u64 = 5
+/// Pending jobs: `run` from `head` on, then `queue`.
+pub struct JobExt {
+    pub run: Vec<Job> = []
+    pub head: u64 = 0
+    pub queue: Vec<Job> = []
+}
+
+/// Queues a call of the native function `id` with `args`, in the current realm.
+pub fn js_enqueue_job(mut cx: Rt, id: u32, args: [Val]) {
+    let v: [Val; 5] = [UNDEFINED; 5]
+    for i in 0..args.len() { v[i] = args[i] }
+    cx.alloc += JOB_BYTES
+    let realm = cx.realm
+    cx.ext.job.queue.push(Job { id, realm, n: args.len().to_u32(), args: v })
+}
+/// Number of jobs waiting to run.
+pub fn js_pending_job_count(cx: Rt) -> u64 { cx.ext.job.run.len() - cx.ext.job.head + cx.ext.job.queue.len() }
+pub fn js_is_job_pending(cx: Rt) -> bool { js_pending_job_count(cx) > 0 }
+
+/// Runs the next pending job. False: there was none. An exception is the job's own; the jobs
+/// after it can still run.
+pub fn js_execute_pending_job(mut cx: Rt) -> bool needs { Host } fails { Throw } {
+    if cx.ext.job.head == cx.ext.job.run.len() {
+        if cx.ext.job.queue.len() == 0 { return false }
+        // The two change places, to use their buffers again.
+        let old = std.mem.take(mut cx.ext.job.run)
+        old.clear()
+        if old.cap() > 1024 { old = [] }
+        cx.ext.job.run = std.mem.replace(mut cx.ext.job.queue, move old)
+        cx.ext.job.head = 0
+    }
+    let at = cx.ext.job.head
+    let n = cx.ext.job.run[at].n
+    cx.need_stack(n + 16)?
+    let id = cx.ext.job.run[at].id
+    let sp = cx.sp
+    let pc = cx.pc
+    let realm = cx.realm
+    let m = cx.mark()
+    for i in 0..n { cx.stack[sp + i] = cx.ext.job.run[at].args[i] }
+    cx.sp = sp + n
+    cx.realm = cx.ext.job.run[at].realm
+    cx.ext.job.head = at + 1
+    let r = try native_dispatch(mut cx, id, UNDEFINED, Args { base: sp, n })
+    cx.release(m)
+    cx.sp = sp
+    cx.pc = pc
+    cx.realm = realm
+    if r is .Err(_) { fail Throw {} }
+    true
+}
+
+const JOB_BYTES: u64 = 56
+
+fn gc_mark_jobs(mut cx: Rt) {
+    for i in cx.ext.job.head..cx.ext.job.run.len() {
+        for k in 0..JOB_ARGS { gc_mark(mut cx, cx.ext.job.run[i].args[k]) }
+    }
+    for i in 0..cx.ext.job.queue.len() {
+        for k in 0..JOB_ARGS { gc_mark(mut cx, cx.ext.job.queue[i].args[k]) }
+    }
+}
+/// Bytes held by the pending jobs. A job that has run keeps its place until its batch is done.
+fn gc_job_bytes(cx: Rt) -> u64 {
+    (cx.ext.job.run.cap() + cx.ext.job.queue.cap()) * JOB_BYTES
+}
