@@ -69,8 +69,10 @@ pub fn js_compile_regexp(mut cx: Rt, pattern: Val, flags: Val) -> Val fails { Th
 }
 
 /// For loops in native code that can go on for long: stops the program when its time is up or
-/// when it holds more memory than it may, `extra` bytes included.
+/// when it holds more memory than it may, `extra` bytes included. Filling those takes time too.
 pub fn js_poll_native(mut cx: Rt, extra: u64) needs { Host } fails { Throw } {
+    let work = extra / 256
+    cx.ticks = if cx.ticks.to_u64() > work + 1 { cx.ticks - work.to_u32() } else { 1 }
     js_poll_interrupts(mut cx)?
     js_check_memory(mut cx, extra)?
 }

@@ -221,6 +221,8 @@ pub fn js_check_memory(mut cx: Rt, extra: u64) fails { Throw } {
     // collection.
     if cx.oom_skip == 0 && extra <= cx.mem_limit {
         js_run_gc(mut cx)
+        // That took long: a program that goes on at its limit has to look at the clock often.
+        cx.ticks = 1
         if cx.live_bytes + extra <= cx.mem_limit { return }
         if cx.oom_wait < 1000 { cx.oom_wait = cx.oom_wait * 2 + 1 }
         cx.oom_skip = cx.oom_wait
