@@ -81,3 +81,25 @@ test "jobs of one context" {
         assert js_job_contexts(cx).len() == 1
     }
 }
+
+test "stopped calls go on only for others" {
+    provide { Leaving } {
+        let cx = js_new_engine(Limits {})
+        js_set_context(mut cx, mk_int(1))
+        let _ = js_eval(mut cx, "globalThis.log = ''; let go; const p = new Promise(r => { go = r }); globalThis.shared = (async () => { await p; log += 'a'; await 0; log += 'b'; return 'c' })(); (async () => { await p; log += 'never' })(); 0", "a.js", 0)?
+        js_stop_context(mut cx, mk_int(1))
+        js_set_context(mut cx, mk_int(2))
+        let _ = js_eval(mut cx, "go(); 0", "a.js", 0)?
+        js_sort_stopped(mut cx)
+        assert !js_is_job_pending(cx)
+        // Another one waits for it now, through a promise of all.
+        js_set_context(mut cx, mk_int(3))
+        let _ = js_eval(mut cx, "(async () => { const all = await Promise.all([shared, 1]); log += all[0] })(); 0", "a.js", 0)?
+        loop {
+            js_sort_stopped(mut cx)
+            if !js_execute_job_in(mut cx, 0.0, 9.0)? { break }
+        }
+        let v = js_eval(mut cx, "log", "a.js", 0)?
+        assert js_to_text(mut cx, v)? == "abc"
+    }
+}

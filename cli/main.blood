@@ -166,7 +166,7 @@ priv fn eval_wait(mut cx: js.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink,
         return
     }
     let m = eval_bytes(mut cx, src, filename, flags | js.EVAL_COMPILE_ONLY)?
-    js.js_module_set_import_meta(mut cx, m.payload(), true)
+    js.js_module_set_import_meta(mut cx, m.payload(), true)?
     let p = js.js_eval_function(mut cx, m)?
     let _ = js_std_await(mut cx, st, link, p)?
 }
