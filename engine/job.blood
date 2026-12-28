@@ -20,6 +20,12 @@ pub struct JobExt {
     /// See stopped.blood.
     pub stopped: Vec<Val> = []
     pub parked: Vec<Job> = []
+    /// Up to where [[js_sort_stopped]] has seen `run` and `queue`.
+    run_seen: u64 = 0
+    queue_seen: u64 = 0
+    /// How often something began to wait for a promise, and how often it had when `parked` was looked through.
+    pub waits: u64 = 0
+    parked_seen: u64 = 0
 }
 
 /// Queues a call of the native function `id` with `args`, in the current realm and context.
@@ -61,23 +67,42 @@ pub fn js_execute_job_in(mut cx: Rt, low: f64, high: f64) -> bool needs { Host }
         let k: u64 = 0
         while k < cx.ext.job.queue.len() && !is_between(cx.ext.job.queue[k].context, low, high) { k += 1 }
         if k == cx.ext.job.queue.len() { return false }
-        let j = cx.ext.job.queue.remove(k) ?? Job {}
-        // In front, where the next one is taken from.
-        if from > 0 {
-            cx.ext.job.head = from - 1
-            cx.ext.job.run[from - 1] = j
-        } else { let _ = try cx.ext.job.run.insert(0, j) }
-    } else {
-        while at > from {
-            let j = cx.ext.job.run[at - 1]
-            cx.ext.job.run[at - 1] = cx.ext.job.run[at]
-            cx.ext.job.run[at] = j
-            at -= 1
-        }
+        k += ran - from
+        take_queue(mut cx)
+        from = cx.ext.job.head
+        at = from + k
+    }
+    // In front, where the next one is taken from.
+    if at >= cx.ext.job.run_seen { cx.ext.job.run_seen = std.num.min(cx.ext.job.run_seen, from) }
+    while at > from {
+        let j = cx.ext.job.run[at - 1]
+        cx.ext.job.run[at - 1] = cx.ext.job.run[at]
+        cx.ext.job.run[at] = j
+        at -= 1
     }
     let context = js_next_job_context(cx) ?? UNDEFINED
     js_set_context(mut cx, context)
     js_execute_pending_job(mut cx)?
+}
+/// Moves the jobs of `queue` behind those of `run`.
+fn take_queue(mut cx: Rt) {
+    if cx.ext.job.head == cx.ext.job.run.len() {
+        // The two change places, to use their buffers again.
+        let old = std.mem.take(mut cx.ext.job.run)
+        old.clear()
+        if old.cap() > 1024 { old = [] }
+        cx.ext.job.run = std.mem.replace(mut cx.ext.job.queue, move old)
+        cx.ext.job.run_seen = cx.ext.job.queue_seen
+    } else {
+        let left: Vec<Job> = []
+        for i in cx.ext.job.head..cx.ext.job.run.len() { left.push(cx.ext.job.run[i].clone()) }
+        cx.ext.job.run_seen = if cx.ext.job.run_seen == cx.ext.job.run.len() { left.len() + cx.ext.job.queue_seen } else { cx.ext.job.run_seen - std.num.min(cx.ext.job.head, cx.ext.job.run_seen) }
+        for i in 0..cx.ext.job.queue.len() { left.push(cx.ext.job.queue[i].clone()) }
+        cx.ext.job.queue.clear()
+        cx.ext.job.run = move left
+    }
+    cx.ext.job.head = 0
+    cx.ext.job.queue_seen = 0
 }
 priv fn is_between(v: Val, low: f64, high: f64) -> bool { v.is_number() && v.num() >= low && v.num() < high }
 /// Number of jobs waiting to run.
@@ -89,12 +114,7 @@ pub fn js_is_job_pending(cx: Rt) -> bool { js_pending_job_count(cx) > 0 }
 pub fn js_execute_pending_job(mut cx: Rt) -> bool needs { Host } fails { Throw } {
     if cx.ext.job.head == cx.ext.job.run.len() {
         if cx.ext.job.queue.len() == 0 { return false }
-        // The two change places, to use their buffers again.
-        let old = std.mem.take(mut cx.ext.job.run)
-        old.clear()
-        if old.cap() > 1024 { old = [] }
-        cx.ext.job.run = std.mem.replace(mut cx.ext.job.queue, move old)
-        cx.ext.job.head = 0
+        take_queue(mut cx)
     }
     let at = cx.ext.job.head
     let n = cx.ext.job.run[at].n
