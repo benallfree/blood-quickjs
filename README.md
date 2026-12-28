@@ -32,14 +32,16 @@ provide { quickjs.Host.Null } {
 
 ## What is in this repository
 
-The engine is the package at the top, so that other projects can name this repository as its source. The folders are packages of their own, and a project that depends on `quickjs` doesn't build them:
+The engine is the package at the top, so that other projects can name this repository as its source. A project that depends on `quickjs` builds only this package. These folders are packages of their own:
 
-- `ext/`: Temporal and Intl, the package `quickjs_ext`.
+- `ext/`: Temporal and Intl, the package `quickjs_ext`. Blood 0.0.25 refuses it as a `.Git` dependency, because the engine it needs is not in a subfolder of this repository.
 - `cli/`: the `qjs` command, with the `std` and `os` modules.
 - `embed/`: an example of a program that embeds the engine.
 - `test262/`: runs the ECMAScript conformance tests.
-- `fuzz/` and `bcdump/`: programs that compare the engine with the C build.
-- `tools/`: table generators and test scripts.
+- `bcdump/`: prints the bytecode of a script, to compare it with the C build.
+- `fuzz/`: runs generated scripts with a collection at every step, with small limits, or many times in one runtime.
+
+`tools/` has the table generators and test scripts.
 
 `docs/DESIGN.md` describes the design, `docs/GAPS.md` the known differences from the C engine, and `docs/RESULTS.md` the test and speed results next to it.
 

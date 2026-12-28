@@ -130,7 +130,7 @@ A built-in file `b_x.blood` has
     pub fn b_x_init(mut cx: Rt)
     pub fn b_x_call(mut cx: Rt, i: u32, this: Val, args: Args) -> Val needs { Host } fails { Throw }
 
-`b_x_init` defines the objects in the current realm, `cx.realm`. It cannot fail or run JavaScript. It uses `js_new_cconstructor`, `js_set_property_function_list`, `js_new_object_proto_list`, `js_init_property` and `js_init_getset`. `b_x_call` is one `match` on the index. `js_new_context` in `realm.blood` calls every `b_x_init`, and `native_dispatch` every `b_x_call`: a file that does not exist yet has empty ones in `stubs_objects.blood`. Write the file and delete its stubs; nothing else changes.
+`b_x_init` defines the objects in the current realm, `cx.realm`. It cannot fail or run JavaScript. It uses `js_new_cconstructor`, `js_set_property_function_list`, `js_new_object_proto_list`, `js_init_property` and `js_init_getset`. `b_x_call` is one `match` on the index. `js_new_context` in `realm.blood` calls every `b_x_init`, and `native_dispatch` every `b_x_call`: a new file is added in both places.
 
 `js_init_property` adds or replaces a property without checks, for objects that native code has just made. `js_define_property_value` is the checked one. A property of the global object is always a variable reference (`PF_VARREF`): never `add_property` a plain value to it.
 

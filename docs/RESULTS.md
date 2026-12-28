@@ -13,6 +13,8 @@ test262 at the revision QuickJS pins, `test262.conf` of QuickJS, strict and non-
 
 At 27beccd the same 33 tests fail in both engines.
 
+2026-12-28, at 0773015, after the engine moved to the top of the repository: a part of test262 in the default mode, `language`, `annexB`, `intl402/NumberFormat` and from `built-ins` `Array`, `Atomics`, `Date`, `Object`, `Promise`, `Proxy`, `RegExp`, `String`, `Temporal/PlainDate` and `TypedArray`. The same 11 tests fail in both engines.
+
 At 5f659a9, the 33 tests that fail in C fail here too, and one more: `import-bytes/bytes-from-png.js`.
 
 At 9384803, every test that fails in C fails here too (33), and 113 more: 112 Atomics tests that need several threads (`$262.agent`), and `import-bytes/bytes-from-png.js` (a module that is not UTF-8). Both counts leave out the same 45 excluded and 654 skipped tests.
