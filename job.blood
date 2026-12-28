@@ -131,3 +131,9 @@ fn gc_mark_jobs(mut cx: Rt) {
 fn gc_job_bytes(cx: Rt) -> u64 {
     (cx.ext.job.run.cap() + cx.ext.job.queue.cap()) * JOB_BYTES
 }
+/// The context of the job that [[js_execute_job_in]] runs next.
+pub fn js_next_context_in(cx: Rt, low: f64, high: f64) -> Option<Val> {
+    for i in cx.ext.job.head..cx.ext.job.run.len() { if is_between(cx.ext.job.run[i].context, low, high) { return .Some(cx.ext.job.run[i].context) } }
+    for i in 0..cx.ext.job.queue.len() { if is_between(cx.ext.job.queue[i].context, low, high) { return .Some(cx.ext.job.queue[i].context) } }
+    .None
+}
