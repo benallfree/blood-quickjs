@@ -40,6 +40,43 @@ pub fn js_next_job_context(cx: Rt) -> Option<Val> {
     if cx.ext.job.head < cx.ext.job.run.len() { return .Some(cx.ext.job.run[cx.ext.job.head].context) }
     if cx.ext.job.queue.len() > 0 { .Some(cx.ext.job.queue[0].context) } else { .None }
 }
+/// The contexts of the pending jobs, each once.
+pub fn js_job_contexts(cx: Rt) -> Vec<Val> {
+    let out: Vec<Val> = []
+    for i in cx.ext.job.head..cx.ext.job.run.len() { if !out.contains(cx.ext.job.run[i].context) { out.push(cx.ext.job.run[i].context) } }
+    for i in 0..cx.ext.job.queue.len() { if !out.contains(cx.ext.job.queue[i].context) { out.push(cx.ext.job.queue[i].context) } }
+    out
+}
+/// Runs the next pending job whose context is a number from `low` up to and without `high`, before older ones of
+/// others, in its context. False: there was none.
+pub fn js_execute_job_in(mut cx: Rt, low: f64, high: f64) -> bool needs { Host } fails { Throw } {
+    let from = cx.ext.job.head
+    let ran = cx.ext.job.run.len()
+    let at = from
+    while at < ran && !is_between(cx.ext.job.run[at].context, low, high) { at += 1 }
+    if at == ran {
+        let k: u64 = 0
+        while k < cx.ext.job.queue.len() && !is_between(cx.ext.job.queue[k].context, low, high) { k += 1 }
+        if k == cx.ext.job.queue.len() { return false }
+        let j = cx.ext.job.queue.remove(k) ?? Job {}
+        // In front, where the next one is taken from.
+        if from > 0 {
+            cx.ext.job.head = from - 1
+            cx.ext.job.run[from - 1] = j
+        } else { let _ = try cx.ext.job.run.insert(0, j) }
+    } else {
+        while at > from {
+            let j = cx.ext.job.run[at - 1]
+            cx.ext.job.run[at - 1] = cx.ext.job.run[at]
+            cx.ext.job.run[at] = j
+            at -= 1
+        }
+    }
+    let context = js_next_job_context(cx) ?? UNDEFINED
+    js_set_context(mut cx, context)
+    js_execute_pending_job(mut cx)?
+}
+priv fn is_between(v: Val, low: f64, high: f64) -> bool { v.is_number() && v.num() >= low && v.num() < high }
 /// Number of jobs waiting to run.
 pub fn js_pending_job_count(cx: Rt) -> u64 { cx.ext.job.run.len() - cx.ext.job.head + cx.ext.job.queue.len() }
 pub fn js_is_job_pending(cx: Rt) -> bool { js_pending_job_count(cx) > 0 }
