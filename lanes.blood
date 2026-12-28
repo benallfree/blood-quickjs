@@ -22,6 +22,7 @@ struct Lane {
     entry_async: bool = false
     pending: u32 = 0
     leaving: u32 = 0
+    context: Val = UNDEFINED
 }
 
 pub struct LanesExt {
@@ -42,7 +43,7 @@ pub fn js_leave(mut cx: Rt) -> u32 {
         stack: std.mem.replace(mut cx.stack, move fresh), frames: std.mem.take(mut cx.frames), tmp: std.mem.take(mut cx.tmp)
         sp: cx.sp, pc: cx.pc, realm: cx.realm, exc: cx.exc, exc_uncatchable: cx.exc_uncatchable, iter_done: cx.iter_done, depth: cx.depth
         ret: cx.ret, ticks: cx.ticks, deadline: cx.deadline, interrupted: cx.interrupted
-        site: cx.ext.embed.site, entry: cx.ext.embed.entry, entry_async: cx.ext.embed.entry_async, pending: cx.ext.embed.pending, leaving: cx.ext.embed.leaving
+        site: cx.ext.embed.site, entry: cx.ext.embed.entry, entry_async: cx.ext.embed.entry_async, pending: cx.ext.embed.pending, leaving: cx.ext.embed.leaving, context: js_context(cx)
     }
     cx.sp = 0
     cx.pc = 0
@@ -59,6 +60,7 @@ pub fn js_leave(mut cx: Rt) -> u32 {
     cx.ext.embed.entry_async = false
     cx.ext.embed.pending = 0
     cx.ext.embed.leaving = 0
+    js_set_context(mut cx, UNDEFINED)
     cx.ext.lanes.count += 1
     if cx.ext.lanes.free.try_pop() is .Some(i) {
         cx.ext.lanes.waiting[i] = move lane
@@ -90,6 +92,7 @@ pub fn js_return(mut cx: Rt, at: u32) {
     cx.ext.embed.entry_async = lane.entry_async
     cx.ext.embed.pending = lane.pending
     cx.ext.embed.leaving = lane.leaving
+    js_set_context(mut cx, lane.context)
     let spare = std.mem.replace(mut cx.stack, std.mem.take(mut lane.stack))
     if cx.ext.lanes.spare.len() < 8 && spare.len() <= 65536 { cx.ext.lanes.spare.push(move spare) }
     cx.frames = std.mem.take(mut lane.frames)
@@ -107,6 +110,7 @@ fn gc_mark_lanes(mut cx: Rt) {
         for k in 0..cx.ext.lanes.waiting[i].frames.len() { gc_mark_frame(mut cx, cx.ext.lanes.waiting[i].frames[k]) }
         gc_mark(mut cx, cx.ext.lanes.waiting[i].exc)
         gc_mark(mut cx, cx.ext.lanes.waiting[i].ret)
+        gc_mark(mut cx, cx.ext.lanes.waiting[i].context)
     }
 }
 fn gc_lanes_bytes(cx: Rt) -> u64 {
