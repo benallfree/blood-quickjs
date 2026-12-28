@@ -28,10 +28,39 @@ provide { quickjs.Host.Null } {
 
 `quickjs.Host.Null` is a host that offers nothing. A program that wants `print`, modules or its own functions provides its own `quickjs.Host`: `host.blood` describes every function of it. `api.blood` and `embed.blood` have the functions for calls, handles, limits, jobs and host objects.
 
+`docs/EMBEDDING.md` explains these functions with examples, and `embed/` is a complete program with tests.
+
+## What is in this repository
+
+The engine is the package at the top, so that other projects can name this repository as its source. The folders are packages of their own, and a project that depends on `quickjs` doesn't build them:
+
+- `ext/`: Temporal and Intl, the package `quickjs_ext`.
+- `cli/`: the `qjs` command, with the `std` and `os` modules.
+- `embed/`: an example of a program that embeds the engine.
+- `test262/`: runs the ECMAScript conformance tests.
+- `fuzz/` and `bcdump/`: programs that compare the engine with the C build.
+- `tools/`: table generators and test scripts.
+
+`docs/DESIGN.md` describes the design, `docs/GAPS.md` the known differences from the C engine, and `docs/RESULTS.md` the test and speed results next to it.
+
+## The `qjs` command
+
+```bash
+blood build qjs.main -o out/qjs
+out/qjs file.js        # run a file
+out/qjs -e 'print(1)'  # run an expression
+out/qjs                # REPL
+out/qjs --help
+```
+
+`qjs --experimental` turns on Temporal and Intl, as in C.
+
 ## Source
 
-The files are generated from the engine of a larger repository that isn't published. The namespace was `js` until version 0.1.0 and is `quickjs` since 0.2.0.
+Ported from QuickJS commit `a62efe500e6c9c59db8448b1c2976c25c8c95316` (version 2026-06-04). No C code is linked in. `tools/fetch_ref.sh` clones it into `ref/`, which is not committed, along with test262 at the revision QuickJS pins.
+
+The namespace was `js` until version 0.1.0 and is `quickjs` since 0.2.0.
 
 ## License
 
-MIT, like QuickJS. See `LICENSE`.
+MIT, like QuickJS. See `LICENSE`. The Unicode tables come from the Unicode Character Database through QuickJS's generated tables (Unicode License).

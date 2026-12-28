@@ -1,0 +1,424 @@
+namespace qjs
+
+// Functions of the `os` module.
+
+/// The result of a system call as a value: minus the error number when it fails.
+priv fn neg(code: i32) -> quickjs.Val { quickjs.mk_int(0 - code) }
+
+fn js_os_open(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.os.FdAtSys } fails { quickjs.Throw } {
+    let a0 = cx.arg(args, 0)
+    let a1 = cx.arg(args, 1)
+    let a2 = cx.arg(args, 2)
+    let filename = to_cstring(mut cx, a0)?
+    let flags = quickjs.js_to_int32(mut cx, a1)?
+    let mode: i32 = 0o666
+    if !a2.is_undef() { mode = quickjs.js_to_int32(mut cx, a2)? }
+    quickjs.mk_int(std.os.FdAtSys.open(full_path(st, filename), flags, (mode & 0xffff).to_u32()) catch { std.os.Errno { code } => 0 - code })
+}
+fn js_os_close(mut cx: quickjs.Rt, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.os.Libc } fails { quickjs.Throw } {
+    let a0 = cx.arg(args, 0)
+    let fd = quickjs.js_to_int32(mut cx, a0)?
+    let e = fd_error(fd)
+    if e == 0 { std.sys.close_raw(fd) }
+    neg(e)
+}
+fn js_os_seek(mut cx: quickjs.Rt, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.os.FdAtSys } fails { quickjs.Throw } {
+    let a0 = cx.arg(args, 0)
+    let a1 = cx.arg(args, 1)
+    let a2 = cx.arg(args, 2)
+    let fd = quickjs.js_to_int32(mut cx, a0)?
+    let pos = quickjs.js_to_int64_ext(mut cx, a1)?
+    let whence = quickjs.js_to_int32(mut cx, a2)?
+    let r = std.os.FdAtSys.lseek(fd, pos, whence) catch { std.os.Errno { code } => 0 - code.to_i64() }
+    if a1.is_bigint() { quickjs.js_new_big_int64(mut cx, r) } else { quickjs.mk_i64(r) }
+}
+fn js_os_read_write(mut cx: quickjs.Rt, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.os.FdAtSys } fails { quickjs.Throw } {
+    let a0 = cx.arg(args, 0)
+    let buf = cx.arg(args, 1)
+    let a2 = cx.arg(args, 2)
+    let a3 = cx.arg(args, 3)
+    let fd = quickjs.js_to_int32(mut cx, a0)?
+    let pos = quickjs.js_to_index(mut cx, a2)?
+    let len = quickjs.js_to_index(mut cx, a3)?
+    if pos + len > quickjs.js_array_buffer_size(mut cx, buf)? { fail cx.range_error("read/write array buffer overflow") }
+    if args.magic != 0 {
+        let b = quickjs.js_array_buffer_get(mut cx, buf, pos, len)?
+        return quickjs.mk_i64(std.os.FdAtSys.write(fd, b) catch { std.os.Errno { code } => 0 - code.to_i64() })
+    }
+    let r = Vec.filled<u8>(len, 0)
+    let n = std.os.FdAtSys.read(fd, mut r) catch { std.os.Errno { code } => { return neg(code) } }
+    quickjs.js_array_buffer_set(mut cx, buf, pos, r.view_of()[0..n.to_u64()])?
+    quickjs.mk_i64(n)
+}
+
+fn js_os_ttygetwinsize(mut cx: quickjs.Rt, link: ThreadLink, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.os.FdAtSys } fails { quickjs.Throw } {
+    let a0 = cx.arg(args, 0)
+    let raw = quickjs.js_to_int32(mut cx, a0)?
+    let r = link.ask(ASK_WINSIZE, raw)
+    if r.ok && r.cols >= 4 && r.rows >= 4 {
+        return quickjs.js_create_array(mut cx, [quickjs.mk_u32(r.cols), quickjs.mk_u32(r.rows)])
+    }
+    quickjs.NULL
+}
+fn js_os_ttysetraw(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.os.FdAtSys } fails { quickjs.Throw } {
+    let a0 = cx.arg(args, 0)
+    let raw = quickjs.js_to_int32(mut cx, a0)?
+    if link.ask(ASK_RAW, raw).mode is .Some(old) {
+        let _ = link.ask(ASK_RESTORE, raw, .Some(tty_mode(old)))
+        st.with { mut h =>
+            if h.old_tty.is_none() { h.old_tty = .Some(old) }
+            h.tty_fd = raw
+        }
+    }
+    quickjs.UNDEFINED
+}
+/// `old` without echo, line editing and input translation; output and signals stay as they are.
+priv fn tty_mode(old: std.sys.TtyMode) -> std.sys.TtyMode {
+    let m = old
+    if std.os.target() is .MacOs {
+        // iflag, oflag, cflag and lflag are 64 bits; then the control characters
+        m.words[0] &= ~0x3ebu64
+        m.words[1] |= 1
+        m.words[2] = (m.words[2] & ~0x1300u64) | 0x300
+        m.words[3] &= ~0x518u64
+        // VMIN 1, VTIME 0
+        m.words[6] = (m.words[6] & ~0xffffu64) | 1
+    } else {
+        // 32 bits each; VTIME and VMIN are control characters 5 and 6, from byte 17
+        m.words[0] = (m.words[0] & ~0x5ebu64) | (1u64 << 32)
+        m.words[1] = (m.words[1] & ~(0x130u64 | (0x804au64 << 32))) | 0x30
+        m.words[2] = (m.words[2] & ~(0xffffu64 << 48)) | (1u64 << 56)
+    }
+    m
+}
+
+fn js_os_remove(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.os.Libc, std.sys.FsSys } fails { quickjs.Throw } {
+    let a0 = cx.arg(args, 0)
+    let p = full_path(st, to_cstring(mut cx, a0)?)
+    let r = try {
+        let s = std.sys.CStat { words: [0; 18] }
+        let _ = std.sys.FsSys.lstat(p, mut s)?
+        if (std.sys.stat_mode(s) & 0xf000) == 0x4000 { std.sys.FsSys.rmdir(p)? } else { std.os.Libc.unlink(p)? }
+    } catch { std.os.Errno { code } => 0 - code }
+    quickjs.mk_int(r)
+}
+fn js_os_rename(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.os.Libc } fails { quickjs.Throw } {
+    let a0 = cx.arg(args, 0)
+    let a1 = cx.arg(args, 1)
+    let from = full_path(st, to_cstring(mut cx, a0)?)
+    let to = full_path(st, to_cstring(mut cx, a1)?)
+    quickjs.mk_int(std.os.Libc.rename(from, to) catch { std.os.Errno { code } => 0 - code })
+}
+
+/// `setReadHandler` (magic 0) and `setWriteHandler` (magic 1).
+fn js_os_setreadhandler(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let a0 = cx.arg(args, 0)
+    let func = cx.arg(args, 1)
+    let fd = quickjs.js_to_int32(mut cx, a0)?
+    let id: Option<u32> = .None
+    if !func.is_null() {
+        if !quickjs.js_is_function(cx, func) { fail cx.type_error("not a function") }
+        id = .Some(cx.root(func))
+    }
+    let old = st.with { mut h =>
+        let old: Option<u32> = .None
+        let at = h.handlers.len()
+        for i in 0..h.handlers.len() { if h.handlers[i].fd == fd { at = i } }
+        if at == h.handlers.len() { h.handlers.push(RwHandler { fd }) }
+        if args.magic == 0 {
+            old = h.handlers[at].read
+            h.handlers[at].read = id
+        } else {
+            old = h.handlers[at].write
+            h.handlers[at].write = id
+        }
+        if h.handlers[at].read.is_none() && h.handlers[at].write.is_none() { let _ = try h.handlers.remove(at) }
+        old
+    }
+    if old is .Some(r) { cx.unroot(r) }
+    quickjs.UNDEFINED
+}
+
+const SIG_DFL: u64 = 0
+const SIG_IGN: u64 = 1
+
+fn js_os_signal(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.sys.ProcSys } fails { quickjs.Throw } {
+    if st.with({ mut h => h.is_worker }) { fail cx.type_error("signal handler can only be set in the main thread") }
+    let a0 = cx.arg(args, 0)
+    let func = cx.arg(args, 1)
+    let sig = quickjs.js_to_uint32(mut cx, a0)?
+    if sig >= 64 { fail cx.range_error("invalid signal number") }
+    let unset = func.is_null() || func.is_undef()
+    if !unset && !quickjs.js_is_function(cx, func) { fail cx.type_error("not a function") }
+    if !unset && std.sys.Signal.from_number(sig.to_i32()).is_none() { fail cx.type_error("a handler for signal $sig is not supported") }
+    let old = st.with { mut h =>
+        let old: Option<u32> = .None
+        for i in 0..h.signals.len() {
+            if h.signals[i].sig == sig {
+                old = .Some(h.signals[i].func)
+                let _ = try h.signals.remove(i)
+                break
+            }
+        }
+        old
+    }
+    if old is .Some(r) { cx.unroot(r) }
+    if !unset {
+        let id = cx.root(func)
+        st.with { mut h => h.signals.push(SignalHandler { sig, func: id }) }
+    }
+    // the watcher also sees ignored signals: see poll_signals
+    let _ = std.sys.ProcSys.signal(sig.to_i32(), if func.is_null() { SIG_DFL } else { SIG_IGN })
+    quickjs.UNDEFINED
+}
+
+fn time_ms() -> i64 needs { std.sys.Clock } { (std.sys.Clock.now() / 1_000_000).to_i64() }
+
+/// Adds a timer that calls the function `func` after `delay` milliseconds.
+priv fn add_timer(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, func: quickjs.Val, delay: i64, with_id: bool) -> i32 needs { std.sys.Clock } {
+    let func = cx.root(func)
+    let timeout = time_ms() + std.num.clamp(delay, -1_000_000_000_000_000, 1_000_000_000_000_000)
+    st.with { mut h =>
+        let id: i32 = -1
+        if with_id {
+            id = h.next_timer_id
+            h.next_timer_id = if id == std.i32.MAX { 1 } else { id + 1 }
+        }
+        h.timers.push(Timer { id, timeout, func })
+        id
+    }
+}
+fn js_os_settimeout(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.sys.Clock } fails { quickjs.Throw } {
+    let func = cx.arg(args, 0)
+    let a1 = cx.arg(args, 1)
+    if !quickjs.js_is_function(cx, func) { fail cx.type_error("not a function") }
+    let delay = quickjs.js_to_int64(mut cx, a1)?
+    quickjs.mk_int(add_timer(mut cx, st, func, delay, true))
+}
+fn js_os_cleartimeout(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let a0 = cx.arg(args, 0)
+    let id = quickjs.js_to_int32(mut cx, a0)?
+    if id <= 0 { return quickjs.UNDEFINED }
+    let func = st.with { mut h =>
+        let func: Option<u32> = .None
+        for i in 0..h.timers.len() {
+            if h.timers[i].id == id {
+                func = .Some(h.timers[i].func)
+                let _ = try h.timers.remove(i)
+                break
+            }
+        }
+        func
+    }
+    if func is .Some(f) { cx.unroot(f) }
+    quickjs.UNDEFINED
+}
+fn js_os_sleepasync(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.sys.Clock } fails { quickjs.Throw } {
+    let a0 = cx.arg(args, 0)
+    let delay = quickjs.js_to_int64(mut cx, a0)?
+    let (promise, resolve, _) = quickjs.js_new_promise_capability(mut cx, quickjs.UNDEFINED)?
+    let _ = add_timer(mut cx, st, resolve, delay, false)
+    promise
+}
+
+/// [value, error number]
+priv fn make_obj_error(mut cx: quickjs.Rt, v: quickjs.Val, err: i32) -> quickjs.Val { quickjs.js_create_array(mut cx, [v, quickjs.mk_int(err)]) }
+priv fn make_string_error(mut cx: quickjs.Rt, s: str, err: i32) -> quickjs.Val {
+    let v = cx.str(s)
+    make_obj_error(mut cx, v, err)
+}
+
+/// The current directory, or an error number.
+fn current_dir(st: std.sync.Mutex<CliState>) -> Result<str, i32> needs { std.sys.FsSys } {
+    let cwd = st.with { mut h => h.cwd.clone() }
+    if !cwd.is_empty() { return .Ok(cwd) }
+    let buf = Vec.filled<u8>(4096, 0)
+    if std.sys.FsSys.getcwd(mut buf) == 0 { return .Err(std.os.ENOENT) }
+    let n: u64 = 0
+    while n < buf.len() && buf[n] != 0 { n += 1 }
+    .Ok(std.text.from_utf8_lossy(buf.view_of()[0..n]))
+}
+fn js_os_getcwd(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>) -> quickjs.Val needs { std.sys.FsSys } {
+    match current_dir(st) {
+        .Ok(d) => make_string_error(mut cx, d, 0),
+        .Err(e) => make_string_error(mut cx, "", e),
+    }
+}
+/// `path` without symbolic links, or an error number.
+fn real_path(path: str) -> Result<str, i32> needs { std.sys.Fs, std.os.FdAtSys } {
+    let s = std.sys.CStat { words: [0; 18] }
+    let _ = std.os.FdAtSys.stat(path, mut s) catch { std.os.Errno { code } => { return .Err(code) } }
+    let r = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => { return .Err(std.os.ENOENT) } }
+    .Ok(r)
+}
+fn js_os_chdir(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.sys.Fs, std.os.FdAtSys, std.os.Libc } fails { quickjs.Throw } {
+    let a0 = cx.arg(args, 0)
+    let p = full_path(st, to_cstring(mut cx, a0)?)
+    let fd = std.os.FdAtSys.open(p, std.os.O_RDONLY, 0) catch { std.os.Errno { code } => { return neg(code) } }
+    let s = std.sys.CStat { words: [0; 18] }
+    let _ = try std.os.FdAtSys.fstat(fd, mut s)
+    std.sys.close_raw(fd)
+    if (std.sys.stat_mode(s) & 0xf000) != 0x4000 { return neg(std.os.ENOTDIR) }
+    match real_path(p) {
+        .Ok(d) => {
+            st.with { mut h => h.cwd = d.clone() }
+            quickjs.mk_int(0)
+        },
+        .Err(e) => neg(e),
+    }
+}
+fn js_os_mkdir(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.sys.FsSys } fails { quickjs.Throw } {
+    let mode: i32 = 0o777
+    if args.n >= 2 {
+        let a1 = cx.arg(args, 1)
+        mode = quickjs.js_to_int32(mut cx, a1)?
+    }
+    let a0 = cx.arg(args, 0)
+    let p = full_path(st, to_cstring(mut cx, a0)?)
+    quickjs.mk_int(std.sys.FsSys.mkdir(p, (mode & 0xffff).to_u32()) catch { std.os.Errno { code } => 0 - code })
+}
+fn js_os_readdir(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.sys.Fs, std.os.FdAtSys, std.os.Libc } fails { quickjs.Throw } {
+    let a0 = cx.arg(args, 0)
+    let p = full_path(st, to_cstring(mut cx, a0)?)
+    let names: Vec<quickjs.Val> = []
+    let err: i32 = 0
+    // opened only for the error number
+    match try std.os.FdAtSys.open(p, std.os.O_RDONLY, 0) {
+        .Err(e) => err = e.code,
+        .Ok(fd) => {
+            let s = std.sys.CStat { words: [0; 18] }
+            let _ = try std.os.FdAtSys.fstat(fd, mut s)
+            std.sys.close_raw(fd)
+            if (std.sys.stat_mode(s) & 0xf000) != 0x4000 { err = std.os.ENOTDIR }
+        },
+    }
+    if err == 0 {
+        names.push(cx.str("."))
+        names.push(cx.str(".."))
+        match try std.sys.Fs.list(p) {
+            .Ok(list) => { for e in list { names.push(cx.str(e.name)) } },
+            .Err(_) => err = std.os.EIO,
+        }
+    }
+    let o = quickjs.js_create_array(mut cx, move names)
+    make_obj_error(mut cx, o, err)
+}
+
+priv fn timespec_to_ms(t: std.os.Timespec) -> i64 { t.sec * 1000 + t.nsec / 1000000 }
+
+/// `stat` (magic 0) and `lstat` (magic 1): [object, error number].
+fn js_os_stat(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.os.FdAtSys, std.sys.FsSys } fails { quickjs.Throw } {
+    let a0 = cx.arg(args, 0)
+    let p = full_path(st, to_cstring(mut cx, a0)?)
+    let s = std.sys.CStat { words: [0; 18] }
+    let err = try {
+        let _ = if args.magic != 0 { std.sys.FsSys.lstat(p, mut s)? } else { std.os.FdAtSys.stat(p, mut s)? }
+        0
+    } catch { std.os.Errno { code } => code }
+    if err != 0 { return make_obj_error(mut cx, quickjs.NULL, err) }
+    let o = quickjs.js_new_object(mut cx)
+    define(mut cx, o, "dev", quickjs.mk_num(std.sys.stat_dev(s).to_f64()))
+    define(mut cx, o, "ino", quickjs.mk_num(std.sys.stat_ino(s).to_f64()))
+    define(mut cx, o, "mode", quickjs.mk_int(std.sys.stat_mode(s).to_i32()))
+    define(mut cx, o, "nlink", quickjs.mk_num(std.sys.stat_nlink(s).to_f64()))
+    define(mut cx, o, "uid", quickjs.mk_u32(std.sys.stat_uid(s)))
+    define(mut cx, o, "gid", quickjs.mk_u32(std.sys.stat_gid(s)))
+    define(mut cx, o, "rdev", quickjs.mk_num(std.sys.stat_rdev(s).to_f64()))
+    define(mut cx, o, "size", quickjs.mk_i64(std.sys.stat_size(s)))
+    define(mut cx, o, "blocks", quickjs.mk_i64(std.sys.stat_blocks(s)))
+    define(mut cx, o, "atime", quickjs.mk_i64(timespec_to_ms(std.sys.stat_atime(s))))
+    define(mut cx, o, "mtime", quickjs.mk_i64(timespec_to_ms(std.sys.stat_mtime(s))))
+    define(mut cx, o, "ctime", quickjs.mk_i64(timespec_to_ms(std.sys.stat_ctime(s))))
+    make_obj_error(mut cx, o, 0)
+}
+fn js_os_utimes(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.os.Libc } fails { quickjs.Throw } {
+    let a1 = cx.arg(args, 1)
+    let a2 = cx.arg(args, 2)
+    let a0 = cx.arg(args, 0)
+    let access = ms_to_timespec(quickjs.js_to_int64(mut cx, a1)?)
+    let modified = ms_to_timespec(quickjs.js_to_int64(mut cx, a2)?)
+    let p = full_path(st, to_cstring(mut cx, a0)?)
+    try {
+        std.os.utimens(p, std.os.FileTimes { access, modified }, 0)?
+        quickjs.mk_int(0)
+    } catch { std.os.Errno { code } => neg(code) }
+}
+priv fn ms_to_timespec(v: i64) -> std.os.Timespec {
+    let nsec = ((v % 1000) + 1000) % 1000
+    std.os.Timespec { sec: (v - nsec) / 1000, nsec: nsec * 1000000 }
+}
+fn js_os_sleep(mut cx: quickjs.Rt, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.sys.Clock } fails { quickjs.Throw } {
+    let a0 = cx.arg(args, 0)
+    let delay = std.num.clamp(quickjs.js_to_int64(mut cx, a0)?, 0, 1_000_000_000_000)
+    std.sys.Clock.sleep(std.time.millis(delay))
+    quickjs.mk_int(0)
+}
+fn js_os_realpath(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.sys.Fs, std.os.FdAtSys } fails { quickjs.Throw } {
+    let a0 = cx.arg(args, 0)
+    let p = full_path(st, to_cstring(mut cx, a0)?)
+    match real_path(p) {
+        .Ok(r) => make_string_error(mut cx, r, 0),
+        .Err(e) => make_string_error(mut cx, "", e),
+    }
+}
+fn js_os_symlink(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.os.Libc } fails { quickjs.Throw } {
+    let a0 = cx.arg(args, 0)
+    let a1 = cx.arg(args, 1)
+    let target = to_cstring(mut cx, a0)?
+    let link = full_path(st, to_cstring(mut cx, a1)?)
+    try {
+        std.os.symlink(target, link)?
+        quickjs.mk_int(0)
+    } catch { std.os.Errno { code } => neg(code) }
+}
+fn js_os_readlink(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.sys.FsSys } fails { quickjs.Throw } {
+    let a0 = cx.arg(args, 0)
+    let p = full_path(st, to_cstring(mut cx, a0)?)
+    let buf = Vec.filled<u8>(4096, 0)
+    let n = std.sys.FsSys.readlink(p, mut buf) catch { std.os.Errno { code } => { return make_string_error(mut cx, "", code) } }
+    make_string_error(mut cx, std.text.from_utf8_lossy(buf.view_of()[0..n.to_u64()]), 0)
+}
+
+fn js_os_waitpid(mut cx: quickjs.Rt, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.sys.ProcSys } fails { quickjs.Throw } {
+    let a0 = cx.arg(args, 0)
+    let a1 = cx.arg(args, 1)
+    let pid = quickjs.js_to_int32(mut cx, a0)?
+    let options = quickjs.js_to_int32(mut cx, a1)?
+    let (r, status) = wait_pid(pid, options)
+    quickjs.js_create_array(mut cx, [quickjs.mk_int(r), quickjs.mk_int(status)])
+}
+fn js_os_pipe(mut cx: quickjs.Rt) -> quickjs.Val needs { std.sys.ProcSys } {
+    let p = std.sys.PipePair { read: 0, write: 0 }
+    let _ = std.sys.ProcSys.pipe(mut p) catch { std.os.Errno { .. } => { return quickjs.NULL } }
+    quickjs.js_create_array(mut cx, [quickjs.mk_int(p.read), quickjs.mk_int(p.write)])
+}
+fn js_os_kill(mut cx: quickjs.Rt, link: ThreadLink, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.os.FdAtSys, std.sys.ProcSys } fails { quickjs.Throw } {
+    let a0 = cx.arg(args, 0)
+    let a1 = cx.arg(args, 1)
+    let pid = quickjs.js_to_int32(mut cx, a0)?
+    let sig = quickjs.js_to_int32(mut cx, a1)?
+    let r = std.sys.ProcSys.send_signal(pid, sig) catch { std.os.Errno { code } => 0 - code }
+    // a signal to this process is there when `kill` returns
+    let _ = link.ask(ASK_SYNC)
+    quickjs.mk_int(r)
+}
+fn js_os_dup(mut cx: quickjs.Rt, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.os.Libc } fails { quickjs.Throw } {
+    let a0 = cx.arg(args, 0)
+    let fd = quickjs.js_to_int32(mut cx, a0)?
+    quickjs.mk_int(std.os.Libc.fcntl(fd, 0, 0) catch { std.os.Errno { code } => 0 - code })
+}
+fn js_os_dup2(mut cx: quickjs.Rt, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.os.Libc } fails { quickjs.Throw } {
+    let a0 = cx.arg(args, 0)
+    let a1 = cx.arg(args, 1)
+    let fd = quickjs.js_to_int32(mut cx, a0)?
+    let fd2 = quickjs.js_to_int32(mut cx, a1)?
+    let e = fd_error(fd)
+    if e != 0 { return neg(e) }
+    if fd2 < 0 { return neg(std.os.EBADF) }
+    if fd != fd2 {
+        if fd_error(fd2) == 0 { std.sys.close_raw(fd2) }
+        // the lowest free descriptor from fd2 up: fd2
+        let _ = std.os.Libc.fcntl(fd, 0, fd2) catch { std.os.Errno { code } => { return neg(code) } }
+    }
+    quickjs.mk_int(fd2)
+}

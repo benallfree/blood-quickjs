@@ -1,0 +1,252 @@
+namespace qjs
+
+/// A conversion of a `printf` format: `%`, flags, width, precision, type.
+@derive(Copy)
+struct Conv {
+    zero: bool = false
+    alt: bool = false
+    plus: bool = false
+    left: bool = false
+    space: bool = false
+    width: u64 = 0
+    /// -1: not given.
+    prec: i64 = -1
+    kind: u8 = 0
+}
+
+/// The most characters a width or precision may ask for.
+const MAX_FIELD: u64 = 1_000_000
+
+fn parse_conv(f: str) -> Conv {
+    let c = Conv { kind: f.byte(f.len() - 1) }
+    let i: u64 = 1
+    while i < f.len() {
+        let b = f.byte(i)
+        if b == '0' { c.zero = true }
+        else if b == '#' { c.alt = true }
+        else if b == '+' { c.plus = true }
+        else if b == '-' { c.left = true }
+        else if b == ' ' { c.space = true }
+        else if b != 39 { break }
+        i += 1
+    }
+    c.width = parse_digits(f, mut i)
+    if i < f.len() && f.byte(i) == '.' {
+        i += 1
+        if i < f.len() && f.byte(i) != '-' { c.prec = parse_digits(f, mut i).to_i64() }
+    }
+    c
+}
+priv fn parse_digits(f: str, mut i: u64) -> u64 {
+    let n: u64 = 0
+    while i < f.len() && f.byte(i) >= '0' && f.byte(i) <= '9' {
+        n = std.num.min(n * 10 + (f.byte(i) - '0').to_u64(), MAX_FIELD)
+        i += 1
+    }
+    n
+}
+
+/// Puts `body` with its `sign` in the field; zeros go between them.
+priv fn pad(mut out: std.bytes.Bytes, c: Conv, sign: str, body: [u8], zeros: bool) {
+    let n = sign.len() + body.len()
+    let fill = if c.width > n { c.width - n } else { 0 }
+    if !c.left && !zeros { for _ in 0..fill { out.push_byte(' ') } }
+    out.push_str(sign)
+    if !c.left && zeros { for _ in 0..fill { out.push_byte('0') } }
+    out.push_bytes(body)
+    if c.left { for _ in 0..fill { out.push_byte(' ') } }
+}
+
+fn format_str(mut out: std.bytes.Bytes, c: Conv, s: [u8]) {
+    let n = s.len()
+    if c.prec >= 0 && c.prec.to_u64() < n { n = c.prec.to_u64() }
+    pad(mut out, c, "", s[0..n], false)
+}
+
+/// `v` as `d`, `i`, `u`, `o`, `x` or `X`; `v` is 32 bits wide unless `wide`.
+@overflow(wrap)
+fn format_int(mut out: std.bytes.Bytes, c: Conv, v: i64, wide: bool) {
+    let sign = ""
+    let u = v.to_u64()
+    if !wide { u = u & 0xffff_ffff }
+    if c.kind == 'd' || c.kind == 'i' {
+        let neg = if wide { v < 0 } else { (u & 0x8000_0000) != 0 }
+        if neg {
+            sign = "-"
+            u = 0u64 - u
+            if !wide { u = u & 0xffff_ffff }
+        } else if c.plus { sign = "+" } else if c.space { sign = " " }
+    }
+    let base: u64 = if c.kind == 'o' { 8 } else if c.kind == 'x' || c.kind == 'X' { 16 } else { 10 }
+    if c.alt && u != 0 && base == 16 { sign = if c.kind == 'x' { "0x" } else { "0X" } }
+    let digits: Vec<u8> = []
+    while u != 0 {
+        let d = (u % base).to_u8()
+        digits.push(if d < 10 { '0' + d } else if c.kind == 'X' { 'A' + (d - 10) } else { 'a' + (d - 10) })
+        u = u / base
+    }
+    let min: u64 = if c.prec >= 0 { c.prec.to_u64() } else { 1 }
+    while digits.len() < min { digits.push('0') }
+    if c.alt && base == 8 && (digits.len() == 0 || digits[digits.len() - 1] != '0') { digits.push('0') }
+    let rev: Vec<u8> = []
+    for i in 0..digits.len() { rev.push(digits[digits.len() - 1 - i]) }
+    pad(mut out, c, sign, rev, c.zero && c.prec < 0)
+}
+
+/// `d` as `e`, `f`, `g`, `a` or their capitals.
+fn format_float(mut out: std.bytes.Bytes, c: Conv, d: f64) {
+    let bits = std.f64.to_bits(d)
+    let neg = (bits >> 63) != 0
+    let sign = if neg { "-" } else if c.plus { "+" } else if c.space { " " } else { "" }
+    let upper = c.kind < 'a'
+    let kind = if upper { c.kind + 32 } else { c.kind }
+    if d != d || d - d != 0.0 {
+        let s = if d != d { "nan" } else { "inf" }
+        if d != d { sign = if c.plus { "+" } else if c.space { " " } else { "" } }
+        pad(mut out, c, sign, if upper { std.text.ascii_upper_str(s) } else { s }, false)
+        return
+    }
+    let a = if neg { -d } else { d }
+    let s = if kind == 'a' {
+        sign.push("0x")
+        hex_float(a, c.prec, c.alt)
+    } else {
+        let prec: i64 = if c.prec < 0 { 6 } else { c.prec }
+        if kind == 'f' { fixed(a, prec, c.alt) }
+        else if kind == 'e' { exponent(a, prec, c.alt) }
+        else { general(a, if prec == 0 { 1 } else { prec }, c.alt) }
+    }
+    if upper {
+        s = std.text.ascii_upper_str(s)
+        sign = std.text.ascii_upper_str(sign)
+    }
+    pad(mut out, c, sign, s, c.zero)
+}
+
+priv fn zeros(n: i64) -> str { if n > 0 { std.text.repeat("0", n.to_u64()) } else { "" } }
+priv const MAX_DIGITS: i64 = 100
+
+/// `js_dtoa` rounds a tie up, and C to even. Returns `rounded`, or the beginning of `exact`
+/// (more digits of the same number) when that is right.
+priv fn tie_to_even(rounded: str, exact: str) -> str {
+    let n = rounded.len()
+    if exact.len() < n { return rounded.clone() }
+    // The position of the last digit kept: `rounded` can be one digit longer (9.5, 10).
+    let k = n
+    if at_byte(exact, k) == '.' { k += 1 }
+    if at_byte(exact, k) != '5' { return rounded.clone() }
+    for i in k + 1..exact.len() {
+        if exact.byte(i) != '0' { return rounded.clone() }
+    }
+    let last = at_byte(exact, n - 1)
+    if last == '.' && n >= 2 { last = at_byte(exact, n - 2) }
+    if (last & 1) != 0 { return rounded.clone() }
+    exact[0..n].clone()
+}
+priv fn at_byte(s: str, i: u64) -> u8 { if i < s.len() { s.byte(i) } else { 0 } }
+
+priv fn fixed(a: f64, prec: i64, alt: bool) -> str {
+    let p = std.num.min(prec, MAX_DIGITS)
+    let b = quickjs.js_dtoa(a, 10, p.to_i32(), quickjs.JS_DTOA_FORMAT_FRAC | quickjs.JS_DTOA_EXP_DISABLED)
+    let s = std.text.from_utf8_lossy(b)
+    if p < MAX_DIGITS {
+        s = tie_to_even(s, std.text.from_utf8_lossy(quickjs.js_dtoa(a, 10, 100, quickjs.JS_DTOA_FORMAT_FRAC | quickjs.JS_DTOA_EXP_DISABLED)))
+    }
+    s.push(zeros(prec - p))
+    if alt && prec == 0 { s.push(".") }
+    s
+}
+/// Digits and exponent of `a` with `n` significant digits.
+priv fn digits_of(a: f64, n: i64) -> (str, i64) {
+    let p = std.num.min(n, MAX_DIGITS + 1)
+    if a == 0.0 { return (zeros(n), 0) }
+    let s = std.text.from_utf8_lossy(quickjs.js_dtoa(a, 10, p.to_i32(), quickjs.JS_DTOA_FORMAT_FIXED | quickjs.JS_DTOA_EXP_ENABLED))
+    let e = std.text.find(s, "e") catch { NotFound {} => s.len() }
+    let exp: i64 = 0
+    if e < s.len() { exp = std.text.parse_i64(s[e + 1..s.len()].clone().replace("+", "")) ?? 0 }
+    let digits = s[0..e].clone().replace(".", "")
+    if p <= MAX_DIGITS {
+        let more = std.text.from_utf8_lossy(quickjs.js_dtoa(a, 10, 101, quickjs.JS_DTOA_FORMAT_FIXED | quickjs.JS_DTOA_EXP_ENABLED))
+        let me = std.text.find(more, "e") catch { NotFound {} => more.len() }
+        digits = tie_to_even(digits, more[0..me].clone().replace(".", ""))
+    }
+    digits.push(zeros(n - digits.len().to_i64()))
+    (digits, exp)
+}
+priv fn exp_text(e: i64) -> str {
+    let n = if e < 0 { -e } else { e }
+    let sign = if e < 0 { "-" } else { "+" }
+    if n < 10 { "e${sign}0$n" } else { "e$sign$n" }
+}
+priv fn exponent(a: f64, prec: i64, alt: bool) -> str {
+    let (d, e) = digits_of(a, prec + 1)
+    let s = d[0..1].clone()
+    if prec > 0 || alt { s.push(".") }
+    s.push(d[1..d.len()])
+    s.push(exp_text(e))
+    s
+}
+priv fn general(a: f64, prec: i64, alt: bool) -> str {
+    let (d, e) = digits_of(a, prec)
+    let n = d.len()
+    if !alt { while n > 1 && d.byte(n - 1) == '0' { n -= 1 } }
+    if e < -4 || e >= prec {
+        let s = d[0..1].clone()
+        if n > 1 || alt { s.push(".") }
+        s.push(d[1..n])
+        s.push(exp_text(e))
+        return s
+    }
+    if e < 0 { return "0.${zeros(-e - 1)}${d[0..n]}" }
+    let int = e.to_u64() + 1
+    if n <= int {
+        let s = d[0..n].clone()
+        s.push(zeros((int - n).to_i64()))
+        if alt { s.push(".") }
+        return s
+    }
+    "${d[0..int]}.${d[int..n]}"
+}
+priv fn hex_float(a: f64, prec: i64, alt: bool) -> str {
+    let bits = std.f64.to_bits(a)
+    let m = bits & 0xf_ffff_ffff_ffff
+    let e = (bits >> 52).to_i64()
+    let lead: u64 = 1
+    if e == 0 {
+        if m == 0 { lead = 0 } else {
+            // As the C library does, show a denormal as a normal number.
+            e = 1
+            while (m >> 52) == 0 {
+                m = m << 1
+                e -= 1
+            }
+            m = m & 0xf_ffff_ffff_ffff
+        }
+    }
+    let exp = if a == 0.0 { 0 } else { e - 1023 }
+    let n: i64 = 13
+    if prec >= 0 && prec < 13 {
+        let drop = ((13 - prec) * 4).to_u64()
+        let full = (lead << 52) | m
+        let half = 1u64 << (drop - 1)
+        let rest = full & ((1u64 << drop) - 1)
+        full = full >> drop
+        if rest > half || (rest == half && (full & 1) == 1) { full += 1 }
+        full = full << drop
+        lead = full >> 52
+        m = full & 0xf_ffff_ffff_ffff
+        n = prec
+    } else if prec < 0 {
+        while n > 0 && ((m >> ((13 - n) * 4).to_u64()) & 15) == 0 { n -= 1 }
+    }
+    let s = "$lead"
+    if n > 0 || alt || prec > 0 { s.push(".") }
+    for i in 0..n {
+        let h = ((m >> ((12 - i) * 4).to_u64()) & 15).to_u8()
+        s.push_byte(if h < 10 { '0' + h } else { 'a' + (h - 10) })
+    }
+    if prec > 13 { s.push(zeros(prec - 13)) }
+    let es = if exp < 0 { "" } else { "+" }
+    s.push("p$es$exp")
+    s
+}

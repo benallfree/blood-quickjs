@@ -1,0 +1,182 @@
+namespace qjs
+
+// Child processes.
+
+/// `waitpid`: the process id or minus the error number, and the status.
+fn wait_pid(pid: i32, options: i32) -> (i32, i32) needs { std.sys.ProcSys } {
+    loop {
+        let s = std.sys.SpawnStatus { value: 0 }
+        let r = try std.sys.ProcSys.wait(pid, mut s, options)
+        match r {
+            .Ok(p) => { return (p, s.value) },
+            .Err(e) => { if e.code != std.os.EINTR { return (0 - e.code, 0) } },
+        }
+    }
+}
+
+struct Spawn {
+    /// The program, when it is not `argv[0]`.
+    file: Option<str> = .None
+    argv: Vec<str> = []
+    use_path: bool = true
+    /// "": the current directory.
+    cwd: str = ""
+    /// Descriptors that become 0, 1 and 2.
+    fds: [i32; 3] = [0, 1, 2]
+    /// "NAME=value" entries.
+    env: Vec<str> = []
+    /// Bit n - 1: signal n gets its default action.
+    default_signals: u64 = 0
+}
+
+/// Starts a process with no other open files than 0, 1 and 2. `.Err`: the error number.
+fn spawn(s: Spawn, path_var: str) -> Result<i32, i32> needs { std.os.Libc, std.sys.ProcSys } {
+    let file = s.file ?? s.argv[0]
+    if file.is_empty() { return .Err(std.os.ENOENT) }
+    if !s.use_path || file.contains("/") { return spawn1(s, in_dir(s.cwd, file)) }
+    let eacces = false
+    for dir in path_var.split(":") {
+        match spawn1(s, in_dir(s.cwd, "$dir/$file")) {
+            .Ok(p) => { return .Ok(p) },
+            .Err(e) => {
+                if e == std.os.EACCES { eacces = true }
+                else if e != std.os.ENOENT && e != std.os.ENOTDIR { return .Err(e) }
+            },
+        }
+    }
+    .Err(if eacces { std.os.EACCES } else { std.os.ENOENT })
+}
+/// A path with a `/`, so that it is not searched for.
+priv fn in_dir(cwd: str, p: str) -> str {
+    if p.starts_with("/") { return p.clone() }
+    if cwd.is_empty() { "./$p" } else { "$cwd/$p" }
+}
+priv fn spawn1(s: Spawn, path: str) -> Result<i32, i32> needs { std.os.Libc, std.sys.ProcSys } {
+    for fd in 3i32..1024 { let _ = try std.os.Libc.fcntl(fd, 2, std.os.FD_CLOEXEC) }
+    let actions = std.sys.SpawnActions { words: [0; 12] }
+    let attrs = std.sys.SpawnAttrs { words: [0; 48] }
+    let _ = std.sys.ProcSys.actions_init(mut actions)
+    let _ = std.sys.ProcSys.attrs_init(mut attrs)
+    if s.default_signals != 0 {
+        let set = std.sys.SigSet { words: [0; 16] }
+        set.words[0] = s.default_signals
+        let _ = std.sys.ProcSys.attrs_sigdefault(mut attrs, mut set)
+        let _ = std.sys.ProcSys.attrs_flags(mut attrs, std.sys.SPAWN_SETSIGDEF)
+    }
+    for i in 0u64..3 {
+        if s.fds[i] != i.to_i32() { let _ = std.sys.ProcSys.actions_dup(mut actions, s.fds[i], i.to_i32()) }
+    }
+    let e: i32 = 0
+    if !s.cwd.is_empty() { e = std.sys.actions_dir(mut actions, s.cwd) }
+    let pid = std.sys.SpawnPid { value: 0 }
+    if e == 0 {
+        // posix_spawnp returns the error number
+        e = std.sys.ProcSys.spawn_attrs(mut pid, path, .Some(actions), .Some(attrs), s.argv, s.env) catch { std.os.Errno { code } => code }
+    }
+    let _ = std.sys.ProcSys.actions_destroy(mut actions)
+    let _ = std.sys.ProcSys.attrs_destroy(mut attrs)
+    if e != 0 { .Err(e) } else { .Ok(pid.value) }
+}
+
+/// The state of the process that a child gets.
+fn spawn_defaults(st: std.sync.Mutex<CliState>) -> (Spawn, str) {
+    st.with { mut h =>
+        let s = Spawn { cwd: h.cwd.clone() }
+        for e in h.env { s.env.push("${e.name}=${e.value}") }
+        for x in h.signals { s.default_signals |= 1u64 << (x.sig.to_u64() - 1) }
+        (s, h.getenv("PATH") ?? "/bin:/usr/bin")
+    }
+}
+
+/// Runs a shell command with one end of a pipe as its output (`r`) or input (`w`).
+fn popen(st: std.sync.Mutex<CliState>, cmd: str, mode: str) -> Result<StdFile, i32> needs { std.os.Libc, std.sys.ProcSys } {
+    if mode != "r" && mode != "w" { return .Err(std.os.EINVAL) }
+    let pair = std.sys.PipePair { read: 0, write: 0 }
+    let _ = std.sys.ProcSys.pipe(mut pair) catch { std.os.Errno { code } => { return .Err(code) } }
+    let (s, path) = spawn_defaults(st)
+    s.file = .Some("/bin/sh")
+    s.argv = ["sh", "-c", cmd.clone()]
+    let read = mode == "r"
+    let ours = if read { pair.read } else { pair.write }
+    let theirs = if read { pair.write } else { pair.read }
+    if read { s.fds[1] = theirs } else { s.fds[0] = theirs }
+    let r = spawn(s, path)
+    std.sys.close_raw(theirs)
+    match r {
+        .Ok(pid) => .Ok(StdFile { fd: ours, readable: read, writable: !read, pid }),
+        .Err(e) => {
+            std.sys.close_raw(ours)
+            .Err(e)
+        },
+    }
+}
+
+/// `os.exec(args[, options])`: the exit status, minus a signal number, or the process id.
+fn js_os_exec(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.os.Libc, std.sys.ProcSys } fails { quickjs.Throw } {
+    let list = cx.arg(args, 0)
+    let len = get_prop(mut cx, list, "length")?
+    let n = quickjs.js_to_uint32(mut cx, len)?
+    // arbitrary limit to avoid overflow
+    if n < 1 || n > 65535 { fail cx.type_error("invalid number of arguments") }
+    let (s, path) = spawn_defaults(st)
+    for i in 0..n {
+        let v = quickjs.js_get_property_value(mut cx, list, quickjs.mk_u32(i))?
+        s.argv.push(to_cstring(mut cx, v)?)
+    }
+    let block = true
+    if args.n >= 2 {
+        let o = cx.arg(args, 1)
+        block = get_bool_option(mut cx, o, "block", true)?
+        s.use_path = get_bool_option(mut cx, o, "usePath", true)?
+        let v = get_prop(mut cx, o, "file")?
+        if !v.is_undef() { s.file = .Some(to_cstring(mut cx, v)?) }
+        v = get_prop(mut cx, o, "cwd")?
+        if !v.is_undef() { s.cwd = full_path(st, to_cstring(mut cx, v)?) }
+        let names: Vec<str> = ["stdin", "stdout", "stderr"]
+        for i in 0u64..3 {
+            v = get_prop(mut cx, o, names[i])?
+            if !v.is_undef() { s.fds[i] = quickjs.js_to_int32(mut cx, v)? }
+        }
+        v = get_prop(mut cx, o, "env")?
+        if !v.is_undef() { s.env = build_envp(mut cx, v)? }
+        for name in ["uid", "gid"] {
+            v = get_prop(mut cx, o, name)?
+            if !v.is_undef() { fail cx.type_error("the option '$name' is not supported") }
+        }
+    }
+    let r = spawn(s, path)
+    let pid: i32 = 0
+    match r {
+        .Ok(p) => pid = p,
+        .Err(_) => {
+            if block { return quickjs.mk_int(127) }
+            // a process that ends as a failed exec does
+            let (f, _) = spawn_defaults(st)
+            f.file = .Some("/bin/sh")
+            f.argv = ["sh", "-c", "exit 127"]
+            f.cwd = ""
+            match spawn(f, "") {
+                .Ok(p) => pid = p,
+                .Err(_) => { fail cx.type_error("fork error") },
+            }
+        },
+    }
+    if !block { return quickjs.mk_int(pid) }
+    loop {
+        let (r, status) = wait_pid(pid, 0)
+        if r < 0 { return quickjs.mk_int(r) }
+        let sig = status & 127
+        if sig == 0 { return quickjs.mk_int((status >> 8) & 255) }
+        if sig != 127 { return quickjs.mk_int(0 - sig) }
+    }
+}
+priv fn build_envp(mut cx: quickjs.Rt, o: quickjs.Val) -> Vec<str> needs { quickjs.Host } fails { quickjs.Throw } {
+    let out: Vec<str> = []
+    if !o.is_obj() { fail cx.type_error("not an object") }
+    for e in quickjs.js_get_own_property_names(mut cx, o, quickjs.GPN_STRING_MASK | quickjs.GPN_ENUM_ONLY)? {
+        let v = quickjs.js_get_property(mut cx, o, e.atom)?
+        let s = to_cstring(mut cx, v)?
+        out.push("${cx.atom_text(e.atom)}=$s")
+    }
+    out
+}

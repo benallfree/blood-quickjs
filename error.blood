@@ -174,7 +174,7 @@ pub fn Rt.invalid_class(mut cx: Rt, class: u16) -> Throw {
 }
 pub fn Rt.not_defined_error(mut cx: Rt, atom: u32) -> Throw {
     let n = js_atom_get_str(mut cx, atom)
-    cx.reference_error("$n is not defined")
+    cx.reference_error("'$n' is not defined")
 }
 /// `atom` 0: the variable's name is not known.
 pub fn Rt.uninitialized_error(mut cx: Rt, atom: u32) -> Throw {

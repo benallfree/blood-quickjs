@@ -1,0 +1,125 @@
+namespace qjs
+
+@derive(Copy)
+struct Timer {
+    /// -1: of `sleepAsync`.
+    id: i32
+    /// Clock value in milliseconds.
+    timeout: i64
+    /// Root id of the function.
+    func: u32
+}
+@derive(Copy)
+struct RwHandler {
+    fd: i32
+    /// Root ids of the functions.
+    read: Option<u32> = .None
+    write: Option<u32> = .None
+}
+@derive(Copy)
+struct SignalHandler {
+    sig: u32
+    func: u32
+}
+struct EnvVar {
+    name: str
+    value: str
+}
+
+/// What the `std` and `os` modules and the event loop share.
+struct CliState {
+    /// 0: stdin, 1: stdout, 2: stderr.
+    files: Vec<StdFile> = []
+    env: Vec<EnvVar> = []
+    /// Root id of the prototype of `FILE` objects.
+    file_proto: u32 = 0
+    /// Set by `os.chdir`; "": the directory the process started in.
+    cwd: str = ""
+    timers: Vec<Timer> = []
+    next_timer_id: i32 = 1
+    handlers: Vec<RwHandler> = []
+    signals: Vec<SignalHandler> = []
+    /// Bit n: signal n arrived.
+    pending: u64 = 0
+    /// Calls of `evalScript` in progress.
+    eval_recurse: u32 = 0
+    /// Clock value in nanoseconds at which to stop; 0: none.
+    limit: u64 = 0
+    ports: Vec<Port> = []
+    /// Root id of `Worker.prototype`.
+    worker_proto: u32 = 0
+    /// This thread is a worker.
+    is_worker: bool = false
+    /// This thread started one.
+    has_workers: bool = false
+    old_tty: Option<std.sys.TtyMode> = .None
+    tty_fd: i32 = 0
+}
+const SIGINT: u32 = 2
+
+fn new_state(move env: Vec<EnvVar>) -> CliState needs { std.sys.Stdio } {
+    let h = CliState { env }
+    h.files.push(StdFile { fd: 0, writable: false })
+    h.files.push(StdFile { fd: 1, readable: false, line_buffered: std.sys.Stdio.is_tty(1) })
+    h.files.push(StdFile { fd: 2, readable: false, unbuffered: true })
+    h
+}
+fn environment() -> Vec<EnvVar> needs { std.sys.Env } {
+    let r: Vec<EnvVar> = []
+    for e in std.sys.Env.vars_bytes() { r.push(EnvVar { name: std.text.from_utf8_lossy(e.key), value: std.text.from_utf8_lossy(e.value) }) }
+    r
+}
+/// Is there a worker to hear from?
+fn CliState.listens(h: CliState) -> bool {
+    for p in h.ports { if p.func.is_some() { return true } }
+    false
+}
+fn CliState.getenv(h: CliState, name: str) -> Option<str> {
+    for e in h.env { if e.name == name { return .Some(e.value.clone()) } }
+    .None
+}
+fn CliState.setenv(mut h: CliState, name: str, value: str) {
+    for i in 0..h.env.len() {
+        if h.env[i].name == name {
+            h.env[i].value = value.clone()
+            return
+        }
+    }
+    h.env.push(EnvVar { name: name.clone(), value: value.clone() })
+}
+fn CliState.unsetenv(mut h: CliState, name: str) {
+    let kept: Vec<EnvVar> = []
+    for e in std.mem.take(mut h.env) { if e.name != name { kept.push(EnvVar { name: e.name.clone(), value: e.value.clone() }) } }
+    h.env = kept
+}
+
+/// `p` for a system call: relative to the directory set by `os.chdir`.
+fn full_path(st: std.sync.Mutex<CliState>, p: str) -> str {
+    let cwd = st.with { mut h => h.cwd.clone() }
+    if cwd.is_empty() || p.is_empty() || p.starts_with("/") { return p.clone() }
+    if cwd.ends_with("/") { "$cwd$p" } else { "$cwd/$p" }
+}
+
+/// Writes to standard output (1) or standard error (2).
+fn put(st: std.sync.Mutex<CliState>, file: u64, b: [u8]) needs { std.os.FdAtSys } {
+    st.with { mut h => let _ = h.files[file].write(b) }
+}
+fn flush_all(st: std.sync.Mutex<CliState>) needs { std.os.FdAtSys } {
+    st.with { mut h =>
+        for i in 0..h.files.len() {
+            if h.files[i].fd >= 0 { let _ = h.files[i].flush() }
+        }
+    }
+}
+/// Ends the process as C's `exit`.
+fn exit_process(st: std.sync.Mutex<CliState>, link: ThreadLink, status: i32) needs { std.os.FdAtSys, std.sys.ProcSys } {
+    flush_all(st)
+    restore_tty(st, link)
+    std.sys.ProcSys._exit(status & 255)
+}
+fn restore_tty(st: std.sync.Mutex<CliState>, link: ThreadLink) needs { std.os.FdAtSys } {
+    let (mode, raw) = st.with { mut h => (h.old_tty, h.tty_fd) }
+    if mode is .Some(m) {
+        let _ = link.ask(ASK_RESTORE, raw, .Some(m))
+    }
+}

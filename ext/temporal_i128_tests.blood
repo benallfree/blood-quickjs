@@ -1,0 +1,18 @@
+namespace temporal
+
+test "128-bit arithmetic" {
+    let a = i128(-9007199254740991).muli(1000000000)
+    assert(a.f64() == -9007199254740991000000000.0)
+    assert(a.divi(1000000000).i64() == -9007199254740991)
+    assert(a.subi(7).remi(1000000000).i64() == -7)
+    assert(a.sub(a).is_zero())
+    assert(a.lt(I128_ZERO) && a.neg().gt(I128_ZERO))
+    let b = a.mul(i128(8192))
+    assert(b.div(a) == i128(8192))
+    assert(i128_from_f64(-1.5e20).f64() == -1.5e20)
+    assert(i128_from_f64(-2.75).i64() == -2)
+    assert(i128_from_f64(0.5).i64() == 0)
+    assert(i128(9007199254740993).f64() == 9007199254740992.0)
+    assert(i128(9007199254740993).muli(4096).addi(1).f64() == 36893488147419111424.0)
+    assert(i128(9007199254740993).muli(4096).f64() == 36893488147419103232.0)
+}

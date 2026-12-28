@@ -1,0 +1,163 @@
+namespace run262
+
+@derive(Copy, Eq)
+enum TestMode { DefaultNostrict, DefaultStrict, Nostrict, Strict, All }
+
+/// The run's settings, from the configuration file and the command line.
+struct Config {
+    new_style: bool = false
+    test_mode: TestMode = .DefaultNostrict
+    skip_async: bool = false
+    skip_module: bool = false
+    verbose: bool = false
+    harness_dir: str = ""
+    harness_exclude: str = ""
+    harness_features: str = ""
+    harness_skip_features: str = ""
+    error_filename: str = ""
+    report_filename: str = ""
+    tests: Vec<str> = []
+    exclude: Vec<str> = []
+    /// Notes for the user, one line each.
+    notes: str = ""
+}
+
+struct ConfError { message: str, code: u8 }
+
+fn read_lossy(path: str) -> str needs { std.sys.Fs } fails { ConfError } {
+    let b = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind, .. } => fail ConfError { message: "$path: ${io_text(kind)}", code: 1 }
+    }
+    std.text.from_utf8_lossy(b)
+}
+fn io_text(k: std.sys.IoKind) -> str {
+    match k {
+        .NotFound => "No such file or directory"
+        .Denied => "Permission denied"
+        .IsDir => "Is a directory"
+        .NotDir => "Not a directory"
+        _ => "input/output error"
+    }
+}
+
+/// Adds the test files in the directory tree `path` and sorts what it added.
+fn enumerate_tests(mut l: Vec<str>, path: str) needs { std.sys.Fs } fails { ConfError } {
+    let found: Vec<str> = []
+    walk_tests(mut found, path)?
+    namelist_sort(mut found, false)
+    for i in 0..found.len() { l.push(found[i].clone()) }
+}
+priv fn walk_tests(mut l: Vec<str>, path: str) needs { std.sys.Fs } fails { ConfError } {
+    let entries = std.sys.Fs.list(path) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotDir {
+                add_test_file(mut l, path)
+                return
+            }
+            fail ConfError { message: "$path: ${io_text(kind)}", code: 1 }
+        }
+    }
+    for i in 0..entries.len() {
+        let name = compose_path(path, entries[i].name)
+        if entries[i].kind is .Dir { walk_tests(mut l, name)? } else { add_test_file(mut l, name) }
+    }
+}
+fn add_test_file(mut l: Vec<str>, name: str) {
+    if name.ends_with(".js") && !name.ends_with("_FIXTURE.js") { l.push(name.clone()) }
+}
+
+priv enum Section { None, Config, Exclude, Features, Tests }
+
+/// Reads configuration file `filename` into `c`. Settings named in `ignore` are skipped.
+fn load_config(mut c: Config, filename: str, ignore: str) needs { std.sys.Fs } fails { ConfError } {
+    let base = get_basename(filename)
+    let section: Section = .None
+    let lineno: u64 = 0
+    let text = read_lossy(filename)?
+    for line in text.lines() {
+        lineno += 1
+        let p = str_strip(line)
+        if p.is_empty() || p.starts_with("#") || p.starts_with(";") { continue }
+        if p.starts_with("[") || p.starts_with("]") {
+            let name = sub(p, 1, 1 + span_until(p, 1, "]"))
+            section = if name == "config" { .Config } else if name == "exclude" { .Exclude } else if name == "features" { .Features } else if name == "tests" { .Tests } else { .None }
+            continue
+        }
+        let q: Option<str> = .None
+        if index_from(p, "=", 0) is .Some(e) {
+            q = .Some(str_strip(sub(p, e + 1, p.len())))
+            p = sub(p, 0, e)
+        }
+        match section {
+            .Config => {
+                let .Some(v) = q else {
+                    c.notes.push("$filename:$lineno: syntax error\n")
+                    continue
+                }
+                if ignore.contains(p) {
+                    c.notes.push("$filename:$lineno: ignoring $p=$v\n")
+                    continue
+                }
+                if !set_config(mut c, base, p, v)? { c.exclude.push(compose_path(base, p)) }
+            }
+            .Exclude => c.exclude.push(compose_path(base, p))
+            .Features => {
+                let on = match q { .None => true, .Some(v) => v == "yes" }
+                if on { c.harness_features.push(" $p") } else { c.harness_skip_features.push(" $p") }
+            }
+            .Tests => c.tests.push(compose_path(base, p))
+            .None => {}
+        }
+    }
+}
+
+/// Applies one setting. False: no such setting.
+priv fn set_config(mut c: Config, base: str, p: str, q: str) -> bool needs { std.sys.Fs } fails { ConfError } {
+    if p == "style" { c.new_style = q == "new" }
+    else if p == "testdir" { enumerate_tests(mut c.tests, compose_path(base, q))? }
+    else if p == "harnessdir" { c.harness_dir = compose_path(base, q) }
+    else if p == "harnessexclude" { c.harness_exclude.push(" $q") }
+    else if p == "features" { c.harness_features.push(" $q") }
+    else if p == "skip-features" { c.harness_skip_features.push(" $q") }
+    else if p == "mode" {
+        c.test_mode = if q == "default" || q == "default-nostrict" { .DefaultNostrict } else if q == "default-strict" { .DefaultStrict } else if q == "nostrict" { .Nostrict } else if q == "strict" { .Strict } else if q == "all" || q == "both" { .All } else { fail ConfError { message: "unknown test mode: $q", code: 2 } }
+    }
+    else if p == "strict" { if q == "skip" || q == "no" { c.test_mode = .Nostrict } }
+    else if p == "nostrict" { if q == "skip" || q == "no" { c.test_mode = .Strict } }
+    else if p == "async" { c.skip_async = q != "yes" }
+    else if p == "module" { c.skip_module = q != "yes" }
+    else if p == "verbose" { c.verbose = q == "yes" }
+    else if p == "errorfile" { c.error_filename = compose_path(base, q) }
+    else if p == "excludefile" {
+        let path = compose_path(base, q)
+        namelist_load(mut c.exclude, get_basename(path), read_lossy(path)?)
+    }
+    else if p == "reportfile" { c.report_filename = compose_path(base, q) }
+    else { return false }
+    true
+}
+
+/// Moves the directories in `c.exclude` to a list of their own, and removes the tests in them.
+/// Returns how many tests it removed.
+fn update_exclude_dirs(mut c: Config) -> u64 {
+    let dirs: Vec<str> = []
+    let files: Vec<str> = []
+    for i in 0..c.exclude.len() {
+        if c.exclude[i].ends_with("/") { dirs.push(c.exclude[i].clone()) } else { files.push(c.exclude[i].clone()) }
+    }
+    c.exclude = move files
+    let kept: Vec<str> = []
+    let removed: u64 = 0
+    for i in 0..c.tests.len() {
+        let out = false
+        for j in 0..dirs.len() {
+            if c.tests[i].starts_with(dirs[j]) {
+                out = true
+                break
+            }
+        }
+        if out { removed += 1 } else { kept.push(c.tests[i].clone()) }
+    }
+    c.tests = move kept
+    removed
+}

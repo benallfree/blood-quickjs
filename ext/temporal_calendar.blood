@@ -1,0 +1,1052 @@
+namespace temporal
+
+/// Days of each month of a common year; entry 0 is unused.
+pub const TI_ISO_MONTH_DAYS: [i32; 13] = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+/// By `CAL_*`.
+pub const TI_CALENDAR_NAMES: [str; 16] = [
+    "buddhist", "chinese", "coptic", "dangi", "ethioaa", "ethiopic"
+    "gregory", "hebrew", "indian", "islamic-civil", "islamic-tbla"
+    "islamic-umalqura", "iso8601", "japanese", "persian", "roc"
+]
+
+pub fn ti_calendar_string_to_enum(s: str) -> i32 {
+    for i in 0..16 {
+        if s == TI_CALENDAR_NAMES[i] { return i.to_i32() }
+    }
+    if s == "ethiopic-amete-alem" { return CAL_ETHIOAA }
+    if s == "islamicc" { return CAL_ISLAMIC_CIVIL }
+    CAL_UNKNOWN
+}
+/// Empty for an unknown calendar.
+pub fn ti_calendar_enum_to_string(cal: i32) -> str {
+    if cal >= 0 && cal < CAL_COUNT { TI_CALENDAR_NAMES[cal.to_u64()].clone() } else { "" }
+}
+
+// One year of the Chinese or Dangi tables is three bytes, the first one lowest.
+fn cce_cny_month(e: u32) -> i32 { (e & 1).to_i32() + 1 }
+fn cce_cny_day(e: u32) -> i32 { ((e >> 1) & 0x1f).to_i32() + 1 }
+fn cce_leap_month(e: u32) -> i32 { (((e >> 6) & 3) | (((e >> 8) & 3) << 2)).to_i32() }
+fn cce_num_months(e: u32) -> i32 { if cce_leap_month(e) != 0 { 13 } else { 12 } }
+fn cce_month_bitmap(e: u32) -> u32 { ((e >> 10) & 0x3f) | (((e >> 16) & 0x7f) << 6) }
+fn cce_month_length(e: u32, month_idx: i32) -> i32 { if ((cce_month_bitmap(e) >> month_idx.to_u32()) & 1) != 0 { 30 } else { 29 } }
+
+/// The entry of the year that contains the new year's day of Gregorian year `year`.
+@overflow(wrap)
+fn lookup_chinese_year(year: i32) -> Option<u32> {
+    let idx = year - 1800
+    if idx < 0 || idx >= CHINESE_CALENDAR_DATA.len().to_i32() { .None } else { .Some(CHINESE_CALENDAR_DATA[idx.to_u64()]) }
+}
+@overflow(wrap)
+fn lookup_dangi_year(year: i32) -> Option<u32> {
+    let idx = year - 1800
+    if idx < 0 || idx >= DANGI_CALENDAR_DATA.len().to_i32() { .None } else { .Some(DANGI_CALENDAR_DATA[idx.to_u64()]) }
+}
+fn lookup_lunar_year(cal: i32, year: i32) -> Option<u32> { if cal == CAL_DANGI { lookup_dangi_year(year) } else { lookup_chinese_year(year) } }
+
+/// The related Gregorian year of a Chinese or Dangi date.
+@overflow(wrap)
+pub fn ti_chinese_related_year(cal: i32, iso_year: i32, iso_month: i32, iso_day: i32) -> i32 {
+    if lookup_lunar_year(cal, iso_year) is .Some(e) {
+        if iso_month < cce_cny_month(e) || (iso_month == cce_cny_month(e) && iso_day < cce_cny_day(e)) { return iso_year - 1 }
+    }
+    iso_year
+}
+
+/// Days from 0001-01-01.
+@overflow(wrap)
+pub fn pdt_to_ordinal_days(year: i32, month: i32, day: i32) -> i64 {
+    let y = year.to_i64() - 1
+    let days = y * 365 + floor_div64(y, 4) - floor_div64(y, 100) + floor_div64(y, 400)
+    let i = 1
+    while i < month && i <= 12 {
+        days += TI_ISO_MONTH_DAYS[i.to_u64()].to_i64()
+        i += 1
+    }
+    if month > 2 && pd_is_leap_year(year) { days += 1 }
+    days + day.to_i64() - 1
+}
+/// Year, month and day of a count from `pdt_to_ordinal_days`.
+@overflow(wrap)
+pub fn pdt_from_ordinal_days(ordinal: i64) -> (i32, i32, i32) {
+    let (n400, r400) = floor_divrem64(ordinal, 146097)
+    let (n100, r100) = floor_divrem64(r400, 36524)
+    if n100 == 4 {
+        n100 = 3
+        r100 = 36524
+    }
+    let y = 1 + n400 * 400 + n100 * 100
+    let (n4, r4) = floor_divrem64(r100, 1461)
+    y += n4 * 4
+    let (n1, r1) = floor_divrem64(r4, 365)
+    if n1 == 4 {
+        n1 = 3
+        r1 = 365
+    }
+    y += n1
+    let doy = r1.to_i32()
+    for i in 1..=12 {
+        let dim = TI_ISO_MONTH_DAYS[i]
+        if i == 2 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0) { dim = 29 }
+        if doy < dim { return (y.to_i32(), i.to_i32(), doy + 1) }
+        doy -= dim
+    }
+    (y.to_i32(), 12, 31)
+}
+
+fn lunar_days_in_year(entry: Option<u32>) -> i32 {
+    let .Some(e) = entry else { return 365 }
+    let days = 0
+    for i in 0..cce_num_months(e) { days += cce_month_length(e, i) }
+    days
+}
+fn lunar_months_in_year(entry: Option<u32>) -> i32 {
+    let .Some(e) = entry else { return 12 }
+    cce_num_months(e)
+}
+fn lunar_days_in_month(entry: Option<u32>, month: i32) -> i32 {
+    let .Some(e) = entry else { return 30 }
+    if month < 1 || month > cce_num_months(e) { return 30 }
+    cce_month_length(e, month - 1)
+}
+
+fn coptic_ethiopic_is_leap(year: i32) -> bool { (year & 3) == 3 }
+fn coptic_ethiopic_days_in_year(year: i32) -> i32 { if coptic_ethiopic_is_leap(year) { 366 } else { 365 } }
+fn coptic_ethiopic_days_in_month(year: i32, month: i32) -> i32 {
+    if month != 13 { return 30 }
+    if coptic_ethiopic_is_leap(year) { 6 } else { 5 }
+}
+
+fn persian_is_leap(year: i32) -> bool {
+    let rem = (25 * year.to_i64() + 11) % 33
+    if rem < 0 { rem += 33 }
+    rem < 8
+}
+fn persian_days_in_year(year: i32) -> i32 { if persian_is_leap(year) { 366 } else { 365 } }
+fn persian_days_in_month(year: i32, month: i32) -> i32 {
+    if month < 1 || month > 12 { return 30 }
+    if month == 12 { return if persian_is_leap(year) { 30 } else { 29 } }
+    if month <= 6 { 31 } else { 30 }
+}
+
+fn islamic_civil_is_leap(year: i32) -> bool {
+    let rem = year % 30
+    if rem < 0 { rem += 30 }
+    match rem {
+        2 | 5 | 7 | 10 | 13 | 16 | 18 | 21 | 24 | 26 | 29 => true,
+        _ => false,
+    }
+}
+fn islamic_civil_days_in_year(year: i32) -> i32 { if islamic_civil_is_leap(year) { 355 } else { 354 } }
+fn islamic_civil_days_in_month(year: i32, month: i32) -> i32 {
+    if month < 1 || month > 12 { return 30 }
+    if month == 12 { return if islamic_civil_is_leap(year) { 30 } else { 29 } }
+    if month % 2 == 1 { 30 } else { 29 }
+}
+
+fn indian_is_leap(year: i32) -> bool { (year & 3) == 2 }
+fn indian_days_in_year(year: i32) -> i32 { if indian_is_leap(year) { 366 } else { 365 } }
+fn indian_days_in_month(year: i32, month: i32) -> i32 {
+    if month < 1 || month > 12 { return 30 }
+    if month == 1 { return if indian_is_leap(year) { 31 } else { 30 } }
+    if month <= 6 { 31 } else { 30 }
+}
+/// The ordinal of the first day of an Indian year.
+@overflow(wrap)
+fn indian_year_start(year: i32) -> i64 { pdt_to_ordinal_days(year + 78, 3, if indian_is_leap(year) { 21 } else { 22 }) }
+@overflow(wrap)
+fn ti_indian_to_iso(year: i32, month: i32, day: i32) -> Option<(i32, i32, i32)> {
+    if month < 1 || month > 12 { return .None }
+    if day < 1 || day > indian_days_in_month(year, month) { return .None }
+    let doy = day - 1
+    for i in 1..month { doy += indian_days_in_month(year, i) }
+    .Some(pdt_from_ordinal_days(indian_year_start(year) + doy.to_i64()))
+}
+@overflow(wrap)
+fn ti_iso_to_indian(iso_y: i32, iso_m: i32, iso_d: i32) -> (i32, i32, i32) {
+    let iso_ord = pdt_to_ordinal_days(iso_y, iso_m, iso_d)
+    for k in 0..3 {
+        let y = iso_y - 79 + k.to_i32()
+        let base = indian_year_start(y)
+        if iso_ord >= base && iso_ord < base + indian_days_in_year(y).to_i64() {
+            let doy = (iso_ord - base).to_i32()
+            let m: i32 = 1
+            while m <= 12 && doy >= indian_days_in_month(y, m) {
+                doy -= indian_days_in_month(y, m)
+                m += 1
+            }
+            return (y, m, doy + 1)
+        }
+    }
+    (iso_y, iso_m, iso_d)
+}
+
+@overflow(wrap)
+fn hebrew_is_leap(year: i32) -> bool {
+    let mod = (7 * year + 1) % 19
+    if mod < 0 { mod += 19 }
+    mod < 7
+}
+fn hebrew_months_in_year(year: i32) -> i32 { if hebrew_is_leap(year) { 13 } else { 12 } }
+/// Lengths of the years 5730 to 5809.
+const HEBREW_YEAR_LENGTHS: [i32; 80] = [
+    383, 354, 355, 383, 355, 354, 385, 353, 384, 355,
+    355, 383, 354, 355, 385, 354, 383, 355, 354, 383,
+    355, 354, 385, 353, 355, 384, 355, 383, 354, 355,
+    385, 353, 354, 385, 355, 383, 354, 355, 383, 354,
+    355, 385, 354, 353, 385, 354, 385, 353, 354, 385,
+    355, 353, 384, 355, 383, 355, 354, 385, 355, 354,
+    383, 355, 354, 383, 355, 385, 354, 353, 385, 354,
+    355, 383, 354, 385, 353, 355, 384, 355, 353, 384
+]
+/// Lengths of the years 0 to 10.
+const HEBREW_YEAR_LENGTHS_EPOCH: [i32; 11] = [384, 355, 355, 383, 354, 355, 385, 354, 383, 355, 354]
+@overflow(wrap)
+fn hebrew_days_in_year(year: i32) -> i32 {
+    if year >= 0 && year <= 10 { return HEBREW_YEAR_LENGTHS_EPOCH[year.to_u64()] }
+    if year >= 5730 && year <= 5809 { return HEBREW_YEAR_LENGTHS[(year - 5730).to_u64()] }
+    (hebrew_start_of_year(year + 1) - hebrew_start_of_year(year)).to_i32()
+}
+/// The year type sets the lengths of Heshvan and Kislev: 29 and 29 in a deficient year, 29 and 30
+/// in a regular one, 30 and 30 in a complete one.
+fn hebrew_days_in_month(year: i32, month: i32) -> i32 {
+    let leap = hebrew_is_leap(year)
+    let days_in_year = hebrew_days_in_year(year)
+    if month < 1 || month > (if leap { 13 } else { 12 }) { return 30 }
+    let is_deficient = days_in_year == (if leap { 383 } else { 353 })
+    let is_complete = days_in_year == (if leap { 385 } else { 355 })
+    match month {
+        1 | 5 => 30,
+        2 => if is_complete { 30 } else { 29 },
+        3 => if is_deficient { 29 } else { 30 },
+        4 => 29,
+        _ => if (month % 2 == 0) == leap { 30 } else { 29 },
+    }
+}
+/// Days to the end of each month: deficient, normal and complete years.
+const HEBREW_MONTH_START: [[i32; 3]; 14] = [
+    [0, 0, 0], [30, 30, 30], [59, 59, 60], [88, 89, 90], [117, 118, 119], [147, 148, 149], [176, 177, 178]
+    [206, 207, 208], [235, 236, 237], [265, 266, 267], [294, 295, 296], [324, 325, 326], [353, 354, 355], [353, 354, 355]
+]
+const HEBREW_LEAP_MONTH_START: [[i32; 3]; 14] = [
+    [0, 0, 0], [30, 30, 30], [59, 59, 60], [88, 89, 90], [117, 118, 119], [147, 148, 149], [177, 178, 179]
+    [206, 207, 208], [236, 237, 238], [265, 266, 267], [295, 296, 297], [324, 325, 326], [354, 355, 356], [383, 384, 385]
+]
+fn hebrew_month_end(leap: bool, i: i32, type: i32) -> i32 {
+    let k = (if i > 13 { 13 } else { i }).to_u64()
+    if leap { HEBREW_LEAP_MONTH_START[k][type.to_u64()] } else { HEBREW_MONTH_START[k][type.to_u64()] }
+}
+const HEBREW_HOUR_PARTS: i64 = 1080
+const HEBREW_DAY_PARTS: i64 = 25920
+const HEBREW_MONTH_FRACT: i64 = 13753
+const HEBREW_MONTH_PARTS: i64 = 765433
+const HEBREW_BAHARAD: i64 = 12084
+/// 1 Tishri 1 is day 1 here and ordinal -1373427.
+const HEBREW_EPOCH_OFFSET: i64 = 1373428
+@overflow(wrap)
+fn hebrew_start_of_year(year: i32) -> i64 {
+    let months = floor_div64(235 * year.to_i64() - 234, 19)
+    let frac = months * HEBREW_MONTH_FRACT + HEBREW_BAHARAD
+    let frac_div = floor_div64(frac, HEBREW_DAY_PARTS)
+    let day = months * 29 + frac_div
+    frac = frac - frac_div * HEBREW_DAY_PARTS
+    let wd = (day % 7 + 7) % 7
+    if wd == 2 || wd == 4 || wd == 6 {
+        day += 1
+    } else if wd == 1 && frac >= 15 * HEBREW_HOUR_PARTS + 204 && !hebrew_is_leap(year) {
+        day += 2
+    } else if wd == 0 && frac >= 21 * HEBREW_HOUR_PARTS + 589 && hebrew_is_leap(year - 1) {
+        day += 1
+    }
+    day
+}
+/// 0 deficient, 1 normal, 2 complete.
+@overflow(wrap)
+fn hebrew_year_type(year: i32) -> i32 {
+    let len = (hebrew_start_of_year(year + 1) - hebrew_start_of_year(year)).to_i32()
+    if hebrew_is_leap(year) { len -= 30 }
+    if len == 353 { 0 } else if len == 355 { 2 } else { 1 }
+}
+@overflow(wrap)
+fn ti_hebrew_date_to_iso(year: i32, month: i32, day: i32) -> (i32, i32, i32) {
+    let d = hebrew_start_of_year(year) + day.to_i64() - 1
+    if month > 1 { d += hebrew_month_end(hebrew_is_leap(year), month - 1, hebrew_year_type(year)).to_i64() }
+    pdt_from_ordinal_days(d - HEBREW_EPOCH_OFFSET)
+}
+@overflow(wrap)
+fn ti_iso_to_hebrew_date(iso_year: i32, iso_month: i32, iso_day: i32) -> (i32, i32, i32) {
+    let d = pdt_to_ordinal_days(iso_year, iso_month, iso_day) + HEBREW_EPOCH_OFFSET
+    let est_months = floor_div64(d * HEBREW_DAY_PARTS, HEBREW_MONTH_PARTS)
+    let year = floor_div64(19 * est_months + 234, 235).to_i32() + 1
+    if year < 1 { year = 1 }
+    while d < hebrew_start_of_year(year) { year -= 1 }
+    while d > hebrew_start_of_year(year + 1) { year += 1 }
+    let day_of_year = (d - hebrew_start_of_year(year)).to_i32() + 1
+    let type = hebrew_year_type(year)
+    let leap = hebrew_is_leap(year)
+    let month: i32 = 0
+    while month < 13 && day_of_year > hebrew_month_end(leap, month + 1, type) { month += 1 }
+    (year, month + 1, day_of_year - hebrew_month_end(leap, month, type))
+}
+
+// The table covers the years 1300 to 1600; outside it the civil rules apply.
+const UMALQURA_YEAR_START: i32 = 1300
+const UMALQURA_YEAR_END: i32 = 1600
+fn umalqura_in_range(year: i32) -> bool { year >= UMALQURA_YEAR_START && year <= UMALQURA_YEAR_END }
+@overflow(wrap)
+fn umalqura_month_length(year_idx: i32, month: i32) -> i32 {
+    if ((UMALQURA_YEAR_LENGTHS[year_idx.to_u64()].to_u32() >> (12 - month).to_u32()) & 1) != 0 { 30 } else { 29 }
+}
+fn islamic_umalqura_is_leap(year: i32) -> bool {
+    if !umalqura_in_range(year) { return islamic_civil_is_leap(year) }
+    islamic_umalqura_days_in_year(year) == 355
+}
+fn islamic_umalqura_days_in_year(year: i32) -> i32 {
+    if !umalqura_in_range(year) { return islamic_civil_days_in_year(year) }
+    let n = 0
+    for m in 1..=12 { n += umalqura_month_length(year - UMALQURA_YEAR_START, m.to_i32()) }
+    n
+}
+fn islamic_umalqura_days_in_month(year: i32, month: i32) -> i32 {
+    if !umalqura_in_range(year) { return islamic_civil_days_in_month(year, month) }
+    if month < 1 || month > 12 { return 29 }
+    umalqura_month_length(year - UMALQURA_YEAR_START, month)
+}
+
+const ISLAMIC_CIVIL_EPOCH_ORDINAL: i64 = 227014
+const ISLAMIC_TBLA_EPOCH_ORDINAL: i64 = 227013
+@overflow(wrap)
+fn islamic_civil_month_start(year: i32, month: i32) -> i64 {
+    (59 * month.to_i64() + 1) / 2 + 354 * (year - 1).to_i64() + floor_div64(11 * year.to_i64() + 3, 30)
+}
+@overflow(wrap)
+fn islamic_to_iso(epoch: i64, year: i32, month: i32, day: i32) -> (i32, i32, i32) {
+    pdt_from_ordinal_days(epoch + islamic_civil_month_start(year, month - 1) + (day - 1).to_i64())
+}
+@overflow(wrap)
+fn iso_to_islamic(epoch: i64, iso_year: i32, iso_month: i32, iso_day: i32) -> (i32, i32, i32) {
+    let days = pdt_to_ordinal_days(iso_year, iso_month, iso_day) - epoch
+    let y = floor_div64(30 * days + 10646, 10631).to_i32()
+    let yd = islamic_civil_month_start(y, 0)
+    while yd > days {
+        y -= 1
+        yd = islamic_civil_month_start(y, 0)
+    }
+    while yd + islamic_civil_days_in_year(y).to_i64() <= days {
+        y += 1
+        yd = islamic_civil_month_start(y, 0)
+    }
+    let doy = (days - yd).to_i32()
+    let m: i32 = 0
+    while m < 11 && doy >= islamic_civil_days_in_month(y, m + 1) {
+        doy -= islamic_civil_days_in_month(y, m + 1)
+        m += 1
+    }
+    (y, m + 1, doy + 1)
+}
+@overflow(wrap)
+fn ti_islamic_umalqura_to_iso(year: i32, month: i32, day: i32) -> (i32, i32, i32) {
+    if !umalqura_in_range(year) { return islamic_to_iso(ISLAMIC_CIVIL_EPOCH_ORDINAL, year, month, day) }
+    let idx = year - UMALQURA_YEAR_START
+    let days = UMALQURA_YEAR_STARTS[idx.to_u64()].to_i64()
+    for m in 1..month { days += umalqura_month_length(idx, m).to_i64() }
+    pdt_from_ordinal_days(ISLAMIC_CIVIL_EPOCH_ORDINAL + days + (day - 1).to_i64())
+}
+@overflow(wrap)
+fn ti_iso_to_islamic_umalqura(iso_year: i32, iso_month: i32, iso_day: i32) -> (i32, i32, i32) {
+    let days = pdt_to_ordinal_days(iso_year, iso_month, iso_day) - ISLAMIC_CIVIL_EPOCH_ORDINAL
+    if days < UMALQURA_YEAR_STARTS[0].to_i64() || days >= UMALQURA_YEAR_STARTS[301].to_i64() {
+        return iso_to_islamic(ISLAMIC_CIVIL_EPOCH_ORDINAL, iso_year, iso_month, iso_day)
+    }
+    let lo: i32 = 0
+    let hi: i32 = 300
+    while lo < hi {
+        let mid = lo + (hi - lo + 1) / 2
+        if UMALQURA_YEAR_STARTS[mid.to_u64()].to_i64() <= days { lo = mid } else { hi = mid - 1 }
+    }
+    let doy = (days - UMALQURA_YEAR_STARTS[lo.to_u64()].to_i64()).to_i32()
+    let m: i32 = 0
+    while m < 11 && doy >= umalqura_month_length(lo, m + 1) {
+        doy -= umalqura_month_length(lo, m + 1)
+        m += 1
+    }
+    (UMALQURA_YEAR_START + lo, m + 1, doy + 1)
+}
+
+/// Thout 1 of year 1: 284-08-29.
+const COPTIC_EPOCH_ORDINAL: i64 = 103604
+/// Maskaram 1 of year 1: 0008-08-27.
+const ETHIOPIC_EPOCH_ORDINAL: i64 = 2795
+@overflow(wrap)
+fn coptic_to_iso(epoch: i64, year: i32, month: i32, day: i32) -> (i32, i32, i32) {
+    pdt_from_ordinal_days(epoch + 365 * (year - 1).to_i64() + floor_div64(year.to_i64(), 4) + (30 * (month - 1)).to_i64() + (day - 1).to_i64())
+}
+@overflow(wrap)
+fn iso_to_coptic(epoch: i64, iso_year: i32, iso_month: i32, iso_day: i32) -> (i32, i32, i32) {
+    let ordinal = pdt_to_ordinal_days(iso_year, iso_month, iso_day) - epoch
+    let (q, r) = floor_divrem64(ordinal, 1461)
+    let n = if r < 365 { 0 } else if r < 730 { 1 } else if r < 1096 { 2 } else { 3 }
+    let year = (4 * q + n + 1).to_i32()
+    let remaining = ordinal - ((365 * (year - 1)).to_i64() + floor_div64(year.to_i64(), 4))
+    (year, (remaining / 30 + 1).to_i32(), (remaining % 30 + 1).to_i32())
+}
+
+/// 1 Farvardin 1: 622-03-21.
+const PERSIAN_EPOCH_ORDINAL: i64 = 226894
+const PERSIAN_NUM_DAYS: [i32; 12] = [0, 31, 62, 93, 124, 155, 186, 216, 246, 276, 306, 336]
+@overflow(wrap)
+fn ti_persian_to_iso(year: i32, month: i32, day: i32) -> (i32, i32, i32) {
+    let days = 365 * (year - 1).to_i64() + floor_div64(8 * year.to_i64() + 21, 33)
+    if month > 1 && month <= 12 { days += PERSIAN_NUM_DAYS[(month - 1).to_u64()].to_i64() }
+    pdt_from_ordinal_days(PERSIAN_EPOCH_ORDINAL + days + (day - 1).to_i64())
+}
+@overflow(wrap)
+fn ti_iso_to_persian(iso_year: i32, iso_month: i32, iso_day: i32) -> (i32, i32, i32) {
+    let days = pdt_to_ordinal_days(iso_year, iso_month, iso_day) - PERSIAN_EPOCH_ORDINAL
+    let y = floor_div64(33 * days + 3, 12053) + 1
+    let day_of_year = days - (365 * (y - 1) + floor_div64(8 * y + 21, 33))
+    if day_of_year == 365 && !persian_is_leap(y.to_i32()) {
+        y += 1
+        day_of_year = days - (365 * (y - 1) + floor_div64(8 * y + 21, 33))
+    }
+    let m = if day_of_year < 216 { day_of_year / 31 } else { (day_of_year - 6) / 30 }
+    let k: u64 = if m < 0 { 0 } else if m > 11 { 11 } else { m.to_u64() }
+    (y.to_i32(), m.to_i32() + 1, (day_of_year - PERSIAN_NUM_DAYS[k].to_i64() + 1).to_i32())
+}
+
+fn ti_chinese_date_to_iso(cal: i32, year: i32, month: i32, day: i32) -> Option<(i32, i32, i32)> {
+    let .Some(e) = lookup_lunar_year(cal, year) else { return .None }
+    if month < 1 || month > cce_num_months(e) || day < 1 || day > cce_month_length(e, month - 1) { return .None }
+    let doy = day
+    for i in 0..month - 1 { doy += cce_month_length(e, i) }
+    .Some(pdt_from_ordinal_days(pdt_to_ordinal_days(year, cce_cny_month(e), cce_cny_day(e)) + doy.to_i64() - 1))
+}
+@overflow(wrap)
+fn ti_iso_to_chinese_date(cal: i32, iso_year: i32, iso_month: i32, iso_day: i32) -> Option<(i32, i32, i32)> {
+    let target = pdt_to_ordinal_days(iso_year, iso_month, iso_day)
+    // The new year falls in January or February, so only these two years can contain the date.
+    for k in 0..2 {
+        let y = iso_year - 1 + k.to_i32()
+        if lookup_lunar_year(cal, y) is .Some(e) {
+            let ny = pdt_to_ordinal_days(y, cce_cny_month(e), cce_cny_day(e))
+            if target >= ny && target < ny + lunar_days_in_year(.Some(e)).to_i64() {
+                let doy = (target - ny).to_i32() + 1
+                let month = 1
+                while month <= cce_num_months(e) && doy > cce_month_length(e, month - 1) {
+                    doy -= cce_month_length(e, month - 1)
+                    month += 1
+                }
+                return .Some((y, month, doy))
+            }
+        }
+    }
+    .None
+}
+
+/// CalendarDateToISO. None for an invalid Indian date; a Chinese or Dangi date outside the tables
+/// is taken as an ISO date.
+@overflow(wrap)
+pub fn ti_calendar_date_to_iso(cal: i32, year: i32, month: i32, day: i32) -> Option<(i32, i32, i32)> {
+    match cal {
+        CAL_BUDDHIST => .Some((year - 543, month, day)),
+        CAL_ROC => .Some((year + 1911, month, day)),
+        CAL_COPTIC => .Some(coptic_to_iso(COPTIC_EPOCH_ORDINAL, year, month, day)),
+        CAL_ETHIOPIC => .Some(coptic_to_iso(ETHIOPIC_EPOCH_ORDINAL, year, month, day)),
+        CAL_ETHIOAA => .Some(coptic_to_iso(ETHIOPIC_EPOCH_ORDINAL, year - 5500, month, day)),
+        CAL_HEBREW => .Some(ti_hebrew_date_to_iso(year, month, day)),
+        CAL_PERSIAN => .Some(ti_persian_to_iso(year, month, day)),
+        CAL_ISLAMIC_CIVIL => .Some(islamic_to_iso(ISLAMIC_CIVIL_EPOCH_ORDINAL, year, month, day)),
+        CAL_ISLAMIC_TBLA => .Some(islamic_to_iso(ISLAMIC_TBLA_EPOCH_ORDINAL, year, month, day)),
+        CAL_ISLAMIC_UMALQURA => .Some(ti_islamic_umalqura_to_iso(year, month, day)),
+        CAL_INDIAN => ti_indian_to_iso(year, month, day),
+        CAL_CHINESE | CAL_DANGI => {
+            if ti_chinese_date_to_iso(cal, year, month, day) is .Some(d) { return .Some(d) }
+            .Some((year, month, day))
+        },
+        _ => .Some((year, month, day)),
+    }
+}
+/// ISOToCalendarDate: year, month and day in the calendar.
+@overflow(wrap)
+pub fn ti_iso_to_calendar_date(cal: i32, year: i32, month: i32, day: i32) -> (i32, i32, i32) {
+    match cal {
+        CAL_BUDDHIST => (year + 543, month, day),
+        CAL_ROC => (year - 1911, month, day),
+        CAL_COPTIC => iso_to_coptic(COPTIC_EPOCH_ORDINAL, year, month, day),
+        CAL_ETHIOPIC => iso_to_coptic(ETHIOPIC_EPOCH_ORDINAL, year, month, day),
+        CAL_ETHIOAA => {
+            let (y, m, d) = iso_to_coptic(ETHIOPIC_EPOCH_ORDINAL, year, month, day)
+            (y + 5500, m, d)
+        },
+        CAL_HEBREW => ti_iso_to_hebrew_date(year, month, day),
+        CAL_PERSIAN => ti_iso_to_persian(year, month, day),
+        CAL_ISLAMIC_CIVIL => iso_to_islamic(ISLAMIC_CIVIL_EPOCH_ORDINAL, year, month, day),
+        CAL_ISLAMIC_TBLA => iso_to_islamic(ISLAMIC_TBLA_EPOCH_ORDINAL, year, month, day),
+        CAL_ISLAMIC_UMALQURA => ti_iso_to_islamic_umalqura(year, month, day),
+        CAL_INDIAN => ti_iso_to_indian(year, month, day),
+        CAL_CHINESE | CAL_DANGI => {
+            if ti_iso_to_chinese_date(cal, year, month, day) is .Some(d) { return d }
+            (year, month, day)
+        },
+        _ => (year, month, day),
+    }
+}
+
+@overflow(wrap)
+pub fn ti_calendar_is_leap_year(cal: i32, year: i32) -> bool {
+    match cal {
+        CAL_COPTIC | CAL_ETHIOPIC | CAL_ETHIOAA => coptic_ethiopic_is_leap(year),
+        CAL_PERSIAN => persian_is_leap(year),
+        CAL_ISLAMIC_CIVIL | CAL_ISLAMIC_TBLA => islamic_civil_is_leap(year),
+        CAL_INDIAN => indian_is_leap(year),
+        CAL_CHINESE | CAL_DANGI => lunar_months_in_year(lookup_lunar_year(cal, year)) == 13,
+        CAL_HEBREW => hebrew_is_leap(year),
+        CAL_ISLAMIC_UMALQURA => islamic_umalqura_is_leap(year),
+        CAL_BUDDHIST => pd_is_leap_year(year - 543),
+        CAL_ROC => pd_is_leap_year(year + 1911),
+        _ => pd_is_leap_year(year),
+    }
+}
+@overflow(wrap)
+pub fn ti_calendar_days_in_year(cal: i32, year: i32) -> i32 {
+    match cal {
+        CAL_COPTIC | CAL_ETHIOPIC | CAL_ETHIOAA => coptic_ethiopic_days_in_year(year),
+        CAL_PERSIAN => persian_days_in_year(year),
+        CAL_ISLAMIC_CIVIL | CAL_ISLAMIC_TBLA => islamic_civil_days_in_year(year),
+        CAL_INDIAN => indian_days_in_year(year),
+        CAL_CHINESE | CAL_DANGI => lunar_days_in_year(lookup_lunar_year(cal, year)),
+        CAL_HEBREW => hebrew_days_in_year(year),
+        CAL_ISLAMIC_UMALQURA => islamic_umalqura_days_in_year(year),
+        _ => if ti_calendar_is_leap_year(cal, year) { 366 } else { 365 },
+    }
+}
+pub fn ti_calendar_months_in_year(cal: i32, year: i32) -> i32 {
+    match cal {
+        CAL_COPTIC | CAL_ETHIOPIC | CAL_ETHIOAA => 13,
+        CAL_CHINESE | CAL_DANGI => lunar_months_in_year(lookup_lunar_year(cal, year)),
+        CAL_HEBREW => hebrew_months_in_year(year),
+        _ => 12,
+    }
+}
+@overflow(wrap)
+pub fn ti_calendar_days_in_month(cal: i32, year: i32, month: i32) -> i32 {
+    match cal {
+        CAL_COPTIC | CAL_ETHIOPIC | CAL_ETHIOAA => coptic_ethiopic_days_in_month(year, month),
+        CAL_PERSIAN => persian_days_in_month(year, month),
+        CAL_ISLAMIC_CIVIL | CAL_ISLAMIC_TBLA => islamic_civil_days_in_month(year, month),
+        CAL_INDIAN => indian_days_in_month(year, month),
+        CAL_CHINESE | CAL_DANGI => lunar_days_in_month(lookup_lunar_year(cal, year), month),
+        CAL_HEBREW => hebrew_days_in_month(year, month),
+        CAL_ISLAMIC_UMALQURA => islamic_umalqura_days_in_month(year, month),
+        CAL_BUDDHIST => pd_days_in_month(year - 543, month),
+        CAL_ROC => pd_days_in_month(year + 1911, month),
+        _ => pd_days_in_month(year, month),
+    }
+}
+@overflow(wrap)
+pub fn ti_calendar_day_of_year(cal: i32, year: i32, month: i32, day0: i32) -> i32 {
+    let day = day0
+    let dim = ti_calendar_days_in_month(cal, year, month)
+    if day > dim { day = dim } else if day < 1 { day = 1 }
+    match cal {
+        CAL_COPTIC | CAL_ETHIOPIC | CAL_ETHIOAA => ((if month > 13 { 13 } else { month }) - 1) * 30 + day,
+        CAL_CHINESE | CAL_DANGI => {
+            let .Some(e) = lookup_lunar_year(cal, year) else { return (month - 1) * 29 + day }
+            if month < 1 || month > cce_num_months(e) { return (month - 1) * 29 + day }
+            for i in 0..month - 1 { day += cce_month_length(e, i) }
+            day
+        },
+        CAL_PERSIAN | CAL_ISLAMIC_CIVIL | CAL_ISLAMIC_TBLA | CAL_INDIAN | CAL_HEBREW | CAL_ISLAMIC_UMALQURA => {
+            let i = 1
+            while i < month && i <= 13 {
+                day += ti_calendar_days_in_month(cal, year, i)
+                i += 1
+            }
+            day
+        },
+        CAL_BUDDHIST => pd_day_of_year(year - 543, month, day),
+        CAL_ROC => pd_day_of_year(year + 1911, month, day),
+        _ => pd_day_of_year(year, month, day),
+    }
+}
+
+fn compare_calendar_dates(y1: i32, m1: i32, d1: i32, y2: i32, m2: i32, d2: i32) -> i32 {
+    if y1 != y2 { return if y1 < y2 { -1 } else { 1 } }
+    if m1 != m2 { return if m1 < m2 { -1 } else { 1 } }
+    if d1 != d2 { return if d1 < d2 { -1 } else { 1 } }
+    0
+}
+@overflow(wrap)
+fn calendar_days_between(cal: i32, y1: i32, m1: i32, d1: i32, y2: i32, m2: i32, d2: i32) -> i64 {
+    let cmp = compare_calendar_dates(y1, m1, d1, y2, m2, d2)
+    if cmp == 0 { return 0 }
+    if cmp > 0 { return -calendar_days_between(cal, y2, m2, d2, y1, m1, d1) }
+    let doy_s = ti_calendar_day_of_year(cal, y1, m1, d1).to_i64()
+    let doy_e = ti_calendar_day_of_year(cal, y2, m2, d2).to_i64()
+    if y1 == y2 { return doy_e - doy_s }
+    let total = ti_calendar_days_in_year(cal, y1).to_i64() - doy_s
+    for y in y1 + 1..y2 { total += ti_calendar_days_in_year(cal, y).to_i64() }
+    total + doy_e
+}
+/// Like ISO dates: the months of every year are the same twelve.
+fn has_iso_months(cal: i32) -> bool {
+    cal == CAL_ISO8601 || cal == CAL_GREGORY || cal == CAL_BUDDHIST || cal == CAL_ROC || cal == CAL_JAPANESE
+}
+/// The results of a date difference: the days also split into weeks if the largest unit is weeks.
+fn split_weeks(largest_unit: i32, years: i64, months: i64, days: i64) -> (i64, i64, i64, i64) {
+    if largest_unit == TI_UNIT_WEEK { (years, months, days / 7, days % 7) } else { (years, months, 0, days) }
+}
+/// Years, months, weeks and days between two dates of the calendar.
+@overflow(wrap)
+pub fn ti_calendar_date_until(cal: i32, one_year: i32, one_month: i32, one_day: i32, two_year: i32, two_month: i32, two_day: i32, largest_unit: i32) -> (i64, i64, i64, i64) {
+    if has_iso_months(cal) { return ti_iso_calendar_date_until(one_year, one_month, one_day, two_year, two_month, two_day, largest_unit) }
+    let cmp = compare_calendar_dates(one_year, one_month, one_day, two_year, two_month, two_day)
+    if cmp == 0 { return (0, 0, 0, 0) }
+    let sign = -cmp
+    let years: i64 = 0
+    let months: i64 = 0
+    let cy = one_year
+    let cm = one_month
+    if largest_unit == TI_UNIT_YEAR {
+        while compare_calendar_dates(cy + sign, cm, one_day, two_year, two_month, two_day) * sign <= 0 {
+            cy += sign
+            years += sign.to_i64()
+        }
+    }
+    if largest_unit == TI_UNIT_YEAR || largest_unit == TI_UNIT_MONTH {
+        loop {
+            let ny = cy
+            let nm = cm + sign
+            if nm > ti_calendar_months_in_year(cal, ny) {
+                nm = 1
+                ny += 1
+            } else if nm < 1 {
+                ny -= 1
+                nm = ti_calendar_months_in_year(cal, ny)
+            }
+            if compare_calendar_dates(ny, nm, one_day, two_year, two_month, two_day) * sign > 0 { break }
+            cy = ny
+            cm = nm
+            months += sign.to_i64()
+        }
+    }
+    split_weeks(largest_unit, years, months, calendar_days_between(cal, cy, cm, one_day, two_year, two_month, two_day))
+}
+/// Compares year, month code, leap flag and day.
+fn compare_month_codes(y1: i32, mc1: i32, l1: bool, d1: i32, y2: i32, mc2: i32, l2: bool, d2: i32) -> i32 {
+    if y1 != y2 { return if y1 < y2 { -1 } else { 1 } }
+    if mc1 != mc2 { return if mc1 < mc2 { -1 } else { 1 } }
+    if l1 != l2 { return if l1 { 1 } else { -1 } }
+    if d1 != d2 { return if d1 < d2 { -1 } else { 1 } }
+    0
+}
+/// The month of a month code in a year; the month without L when the year has no such leap month.
+fn month_code_or_plain(cal: i32, year: i32, mc: i32, has_l: bool) -> i32 {
+    let m = ti_calendar_month_code_to_month(cal, year, mc, has_l)
+    if m < 0 { ti_calendar_month_code_to_month(cal, year, mc, false) } else { m }
+}
+/// `ti_calendar_date_until`, comparing months by month code when both dates have one (`*_has_mc`).
+@overflow(wrap)
+pub fn ti_calendar_date_until_with_monthcode(
+    cal: i32, one_year: i32, one_month: i32, one_day: i32, one_mc: i32, one_has_mc: bool, one_has_l: bool,
+    two_year: i32, two_month: i32, two_day: i32, two_mc: i32, two_has_mc: bool, two_has_l: bool, largest_unit: i32
+) -> (i64, i64, i64, i64) {
+    if has_iso_months(cal) { return ti_iso_calendar_date_until(one_year, one_month, one_day, two_year, two_month, two_day, largest_unit) }
+    let use_mc = one_has_mc && two_has_mc
+    let cmp = if use_mc { compare_month_codes(one_year, one_mc, one_has_l, one_day, two_year, two_mc, two_has_l, two_day) } else {
+        compare_calendar_dates(one_year, one_month, one_day, two_year, two_month, two_day)
+    }
+    if cmp == 0 { return (0, 0, 0, 0) }
+    let sign = -cmp
+    let years: i64 = 0
+    let months: i64 = 0
+    let cy = one_year
+    let cm = one_month
+    if largest_unit == TI_UNIT_YEAR {
+        years = two_year.to_i64() - one_year.to_i64()
+        if use_mc {
+            let month_code_cmp = compare_month_codes(0, two_mc, two_has_l, two_day, 0, one_mc, one_has_l, one_day)
+            if month_code_cmp * sign < 0 { years -= sign.to_i64() }
+            if years != 0 {
+                let vy = one_year + years.to_i32()
+                let vm = month_code_or_plain(cal, vy, one_mc, one_has_l)
+                if compare_calendar_dates(vy, vm, one_day, two_year, two_month, two_day) * sign > 0 { years -= sign.to_i64() }
+            }
+        } else if sign == 1 && (two_month < one_month || (two_month == one_month && two_day < one_day)) {
+            years -= 1
+        } else if sign == -1 && (two_month > one_month || (two_month == one_month && two_day > one_day)) {
+            years += 1
+        }
+        cy = one_year + years.to_i32()
+        cm = if use_mc { month_code_or_plain(cal, cy, one_mc, one_has_l) } else { one_month }
+    }
+    if largest_unit == TI_UNIT_YEAR || largest_unit == TI_UNIT_MONTH {
+        loop {
+            // one month on
+            let (y, mo) = ti_balance_month(cy, cm + sign, cal)
+            let c = if use_mc {
+                let (mc, has_l) = ti_calendar_month_to_month_code(cal, y, mo)
+                compare_month_codes(y, mc, has_l, one_day, two_year, two_mc, two_has_l, two_day)
+            } else { compare_calendar_dates(y, mo, one_day, two_year, two_month, two_day) }
+            if c * sign > 0 { break }
+            months += sign.to_i64()
+            cy = y
+            cm = mo
+        }
+    }
+    split_weeks(largest_unit, years, months, calendar_days_between(cal, cy, cm, one_day, two_year, two_month, two_day))
+}
+fn ti_balance_month(year: i32, month: i32, cal: i32) -> (i32, i32) { pdt_balance_month_calendar(year, month, cal) }
+
+/// The month of a month code; -1 for a leap month that the year does not have.
+@overflow(wrap)
+pub fn ti_calendar_month_code_to_month(cal: i32, year: i32, month_code: i32, has_l: bool) -> i32 {
+    if cal == CAL_HEBREW {
+        if month_code == 5 && has_l { return 6 }
+        if month_code <= 5 || !hebrew_is_leap(year) { return month_code }
+        return month_code + 1
+    }
+    if cal == CAL_CHINESE || cal == CAL_DANGI {
+        let leap_pos = if lookup_lunar_year(cal, year) is .Some(e) { cce_leap_month(e) } else { 0 }
+        if leap_pos == 0 { return if has_l { -1 } else { month_code } }
+        if has_l { return if month_code == leap_pos { leap_pos + 1 } else { -1 } }
+        return if month_code <= leap_pos { month_code } else { month_code + 1 }
+    }
+    month_code
+}
+/// The number of a month's code and whether it ends in L.
+@overflow(wrap)
+pub fn ti_calendar_month_to_month_code(cal: i32, year: i32, month: i32) -> (i32, bool) {
+    let leap_pos = match cal {
+        CAL_HEBREW => if hebrew_is_leap(year) { 5 } else { 0 },
+        CAL_CHINESE | CAL_DANGI => if lookup_lunar_year(cal, year) is .Some(e) { cce_leap_month(e) } else { 0 },
+        _ => 0,
+    }
+    if leap_pos == 0 || month <= leap_pos { return (month, false) }
+    (month - 1, month == leap_pos + 1)
+}
+
+fn ti_calendar_era(cal: i32, iso_year: i32) -> i32 {
+    match cal {
+        CAL_GREGORY => if iso_year >= 1 { TI_ERA_CE } else { TI_ERA_BCE },
+        CAL_BUDDHIST => TI_ERA_BE,
+        CAL_COPTIC | CAL_HEBREW => TI_ERA_AM,
+        CAL_ETHIOAA => TI_ERA_AA,
+        CAL_ETHIOPIC => if iso_year >= 1 { TI_ERA_AM } else { TI_ERA_AA },
+        CAL_INDIAN => TI_ERA_SHAKA,
+        CAL_ISLAMIC_CIVIL | CAL_ISLAMIC_TBLA | CAL_ISLAMIC_UMALQURA => if iso_year >= 1 { TI_ERA_AH } else { TI_ERA_BH },
+        CAL_PERSIAN => TI_ERA_AP,
+        CAL_ROC => if iso_year >= 1912 { TI_ERA_ROC } else { TI_ERA_BROC },
+        CAL_JAPANESE => if iso_year <= 0 { TI_ERA_BCE } else if iso_year < 1868 { TI_ERA_CE } else if iso_year < 1912 { TI_ERA_MEIJI } else if iso_year < 1926 {
+            TI_ERA_TAISHO
+        } else if iso_year < 1989 { TI_ERA_SHOWA } else if iso_year < 2019 { TI_ERA_HEISEI } else { TI_ERA_REIWA },
+        _ => TI_ERA_UNKNOWN,
+    }
+}
+pub fn ti_calendar_requires_era(cal: i32) -> bool { ti_calendar_era(cal, 0) != TI_ERA_UNKNOWN }
+fn ti_japanese_era_from_date(year: i32, month: i32, day: i32) -> i32 {
+    if year <= 0 { return TI_ERA_BCE }
+    if year < 1873 { return TI_ERA_CE }
+    if year < 1912 || (year == 1912 && (month < 7 || (month == 7 && day < 30))) { return TI_ERA_MEIJI }
+    if year < 1926 || (year == 1926 && (month < 12 || (month == 12 && day < 25))) { return TI_ERA_TAISHO }
+    if year < 1989 || (year == 1989 && (month < 1 || (month == 1 && day < 8))) { return TI_ERA_SHOWA }
+    if year < 2019 || (year == 2019 && (month < 5 || (month == 5 && day < 1))) { return TI_ERA_HEISEI }
+    TI_ERA_REIWA
+}
+/// Era and year in the era of a date, given in ISO and with its calendar year.
+@overflow(wrap)
+pub fn ti_calendar_era_and_era_year(cal: i32, iso_year: i32, iso_month: i32, iso_day: i32, cal_year: i32) -> (i32, i32) {
+    match cal {
+        CAL_JAPANESE => {
+            let era = ti_japanese_era_from_date(iso_year, iso_month, iso_day)
+            let y = match era {
+                TI_ERA_BCE => 1 - iso_year,
+                TI_ERA_MEIJI => iso_year - 1867,
+                TI_ERA_TAISHO => iso_year - 1911,
+                TI_ERA_SHOWA => iso_year - 1925,
+                TI_ERA_HEISEI => iso_year - 1988,
+                TI_ERA_REIWA => iso_year - 2018,
+                _ => iso_year,
+            }
+            (era, y)
+        },
+        CAL_ETHIOPIC => if cal_year >= 1 { (TI_ERA_AM, cal_year) } else { (TI_ERA_AA, cal_year + 5500) },
+        CAL_ISLAMIC_CIVIL | CAL_ISLAMIC_TBLA | CAL_ISLAMIC_UMALQURA => if cal_year >= 1 { (TI_ERA_AH, cal_year) } else { (TI_ERA_BH, 1 - cal_year) },
+        CAL_GREGORY => (ti_calendar_era(cal, iso_year), if iso_year >= 1 { iso_year } else { 1 - iso_year }),
+        CAL_ROC => {
+            let y = iso_year - 1911
+            (ti_calendar_era(cal, iso_year), if y >= 1 { y } else { 1 - y })
+        },
+        _ => (ti_calendar_era(cal, iso_year), cal_year),
+    }
+}
+
+/// The ISO reference date of a PlainMonthDay with this month code and day. `overflow_year` is the
+/// year given by the program for validation, or 0.
+@overflow(wrap)
+pub fn ti_calendar_monthday_iso_reference_date(cal: i32, month0: i32, has_l0: bool, day0: i32, overflow_constrain: bool, overflow_year: i32) -> Option<(i32, i32, i32)> {
+    let month = month0
+    let has_l = has_l0
+    let day = day0
+    if has_iso_months(cal) {
+        let y = if overflow_year != 0 { overflow_year } else { 1972 }
+        if month > 12 {
+            if !overflow_constrain { return .None }
+            month = 12
+        }
+        let dim = pd_days_in_month(y, month)
+        if day > dim {
+            if !overflow_constrain { return .None }
+            day = dim
+        } else if day < 1 { return .None }
+        return .Some((1972, month, day))
+    }
+    if overflow_year != 0 {
+        let resolved = ti_calendar_month_code_to_month(cal, overflow_year, month, has_l)
+        if resolved < 0 {
+            if !overflow_constrain { return .None }
+            if has_l {
+                has_l = false
+                resolved = ti_calendar_month_code_to_month(cal, overflow_year, month, false)
+            }
+            if resolved < 0 {
+                month = 1
+                has_l = false
+                resolved = ti_calendar_month_code_to_month(cal, overflow_year, 1, false)
+                if resolved < 0 { resolved = 1 }
+            }
+        }
+        let dim = ti_calendar_days_in_month(cal, overflow_year, resolved)
+        if day > dim {
+            if !overflow_constrain { return .None }
+            day = dim
+        } else if day < 1 { return .None }
+    } else {
+        let max_day: i32 = -1
+        match cal {
+            CAL_CHINESE | CAL_DANGI => {
+                if has_l {
+                    // M01L and M12L do not occur; M02L and M08L to M11L do not have 30 days.
+                    if month == 1 || month == 12 || (day >= 30 && (month == 2 || (month >= 8 && month <= 11))) {
+                        if !overflow_constrain { return .None }
+                    } else {
+                        let (found, best_year, best_dim) = find_leap_month_year(cal, month, day)
+                        if found { return ti_calendar_date_to_iso(cal, best_year, month + 1, day) }
+                        if !overflow_constrain { return .None }
+                        if best_dim >= 30 { return ti_calendar_date_to_iso(cal, best_year, month + 1, best_dim) }
+                    }
+                    has_l = false
+                }
+                max_day = 30
+            },
+            CAL_HEBREW => {
+                if has_l { max_day = if month == 5 { 30 } else { -1 } } else {
+                    max_day = match month {
+                        1 | 2 | 3 | 5 | 7 | 9 | 11 => 30,
+                        4 | 6 | 8 | 10 | 12 => 29,
+                        _ => -1,
+                    }
+                }
+            },
+            CAL_ISLAMIC_CIVIL | CAL_ISLAMIC_TBLA => { if !has_l { max_day = if month == 12 || month % 2 == 1 { 30 } else { 29 } } },
+            CAL_ISLAMIC_UMALQURA => { if !has_l { max_day = 30 } },
+            CAL_PERSIAN => { if !has_l { max_day = if month <= 6 { 31 } else { 30 } } },
+            CAL_INDIAN => { if !has_l { max_day = if month >= 1 && month <= 6 { 31 } else { 30 } } },
+            CAL_COPTIC | CAL_ETHIOPIC | CAL_ETHIOAA => { if !has_l { max_day = if month == 13 { 6 } else { 30 } } },
+            _ => {},
+        }
+        if max_day < 0 {
+            if !overflow_constrain { return .None }
+            month = 1
+            has_l = false
+            max_day = 30
+        }
+        if day > max_day {
+            if !overflow_constrain { return .None }
+            day = max_day
+        }
+        if day < 1 { return .None }
+    }
+
+    let ref_iso_year: i32 = 1972
+    if cal == CAL_HEBREW {
+        if month == 5 && has_l { ref_iso_year = 1970 } else if (month == 2 || month == 3) && day == 30 { ref_iso_year = 1971 }
+    } else if (cal == CAL_ISLAMIC_CIVIL || cal == CAL_ISLAMIC_TBLA) && month == 12 && day == 30 {
+        ref_iso_year = 1971
+    }
+    let (cal_y, cal_m, cal_d) = ti_iso_to_calendar_date(cal, ref_iso_year, 12, 31)
+    let (cal_mc, cal_has_l) = ti_calendar_month_to_month_code(cal, cal_y, cal_m)
+    let ty = if compare_month_codes(0, cal_mc, cal_has_l, cal_d, 0, month, has_l, day) >= 0 { cal_y } else { cal_y - 1 }
+    let last = ty - 5000
+    while ty >= last && ty >= 1 {
+        let tm = ti_calendar_month_code_to_month(cal, ty, month, has_l)
+        if tm >= 0 {
+            if ti_calendar_date_to_iso(cal, ty, tm, day) is .Some(t) {
+                let (rt_y, rt_m, rt_d) = ti_iso_to_calendar_date(cal, t.0, t.1, t.2)
+                let (rt_mc, rt_has_l) = ti_calendar_month_to_month_code(cal, rt_y, rt_m)
+                if rt_mc == month && rt_has_l == has_l && rt_d == day { return .Some(t) }
+            }
+        }
+        ty -= 1
+    }
+    .None
+}
+/// Searches the years 1972 to 1900, 1973 to the end of the table, then 1899 to 1800 for one with
+/// leap month `month` of at least `day` days. Returns (true, year, its days), or (false, the first
+/// year with the longest such month, its days).
+fn find_leap_month_year(cal: i32, month: i32, day: i32) -> (bool, i32, i32) {
+    let best_year: i32 = 1972
+    let best_dim: i32 = 0
+    let year: i32 = 1972
+    while year >= 1800 {
+        let entry = lookup_lunar_year(cal, year)
+        if entry is .Some(e) {
+            if cce_leap_month(e) == month {
+                let dim = ti_calendar_days_in_month(cal, year, month + 1)
+                if dim >= day { return (true, year, dim) }
+                if dim > best_dim {
+                    best_dim = dim
+                    best_year = year
+                }
+            }
+        }
+        year = if entry.is_none() && year >= 1973 { 1899 } else if year == 1900 { 1973 } else if year >= 1973 { year + 1 } else { year - 1 }
+    }
+    (false, best_year, best_dim)
+}
+
+const ERA_STRINGS: [str; 17] = [
+    "", "ce", "bce", "be", "am", "aa", "shaka", "ap", "ah", "bh", "roc", "broc", "meiji", "taisho", "showa", "heisei", "reiwa"
+]
+pub fn ti_string_to_era(era: str) -> i32 {
+    for i in 1..17 {
+        if era == ERA_STRINGS[i] { return i.to_i32() }
+    }
+    if era == "ad" { return TI_ERA_CE }
+    if era == "bc" { return TI_ERA_BCE }
+    TI_ERA_UNKNOWN
+}
+/// Empty for `TI_ERA_UNKNOWN`.
+pub fn ti_era_to_string(era: i32) -> str {
+    if era >= TI_ERA_CE && era <= TI_ERA_REIWA { ERA_STRINGS[era.to_u64()].clone() } else { "" }
+}
+pub fn ti_calendar_validate_month_code(cal: i32, month_from_code: i32, has_l: bool) -> bool {
+    let max_numeric = if cal == CAL_COPTIC || cal == CAL_ETHIOAA || cal == CAL_ETHIOPIC { 13 } else { 12 }
+    if month_from_code < 1 || month_from_code > max_numeric { return false }
+    if !has_l || cal == CAL_CHINESE || cal == CAL_DANGI { return true }
+    cal == CAL_HEBREW && month_from_code == 5
+}
+@overflow(wrap)
+pub fn ti_calendar_era_to_iso_year(cal: i32, era: i32, era_year: i32) -> Option<i32> {
+    let .Some(y) = ti_calendar_era_to_calendar_year(cal, era, era_year) else { return .None }
+    match cal {
+        CAL_ROC => .Some(y + 1911),
+        CAL_BUDDHIST => .Some(y - 543),
+        _ => .Some(y),
+    }
+}
+@overflow(wrap)
+pub fn ti_calendar_era_to_calendar_year(cal: i32, era: i32, era_year: i32) -> Option<i32> {
+    match cal {
+        CAL_GREGORY | CAL_JAPANESE => {
+            if era == TI_ERA_CE { return .Some(era_year) }
+            if era == TI_ERA_BCE { return .Some(1 - era_year) }
+            if cal == CAL_GREGORY { return .None }
+            match era {
+                TI_ERA_MEIJI => .Some(1867 + era_year),
+                TI_ERA_TAISHO => .Some(1911 + era_year),
+                TI_ERA_SHOWA => .Some(1925 + era_year),
+                TI_ERA_HEISEI => .Some(1988 + era_year),
+                TI_ERA_REIWA => .Some(2018 + era_year),
+                _ => .None,
+            }
+        },
+        CAL_ISLAMIC_CIVIL | CAL_ISLAMIC_TBLA | CAL_ISLAMIC_UMALQURA =>
+            if era == TI_ERA_AH { .Some(era_year) } else if era == TI_ERA_BH { .Some(1 - era_year) } else { .None },
+        CAL_ROC => if era == TI_ERA_ROC { .Some(era_year) } else if era == TI_ERA_BROC { .Some(1 - era_year) } else { .None },
+        CAL_ETHIOPIC => if era == TI_ERA_AM { .Some(era_year) } else if era == TI_ERA_AA { .Some(era_year - 5500) } else { .None },
+        _ => {
+            let own = match cal {
+                CAL_BUDDHIST => TI_ERA_BE,
+                CAL_COPTIC | CAL_HEBREW => TI_ERA_AM,
+                CAL_ETHIOAA => TI_ERA_AA,
+                CAL_INDIAN => TI_ERA_SHAKA,
+                CAL_PERSIAN => TI_ERA_AP,
+                _ => -1,
+            }
+            if era == own { .Some(era_year) } else { .None }
+        },
+    }
+}
+/// Loops of this many steps run between two looks at the time limit.
+const BALANCE_STEPS: u32 = 20000
+
+/// Moves whole years until the month is one of its year, at most `BALANCE_STEPS` times. True: it is.
+@overflow(wrap)
+fn balance_month_steps(mut y: i32, mut m: i32, cal: i32) -> bool {
+    for _ in 0..BALANCE_STEPS {
+        let max_month = ti_calendar_months_in_year(cal, y)
+        if m <= max_month && m >= 1 { return true }
+        if m > max_month {
+            m -= max_month
+            y += 1
+        } else {
+            y -= 1
+            m += ti_calendar_months_in_year(cal, y)
+        }
+    }
+    false
+}
+/// Moves whole months until the day is one of its month, at most `BALANCE_STEPS` times. True: it is.
+@overflow(wrap)
+fn balance_day_steps(mut y: i32, mut m: i32, mut d: i32, cal: i32) -> bool {
+    for _ in 0..BALANCE_STEPS {
+        if d < 1 {
+            m -= 1
+            if m < 1 {
+                y -= 1
+                m = ti_calendar_months_in_year(cal, y)
+            }
+            d += ti_calendar_days_in_month(cal, y, m)
+            continue
+        }
+        let dim = ti_calendar_days_in_month(cal, y, m)
+        if d <= dim { return true }
+        d -= dim
+        m += 1
+        if m > ti_calendar_months_in_year(cal, y) {
+            m = 1
+            y += 1
+        }
+    }
+    false
+}
+/// Year and month with the month in its year.
+pub fn pdt_balance_month_calendar(year: i32, month: i32, cal: i32) -> (i32, i32) {
+    let y = year
+    let m = month
+    while !balance_month_steps(mut y, mut m, cal) {}
+    (y, m)
+}
+pub fn pdt_balance_date_calendar(year: i32, month: i32, day: i32, cal: i32) -> (i32, i32, i32) {
+    let (y, m) = pdt_balance_month_calendar(year, month, cal)
+    let d = day
+    while !balance_day_steps(mut y, mut m, mut d, cal) {}
+    (y, m, d)
+}
+/// The same for a month and a day that JavaScript gives: billions take seconds.
+pub fn balance_month_polled(mut cx: quickjs.Rt, year: i32, month: i32, cal: i32) -> (i32, i32) needs { quickjs.Host } fails { quickjs.Throw } {
+    let y = year
+    let m = month
+    while !balance_month_steps(mut y, mut m, cal) { poll_steps(mut cx)? }
+    (y, m)
+}
+pub fn balance_date_polled(mut cx: quickjs.Rt, year: i32, month: i32, day: i32, cal: i32) -> (i32, i32, i32) needs { quickjs.Host } fails { quickjs.Throw } {
+    let (y, m) = balance_month_polled(mut cx, year, month, cal)?
+    let d = day
+    while !balance_day_steps(mut y, mut m, mut d, cal) { poll_steps(mut cx)? }
+    (y, m, d)
+}
+fn poll_steps(mut cx: quickjs.Rt) needs { quickjs.Host } fails { quickjs.Throw } {
+    cx.ticks = 1
+    quickjs.js_poll_interrupts(mut cx)?
+}

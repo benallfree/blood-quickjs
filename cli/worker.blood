@@ -1,0 +1,403 @@
+namespace qjs
+
+// `os.Worker`: a worker is a thread with its own runtime that runs a module. Messages are the bytes
+// of `js_write_object`; a SharedArrayBuffer in them is the same memory.
+
+const CL_WORKER: u16 = quickjs.CL_HOST_WORKER
+/// `cx.max_depth` needs the 8 MB that a main thread has.
+const WORKER_STACK: u64 = 8 << 20
+
+/// One end of the connection between a program and its worker.
+struct Port {
+    /// Mailboxes: indexes in `Mail.boxes`.
+    inbox: u64
+    outbox: u64
+    /// Root id of `onmessage`.
+    func: Option<u32> = .None
+}
+
+/// Messages on their way to one thread.
+struct Mailbox {
+    messages: Vec<Vec<u8>> = []
+    /// Number of the thread that reads them.
+    reader: u32
+}
+/// A pipe that ends a thread's `poll`.
+@derive(Copy)
+struct Waker {
+    /// -1: the thread is gone, or cannot be woken.
+    read: i32 = -1
+    write: i32 = -1
+    /// There is a byte in the pipe.
+    set: bool = false
+}
+struct Mail {
+    boxes: Vec<Mailbox> = []
+    /// Bit n: signal n arrived. For the thread that runs the program's script.
+    signals: u64 = 0
+    /// By thread number.
+    wakers: Vec<Waker> = []
+}
+/// What the threads of the program share, as one of them sees it.
+linear struct ThreadLink {
+    memory: quickjs.SharedMemory
+    mail: std.sync.Shared<std.sync.Mutex<Mail>>
+    /// The way to the main thread; `.None` in a worker.
+    main: Option<MainLink>
+}
+fn free_link(move l: ThreadLink) {
+    let ThreadLink { memory, mail, main } = move l
+    memory.release()
+    if move main is .Some(m) { free_main_link(move m) }
+    std.sync.Shared.release_mutex(move mail)
+}
+/// Gives this thread its waker, if it has none.
+fn ThreadLink.open_waker(l: ThreadLink) needs { std.sys.ProcSys } {
+    let t = l.memory.thread.to_u64()
+    l.mail.with_mutex { mut m =>
+        while m.wakers.len() <= t { m.wakers.push(Waker {}) }
+        if m.wakers[t].read < 0 {
+            let p = std.sys.PipePair { read: -1, write: -1 }
+            if (try std.sys.ProcSys.pipe(mut p)).is_ok() { m.wakers[t] = Waker { read: p.read, write: p.write } }
+        }
+    }
+}
+fn ThreadLink.close_waker(l: ThreadLink) needs { std.os.Libc } {
+    let t = l.memory.thread.to_u64()
+    l.mail.with_mutex { mut m =>
+        if m.wakers[t].read >= 0 {
+            std.sys.close_raw(m.wakers[t].read)
+            std.sys.close_raw(m.wakers[t].write)
+        }
+        m.wakers[t] = Waker {}
+    }
+}
+/// The descriptor that is readable when this thread must look for messages and notifications; -1: none.
+fn ThreadLink.wake_fd(l: ThreadLink) -> i32 {
+    let t = l.memory.thread.to_u64()
+    l.mail.with_mutex { mut m => if t < m.wakers.len() { m.wakers[t].read } else { -1 } }
+}
+fn ThreadLink.clear_wake(l: ThreadLink) needs { std.os.FdAtSys } {
+    let t = l.memory.thread.to_u64()
+    l.mail.with_mutex { mut m =>
+        if t < m.wakers.len() && m.wakers[t].set {
+            let _ = read_fd(m.wakers[t].read, 1)
+            m.wakers[t].set = false
+        }
+    }
+}
+fn Mail.wake(mut m: Mail, thread: u32) needs { std.os.FdAtSys } {
+    let t = thread.to_u64()
+    if t >= m.wakers.len() || m.wakers[t].write < 0 || m.wakers[t].set { return }
+    m.wakers[t].set = (try std.os.FdAtSys.write(m.wakers[t].write, [0])).is_ok()
+}
+/// Answers `Host.shared`.
+fn ThreadLink.request(l: ThreadLink, r: quickjs.SharedRequest) -> u64 needs { std.os.FdAtSys } {
+    let x = l.memory.request(r)
+    if r is .Notify { .. } {
+        let threads = l.memory.take_wakes()
+        if !threads.is_empty() { l.mail.with_mutex { mut m => for t in threads { m.wake(t) } } }
+    }
+    x
+}
+
+/// Work for the main thread. The program's script runs on a thread of its own, made in the same way
+/// as a worker: with services that only it has, the engine would be in the program twice. So the
+/// main thread keeps those, waits for signals, starts workers and sets up the terminal.
+linear struct MainRequest {
+    /// `ASK_*`
+    what: u8
+    fd: i32
+    mode: Option<std.sys.TtyMode>
+    worker: Option<WorkerArg>
+    answer: std.sync.Sink<MainAnswer>
+}
+@derive(Copy)
+struct MainAnswer {
+    ok: bool = false
+    cols: u32 = 0
+    rows: u32 = 0
+    mode: Option<std.sys.TtyMode> = .None
+}
+/// Nothing: the answer comes when the signals that arrived before are in `Mail.signals`.
+const ASK_SYNC: u8 = 0
+const ASK_START: u8 = 1
+const ASK_WINSIZE: u8 = 2
+const ASK_RAW: u8 = 3
+const ASK_RESTORE: u8 = 4
+
+linear struct MainLink {
+    requests: std.sync.Sink<MainRequest>
+    /// Writing to this pipe wakes the main thread.
+    wake: i32
+}
+fn free_main_link(move m: MainLink) {
+    let MainLink { requests, .. } = move m
+    requests.release()
+}
+fn free_request(move r: MainRequest) {
+    let MainRequest { worker, answer, .. } = move r
+    if move worker is .Some(w) { free_worker_arg(move w) }
+    answer.release()
+}
+/// Asks the main thread and waits. In a worker nothing happens.
+fn ThreadLink.ask(l: ThreadLink, what: u8, fd: i32 = -1, mode: Option<std.sys.TtyMode> = .None, move worker: Option<WorkerArg> = .None) -> MainAnswer needs { std.os.FdAtSys } {
+    match l.main {
+        .None => {
+            if move worker is .Some(w) { free_worker_arg(move w) }
+            MainAnswer {}
+        }
+        .Some(m) => {
+            let answers = std.sync.Channel.new<MainAnswer>(1)
+            let r = MainRequest { what, fd, mode, worker: move worker, answer: answers.sink() }
+            let sent = false
+            match m.requests.send(move r) {
+                .Ok(_) => sent = true
+                .Err(e) => {
+                    match move e {
+                        .Full { item } => free_request(move item)
+                        .Closed { item } => free_request(move item)
+                    }
+                }
+            }
+            let a = MainAnswer {}
+            if sent {
+                let _ = try std.os.FdAtSys.write(m.wake, [0])
+                if (try answers.recv()) is .Ok(x) { a = x }
+            }
+            answers.release()
+            a
+        }
+    }
+}
+/// The signals that arrived since the last call.
+fn ThreadLink.take_signals(l: ThreadLink) -> u64 {
+    if l.main.is_none() { return 0 }
+    l.mail.with_mutex { mut m => std.mem.replace(mut m.signals, 0) }
+}
+
+/// What a worker's thread gets.
+linear struct WorkerArg {
+    link: ThreadLink
+    /// The script that made the worker, and the name of the module it asked for.
+    base: str
+    name: str
+    port: Port
+    env: Vec<EnvVar>
+    cwd: str
+    limit: u64
+}
+fn free_worker_arg(move w: WorkerArg) {
+    let WorkerArg { link, .. } = move w
+    free_link(move link)
+}
+/// What the main thread does until `requests` closes: `wake` is readable when there is one.
+fn serve_main(sig: std.sys.SignalWatcher, move requests: std.sync.Channel<MainRequest>, wake: i32, mail: std.sync.Shared<std.sync.Mutex<Mail>>) needs { std.sys.Signals, std.sys.Tty, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, std.sys.FsSys, PollSys } {
+    let threads = Vec.new_linear<std.sys.Thread<()>>()
+    let sig_fd = if std.sys.Signals.poll_fd(sig) is .Some(b) { b.raw_fd() } else { -1 }
+    let done = false
+    while !done {
+        let fds: Vec<std.os.PollFd> = [
+            std.os.PollFd { fd: sig_fd, events: std.os.POLLIN, revents: 0 },
+            std.os.PollFd { fd: wake, events: std.os.POLLIN, revents: 0 },
+        ]
+        poll_fds(mut fds, -1)
+        // the byte goes before its request, so that none waits without one
+        if fds[1].revents != 0 { let _ = read_fd(wake, 64) }
+        let got: u64 = 0
+        while (try std.sys.Signals.try_recv(sig)) is .Ok(x) && x is .Some(s) { got |= 1u64 << s.number().to_u64() }
+        if got != 0 {
+            mail.with_mutex { mut m =>
+                m.signals |= got
+                m.wake(0)
+            }
+        }
+        loop {
+            match requests.try_recv() {
+                .Ok(r) => {
+                    let MainRequest { what, fd: raw, mode, worker, answer } = move r
+                    let a = MainAnswer { ok: true }
+                    let fd = std.os.from_raw(raw)
+                    if what == ASK_WINSIZE {
+                        match try std.sys.Tty.winsize(fd) {
+                            .Ok(ws) => {
+                                a.cols = ws.cols.to_u32()
+                                a.rows = ws.rows.to_u32()
+                            }
+                            .Err(_) => a.ok = false
+                        }
+                    } else if what == ASK_RAW {
+                        a.mode = (try std.sys.Tty.raw_mode(fd)).ok()
+                    } else if what == ASK_RESTORE && mode is .Some(old) {
+                        let _ = try std.sys.Tty.restore(fd, old)
+                    }
+                    let _ = std.os.into_raw(move fd)
+                    if move worker is .Some(w) {
+                        match std.sys.Thread.spawn(move w, std.sys.Thread.Options { name: .Some("worker"), stack_bytes: .Some(WORKER_STACK) }, { move w => worker_func(move w) }) {
+                            .Ok(t) => threads.push_linear(move t)
+                            .Err(e) => {
+                                let std.sys.Thread.SpawnError { arg, .. } = move e
+                                free_worker_arg(move arg)
+                                a.ok = false
+                            }
+                        }
+                    }
+                    let _ = answer.send(a)
+                    answer.release()
+                }
+                .Err(e) => {
+                    done = e == .Closed
+                    break
+                }
+            }
+        }
+    }
+    requests.close_drain { move r => free_request(move r) }
+    threads.drain_with { move t => std.sys.Thread.join(move t) }
+}
+/// The body of a worker's thread.
+fn worker_func(move w: WorkerArg) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, std.sys.FsSys, PollSys } {
+    let WorkerArg { link, base, name, port, env, cwd, limit } = move w
+    link.open_waker()
+    let h = new_state(move env)
+    h.is_worker = true
+    // the program may end at any time
+    h.files[1].line_buffered = true
+    h.cwd = cwd
+    h.limit = limit
+    h.ports.push(move port)
+    let st = std.sync.Mutex.new(h)
+    provide { CliHost(st, link) } { run_worker(base, name, st, link) }
+    flush_all(st)
+    let _ = std.sync.Mutex.into_inner(move st)
+    link.close_waker()
+    free_link(move link)
+}
+
+priv fn new_worker_object(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, ctor: quickjs.Val, i: u64) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let proto = quickjs.UNDEFINED
+    if !ctor.is_undef() { proto = get_prop(mut cx, ctor, "prototype")? }
+    if !proto.is_obj() { proto = cx.rooted(st.with({ mut h => h.worker_proto })) }
+    let o = quickjs.js_new_object_proto_class(mut cx, proto.obj(), CL_WORKER)
+    cx.objs[o.obj()].a = i.to_u32()
+    o
+}
+
+/// Makes the `Worker` constructor; in a worker it has `parent`.
+fn js_worker_init(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let proto = quickjs.js_new_object(mut cx)
+    quickjs.js_set_property_function_list(mut cx, proto, worker_defs())
+    let id = cx.root(proto)
+    st.with { mut h => h.worker_proto = id }
+    let w = quickjs.js_new_cfunction(mut cx, HF | H_WORKER, "Worker", 1, quickjs.CF_CTOR, 0)
+    quickjs.js_set_constructor(mut cx, w, proto)
+    if st.with({ mut h => h.is_worker }) {
+        let o = new_worker_object(mut cx, st, quickjs.UNDEFINED, 0)?
+        define(mut cx, w, "parent", o)
+    }
+    w
+}
+
+/// `new Worker(module_name)`.
+fn js_worker_ctor(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } fails { quickjs.Throw } {
+    // workers inside workers are not supported
+    if st.with({ mut h => h.is_worker }) { fail cx.type_error("cannot create a worker inside a worker") }
+    let base = quickjs.js_get_script_or_module_name(cx, 1)
+    if base == 0 { fail cx.type_error("could not determine calling script or module name") }
+    let a0 = cx.arg(args, 0)
+    let filename = to_cstring(mut cx, a0)?
+    let i = start_worker(st, link, cx.atom_text(base), filename)
+    if i < 0 { fail cx.type_error("could not create worker") }
+    new_worker_object(mut cx, st, this, i.to_u64())?
+}
+/// The worker's index in `ports`, or -1.
+priv fn start_worker(st: std.sync.Mutex<CliState>, link: ThreadLink, base: str, name: str) -> i64 needs { std.os.FdAtSys, std.sys.ProcSys } {
+    link.open_waker()
+    match move link.memory.share() {
+        .None => -1
+        .Some(memory) => {
+            let reader = link.memory.thread
+            let worker = memory.thread
+            let n = link.mail.with_mutex { mut m =>
+                m.boxes.push(Mailbox { reader })
+                m.boxes.push(Mailbox { reader: worker })
+                m.boxes.len()
+            }
+            // what was printed before comes before what the worker prints
+            let (env, cwd, limit) = st.with { mut h =>
+                let _ = h.files[1].flush()
+                h.has_workers = true
+                (h.env.clone(), h.cwd.clone(), h.limit)
+            }
+            let w = WorkerArg { link: ThreadLink { memory: move memory, mail: link.mail.share(), main: .None }, base: base.clone(), name: name.clone(), port: Port { inbox: n - 1, outbox: n - 2 }, env, cwd, limit }
+            if !link.ask(ASK_START, -1, .None, .Some(move w)).ok { return -1 }
+            st.with { mut h =>
+                h.ports.push(Port { inbox: n - 2, outbox: n - 1 })
+                h.ports.len().to_i64() - 1
+            }
+        }
+    }
+}
+
+priv fn js_worker_get(mut cx: quickjs.Rt, v: quickjs.Val) -> u64 fails { quickjs.Throw } {
+    if cx.class_of(v) != CL_WORKER { fail cx.type_error("Worker object expected") }
+    cx.objs[v.obj()].a.to_u64()
+}
+
+/// `postMessage`, and the getter and setter of `onmessage`.
+fn worker_call(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink, id: u32, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.os.FdAtSys } fails { quickjs.Throw } {
+    let i = js_worker_get(mut cx, this)?
+    let a0 = cx.arg(args, 0)
+    if id == W_GET_ONMESSAGE {
+        return if st.with({ mut h => h.ports[i].func }) is .Some(f) { cx.rooted(f) } else { quickjs.NULL }
+    }
+    if id == W_SET_ONMESSAGE {
+        let func: Option<u32> = .None
+        if !a0.is_null() {
+            if !quickjs.js_is_function(cx, a0) { fail cx.type_error("not a function") }
+            func = .Some(cx.root(a0))
+        }
+        let old = st.with { mut h =>
+            let old = h.ports[i].func
+            h.ports[i].func = func
+            old
+        }
+        if old is .Some(f) { cx.unroot(f) }
+        return quickjs.UNDEFINED
+    }
+    let b = quickjs.js_write_object(mut cx, a0, quickjs.WRITE_OBJ_SAB | quickjs.WRITE_OBJ_REFERENCE)?
+    let to = st.with { mut h =>
+        // what was printed before the message comes before what its receiver prints
+        let _ = h.files[1].flush()
+        h.ports[i].outbox
+    }
+    link.mail.with_mutex { mut m =>
+        m.boxes[to].messages.push(b)
+        m.wake(m.boxes[to].reader)
+    }
+    quickjs.UNDEFINED
+}
+
+/// Calls `onmessage` for one message that arrived. False: there is none.
+fn handle_posted_message(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink) -> bool needs { quickjs.Host, std.os.FdAtSys } {
+    let ports = st.with { mut h => h.ports.clone() }
+    if ports.is_empty() { return false }
+    let got: Option<(u32, Vec<u8>)> = link.mail.with_mutex { mut m =>
+        for p in ports {
+            if p.func is .Some(f) && !m.boxes[p.inbox].messages.is_empty() { return .Some((f, m.boxes[p.inbox].messages.remove(0) ?? [])) }
+        }
+        .None
+    }
+    let .Some((f, b)) = got else { return false }
+    let func = cx.keep(cx.rooted(f))
+    let r = try call_onmessage(mut cx, func, b)
+    if r.is_err() { js_std_dump_error(mut cx, st) }
+    cx.release(0)
+    true
+}
+priv fn call_onmessage(mut cx: quickjs.Rt, func: quickjs.Val, b: [u8]) needs { quickjs.Host } fails { quickjs.Throw } {
+    let data = quickjs.js_read_object(mut cx, b, quickjs.READ_OBJ_SAB | quickjs.READ_OBJ_REFERENCE)?
+    let o = quickjs.js_new_object(mut cx)
+    define(mut cx, o, "data", data)
+    let _ = quickjs.js_call(mut cx, func, quickjs.UNDEFINED, [o])?
+}

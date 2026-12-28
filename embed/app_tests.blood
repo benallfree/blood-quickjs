@@ -1,0 +1,442 @@
+namespace embed
+
+/// The text of an expression's value, or the error's text.
+fn eval_text(mut cx: quickjs.Rt, src: str) -> str needs { quickjs.Host } {
+    let r = try eval_text2(mut cx, src)
+    if r is .Ok(s) { return s.clone() }
+    failure(mut cx)
+}
+fn eval_text2(mut cx: quickjs.Rt, src: str) -> str needs { quickjs.Host } fails { quickjs.Throw } {
+    let v = quickjs.js_eval(mut cx, src, "test.js", 0)?
+    quickjs.js_to_text(mut cx, v)?
+}
+/// The first line of the pending exception.
+fn failure(mut cx: quickjs.Rt) -> str needs { quickjs.Host } {
+    let e = quickjs.js_take_error(mut cx)
+    let t = quickjs.js_error_text(mut cx, e)
+    t.lines()[0].clone()
+}
+/// The text of an outcome; "waiting" for one that waits.
+fn outcome_text(mut cx: quickjs.Rt, r: Result<quickjs.Outcome, quickjs.Throw>) -> str needs { quickjs.Host } {
+    match r {
+        .Ok(.Done(v)) => {
+            let t = try quickjs.js_to_text(mut cx, v)
+            if t is .Ok(s) { s.clone() } else { failure(mut cx) }
+        },
+        .Ok(.Suspended(_)) => "waiting",
+        .Err(_) => failure(mut cx),
+    }
+}
+fn start_text(mut cx: quickjs.Rt, src: str) -> str needs { quickjs.Host } {
+    let r = try quickjs.js_eval_start(mut cx, src, "test.js")
+    outcome_text(mut cx, r)
+}
+/// The oldest waiting call goes on with `v`.
+fn resume_text(mut cx: quickjs.Rt, st: std.sync.Mutex<App>, v: quickjs.Val) -> str needs { quickjs.Host } {
+    let w = take_waiting(st, 0)
+    let r = try quickjs.js_resume(mut cx, w.call, v)
+    outcome_text(mut cx, r)
+}
+fn take_waiting(st: std.sync.Mutex<App>, i: u64) -> Waiting {
+    st.with { mut a =>
+        let w = a.waiting[i]
+        let _ = try a.waiting.remove(i)
+        w
+    }
+}
+fn take_log(st: std.sync.Mutex<App>) -> str { std.text.join(st.with({ mut a => std.mem.take(mut a.log) }), "|") }
+
+test "state stays between calls, and handles keep values" {
+    let st = std.sync.Mutex.new(App {})
+    defer close_app(move st)
+    provide { AppHost(st) } {
+        let cx = new_engine(st, quickjs.Limits {})?
+        cx.gc_stress = true
+        assert eval_text(mut cx, "var n = 1; let m = {k: [1, 2]}; function inc(by) { n += by; return n } n") == "1"
+        cx.release(0)
+        let inc = quickjs.js_new_handle(mut cx, quickjs.js_eval(mut cx, "inc", "a.js", 0)?)
+        let obj = quickjs.js_new_handle(mut cx, quickjs.js_eval(mut cx, "({only: 'here'})", "a.js", 0)?)
+        cx.release(0)
+        for i in 0..5 {
+            let r = quickjs.js_call(mut cx, quickjs.js_handle_value(cx, inc), quickjs.UNDEFINED, [quickjs.mk_int(2)])?
+            assert r.as_int() == 3 + i.to_i32() * 2
+            cx.release(0)
+        }
+        assert quickjs.js_to_text(mut cx, quickjs.js_get_property_str(mut cx, quickjs.js_handle_value(cx, obj), "only")?)? == "here"
+        quickjs.js_free_handle(mut cx, obj)
+        assert quickjs.js_handle_value(cx, obj) == quickjs.UNDEFINED
+        // A handle that takes the place of a freed one is another handle.
+        let next = quickjs.js_new_handle(mut cx, quickjs.mk_int(7))
+        quickjs.js_free_handle(mut cx, obj)
+        assert quickjs.js_handle_value(cx, next).as_int() == 7
+        assert eval_text(mut cx, "m.k[1] + n") == "13"
+    }
+}
+
+test "errors have files and lines" {
+    let st = std.sync.Mutex.new(App {})
+    defer close_app(move st)
+    provide { AppHost(st) } {
+        let cx = new_engine(st, quickjs.Limits {})?
+        let _ = quickjs.js_eval(mut cx, "function outer() {\n  return inner();\n}\nfunction inner() {\n  hostFail('no luck');\n}", "lib.js", 0)?
+        let r = try quickjs.js_eval(mut cx, "\nouter()", "main.js", 0)
+        assert r.is_err()
+        let e = quickjs.js_take_error(mut cx)
+        assert quickjs.js_error_text(mut cx, e) == "RangeError: no luck\n    at hostFail (native)\n    at inner (lib.js:5:11)\n    at outer (lib.js:2:3)\n    at <eval> (main.js:2:6)"
+        assert eval_text(mut cx, "try { hostFail('x') } catch (e) { e.name + ' ' + e.message }") == "RangeError x"
+        assert eval_text(mut cx, "(") == "SyntaxError: unexpected token in expression: ''"
+    }
+}
+
+test "host functions with data, and JavaScript, host, JavaScript" {
+    let st = std.sync.Mutex.new(App {})
+    defer close_app(move st)
+    provide { AppHost(st) } {
+        let cx = new_engine(st, quickjs.Limits {})?
+        cx.gc_stress = true
+        assert eval_text(mut cx, "addTen(4) + addTen.name + addTen.length") == "14addTen1"
+        assert eval_text(mut cx, "callBack(x => callBack(y => x + y + addTen(1), 5), 6)") == "22"
+        assert eval_text(mut cx, "try { callBack(() => { throw new Error('in') }) } catch (e) { 'caught ' + e.message }") == "caught in"
+        // Nested as deep as the limit allows.
+        assert eval_text(mut cx, "function f(n) { return n ? callBack(f, n - 1) : 'bottom' } f(50)") == "bottom"
+        assert eval_text(mut cx, "f(1e6)") == "InternalError: stack overflow"
+        assert eval_text(mut cx, "f(50)") == "bottom"
+    }
+}
+
+const TWO_HANDLERS: str = "let turn = 0; function handler(name) { turn++; const o = {name}; try { const a = helper(o); return o.name + a + turn } catch (e) { return name + ' caught ' + e } finally { log('end ' + name) } } function helper(o) { let s = ''; for (const k of ['p', 'q']) s += k + wait(k == 'p' ? 1 : 2); return s }"
+
+test "one handler waits while another runs" {
+    for stress in [false, true] {
+        let st = std.sync.Mutex.new(App {})
+        defer close_app(move st)
+        provide { AppHost(st) } {
+            let cx = new_engine(st, quickjs.Limits {})?
+            cx.gc_stress = stress
+            let _ = quickjs.js_eval(mut cx, TWO_HANDLERS, "handlers.js", 0)?
+            let handler = quickjs.js_new_handle(mut cx, quickjs.js_eval(mut cx, "handler", "x.js", 0)?)
+            cx.release(0)
+            let calls: Vec<quickjs.Suspension> = []
+            for name in ["A", "B", "C"] {
+                let arg = cx.str(name)
+                let r = quickjs.js_call_start(mut cx, quickjs.js_handle_value(cx, handler), quickjs.UNDEFINED, [arg])?
+                if r is .Suspended(s) { calls.push(s) }
+                cx.release(0)
+            }
+            assert calls.len() == 3
+            assert quickjs.js_memory_usage(cx).suspensions == 3
+            assert cx.frames.len() == 0 && cx.sp == 0 && cx.depth == 0
+            quickjs.js_run_gc(mut cx)
+            assert eval_text(mut cx, "turn") == "3"
+            // B goes first, and waits again.
+            let one = cx.str("one")
+            assert quickjs.js_resume(mut cx, calls[1], one)? is .Suspended(_)
+            cx.release(0)
+            // The host function fails in A.
+            let _ = cx.range_error("gone")
+            let e = quickjs.js_take_error(mut cx)
+            let ra = try quickjs.js_resume_throw(mut cx, calls[0], e)
+            assert outcome_text(mut cx, ra) == "A caught RangeError: gone"
+            assert take_log(st) == "end A"
+            let last = take_waiting(st, st.with({ mut a => a.waiting.len() }) - 1)
+            assert last.n == 2
+            let rb = try quickjs.js_resume(mut cx, last.call, quickjs.mk_int(2))
+            assert outcome_text(mut cx, rb) == "Bponeq23"
+            // A call can be resumed once.
+            let again = try quickjs.js_resume(mut cx, calls[1], quickjs.NULL)
+            assert outcome_text(mut cx, again) == "TypeError: the call does not wait"
+            // C is dropped: its `finally` does not run.
+            assert quickjs.js_is_suspended(cx, calls[2])
+            quickjs.js_drop_suspension(mut cx, calls[2])
+            assert !quickjs.js_is_suspended(cx, calls[2])
+            quickjs.js_drop_suspension(mut cx, calls[2])
+            assert take_log(st) == "end B"
+            assert quickjs.js_memory_usage(cx).suspensions == 0
+            assert cx.frames.len() == 0 && cx.sp == 0 && cx.depth == 0
+        }
+    }
+}
+
+test "waiting in every place where it is possible" {
+    let st = std.sync.Mutex.new(App {})
+    defer close_app(move st)
+    provide { AppHost(st) } {
+        let cx = new_engine(st, quickjs.Limits {})?
+        cx.gc_stress = true
+        assert start_text(mut cx, "wait(1) + 1") == "waiting"
+        assert resume_text(mut cx, st, quickjs.mk_int(4)) == "5"
+        // In tail position, through several frames.
+        assert start_text(mut cx, "function t1() { return wait(1) } function t2() { 'use strict'; return t1() } t2() + '!'") == "waiting"
+        assert resume_text(mut cx, st, quickjs.mk_int(4)) == "4!"
+        // As an argument, a method, with `new`, with spread and through bind.
+        assert start_text(mut cx, "var h = {wait}; [1, h.wait(2), wait(...[3]), wait.call(null, 1)].join()") == "waiting"
+        assert resume_text(mut cx, st, quickjs.mk_int(20)) == "waiting"
+        assert resume_text(mut cx, st, quickjs.mk_int(30)) == "TypeError: cannot wait here: a built-in function is between the host's call and this one"
+        assert start_text(mut cx, "wait.bind(null, 9)() + 1") == "waiting"
+        assert st.with({ mut a => a.waiting[0].n }) == 9
+        assert resume_text(mut cx, st, quickjs.mk_int(1)) == "2"
+        // A constructor in JavaScript that waits.
+        assert start_text(mut cx, "class A { constructor() { this.v = wait(1) } } class B extends A { constructor() { super(); this.w = this.v + 1 } } var b = new B; b.w + String(b instanceof B)") == "waiting"
+        assert resume_text(mut cx, st, quickjs.mk_int(6)) == "7true"
+        // Closures, and variables in a loop.
+        assert start_text(mut cx, "(function () { let fs = []; for (let i = 0; i < 3; i++) { fs.push(() => i); if (i == 1) i += wait(1) } let s = ''; for (let j = 0; j < fs.length; j++) s += fs[j](); return s })()") == "waiting"
+        assert resume_text(mut cx, st, quickjs.mk_int(0)) == "012"
+    }
+}
+
+test "waiting is refused with a native frame between" {
+    let st = std.sync.Mutex.new(App {})
+    defer close_app(move st)
+    provide { AppHost(st) } {
+        let cx = new_engine(st, quickjs.Limits {})?
+        let sources: [str; 12] = ["[1].map(wait)", "[1].map(x => wait(x))", "({get x() { return wait(1) }}).x", "String({toString() { return wait(1) }})",
+            "callBack(wait, 1)", "callBack(() => wait(1))", "new Proxy(wait, {})(1)", "eval('wait(1)')", "[2, 1].sort(() => wait(1))",
+            "Reflect.apply(wait, null, [1])", "[...function* () { yield wait(1) }()]", "JSON.parse('[1]', () => wait(1))"]
+        for s in sources {
+            assert start_text(mut cx, s) == "TypeError: cannot wait here: a built-in function is between the host's call and this one"
+            cx.release(0)
+        }
+        assert start_text(mut cx, "try { [1].map(wait) } catch (e) { e.name }") == "TypeError"
+        // `js_eval` does not wait.
+        assert eval_text(mut cx, "wait(1)") == "TypeError: cannot wait here: a built-in function is between the host's call and this one"
+        assert start_text(mut cx, "badWait()") == "TypeError: the host function did not call js_suspend_call"
+        assert st.with({ mut a => a.waiting.len() }) == 0
+        assert quickjs.js_memory_usage(cx).suspensions == 0
+    }
+}
+
+test "async functions wait" {
+    for stress in [false, true] {
+        let st = std.sync.Mutex.new(App {})
+        defer close_app(move st)
+        provide { AppHost(st) } {
+            let cx = new_engine(st, quickjs.Limits {})?
+            cx.gc_stress = stress
+            let _ = quickjs.js_eval(mut cx, "async function job(n) { log('a' + n); let x = wait(1); log('b' + x); await null; let y; try { y = wait(2) } catch (e) { y = e } log('c' + y); return x + ':' + y }", "j.js", 0)?
+            let f = quickjs.js_eval(mut cx, "job", "j.js", 0)?
+            let r = quickjs.js_call_start(mut cx, f, quickjs.UNDEFINED, [quickjs.mk_int(1)])?
+            let .Done(promise) = r else { assert false; return }
+            assert quickjs.js_promise_status(cx, promise) is .Pending
+            assert take_log(st) == "a1"
+            assert eval_text(mut cx, "1") == "1"
+            assert resume_text(mut cx, st, quickjs.mk_int(5)) == "undefined"
+            quickjs.js_run_jobs(mut cx)?
+            assert take_log(st) == "b5"
+            assert quickjs.js_promise_status(cx, promise) is .Pending
+            let w = take_waiting(st, 0)
+            let _ = quickjs.js_resume_throw(mut cx, w.call, quickjs.mk_int(9))?
+            quickjs.js_run_jobs(mut cx)?
+            assert take_log(st) == "c9"
+            let .Fulfilled(v) = quickjs.js_promise_status(cx, promise) else { assert false; return }
+            assert quickjs.js_to_text(mut cx, v)? == "5:9"
+            // The rejection of a function that throws after it waited.
+            let g = quickjs.js_eval(mut cx, "(async () => { wait(1); throw 'late' })", "j.js", 0)?
+            let .Done(p2) = quickjs.js_call_start(mut cx, g, quickjs.UNDEFINED, [])? else { assert false; return }
+            let _ = resume_text(mut cx, st, quickjs.NULL)
+            let .Rejected(e) = quickjs.js_promise_status(cx, p2) else { assert false; return }
+            assert quickjs.js_to_text(mut cx, e)? == "late"
+        }
+    }
+}
+
+test "promises that the host settles" {
+    let st = std.sync.Mutex.new(App {})
+    defer close_app(move st)
+    provide { AppHost(st) } {
+        let cx = new_engine(st, quickjs.Limits {})?
+        cx.gc_stress = true
+        quickjs.js_track_rejections(mut cx)
+        let p = quickjs.js_eval(mut cx, "(async () => { const a = await later(); try { await later() } catch (e) { return a + ' ' + e } })()", "p.js", 0)?
+        quickjs.js_run_jobs(mut cx)?
+        assert quickjs.js_promise_status(cx, p) is .Pending
+        let d = st.with { mut a => a.promised[0] }
+        quickjs.js_resolve(mut cx, d, quickjs.mk_int(3))?
+        assert quickjs.js_deferred_promise(cx, d) == quickjs.UNDEFINED
+        quickjs.js_reject(mut cx, d, quickjs.mk_int(4))?
+        assert quickjs.js_run_job(mut cx)?
+        quickjs.js_run_jobs(mut cx)?
+        assert !quickjs.js_run_job(mut cx)?
+        let d2 = st.with { mut a => a.promised[1] }
+        let no = cx.str("no")
+        quickjs.js_reject(mut cx, d2, no)?
+        quickjs.js_run_jobs(mut cx)?
+        let .Fulfilled(v) = quickjs.js_promise_status(cx, p) else { assert false; return }
+        assert quickjs.js_to_text(mut cx, v)? == "3 no"
+        assert quickjs.js_take_rejections(mut cx).len() == 0
+        let _ = quickjs.js_eval(mut cx, "Promise.reject('lost'); Promise.reject(1).catch(() => {}); 0", "p.js", 0)?
+        quickjs.js_run_jobs(mut cx)?
+        let lost = quickjs.js_take_rejections(mut cx)
+        assert lost.len() == 1
+        assert quickjs.js_to_text(mut cx, lost[0])? == "lost"
+        assert quickjs.js_promise_status(cx, quickjs.NULL) is .NotPromise
+        assert quickjs.js_memory_usage(cx).handles == 0
+    }
+}
+
+test "modules from the host, with top-level await" {
+    let st = std.sync.Mutex.new(App {})
+    defer close_app(move st)
+    st.with { mut a =>
+        a.modules.insert("config", "export const port = 80; export default 'main'")
+        a.modules.insert("slow", "export const v = await later()")
+        a.modules.insert("broken", "export const v = nothing")
+    }
+    provide { AppHost(st) } {
+        let cx = new_engine(st, quickjs.Limits {})?
+        let p = quickjs.js_eval_module(mut cx, "import name, { port } from 'config'; import { v } from 'slow'; log(name + port + v)", "app.js")?
+        quickjs.js_run_jobs(mut cx)?
+        assert quickjs.js_promise_status(cx, p) is .Pending
+        let d = st.with { mut a => a.promised[0] }
+        quickjs.js_resolve(mut cx, d, quickjs.mk_int(5))?
+        quickjs.js_run_jobs(mut cx)?
+        assert quickjs.js_promise_status(cx, p) is .Fulfilled(_)
+        assert take_log(st) == "main805"
+        let q = quickjs.js_import(mut cx, "config")?
+        quickjs.js_run_jobs(mut cx)?
+        let .Fulfilled(ns) = quickjs.js_promise_status(cx, q) else { assert false; return }
+        assert quickjs.js_get_property_str(mut cx, ns, "port")?.as_int() == 80
+        let b = quickjs.js_import(mut cx, "broken")?
+        quickjs.js_run_jobs(mut cx)?
+        assert quickjs.js_promise_status(cx, b) is .Rejected(_)
+        let r = try quickjs.js_eval_module(mut cx, "import 'missing'", "app2.js")
+        assert r.is_err()
+        assert failure(mut cx) == "ReferenceError: could not load module filename 'missing'"
+    }
+}
+
+test "host objects with intercepted properties" {
+    for stress in [false, true] {
+        let st = std.sync.Mutex.new(App {})
+        defer close_app(move st)
+        provide { AppHost(st) } {
+            let cx = new_engine(st, quickjs.Limits {})?
+            cx.gc_stress = stress
+            let cases: [(str, str); 27] = [
+                ("var d = new Doc; d.title = 'T'; d.n = 5; d[3] = 'three'; d.title + d.n + typeof d.n + d[3]", "T5stringthree"),
+                ("'title' in d", "true"),
+                ("'nope' in d || d.hasOwnProperty('nope')", "false"),
+                ("d.nope", "undefined"),
+                ("Object.keys(d).join()", "title,n,3"),
+                ("var s = ''; for (var k in d) s += k + ';'; s", "title;n;3;"),
+                ("JSON.stringify(d)", "{\"title\":\"T\",\"n\":\"5\",\"3\":\"three\"}"),
+                ("JSON.stringify(Object.getOwnPropertyDescriptor(d, 'n'))", "{\"value\":\"5\",\"writable\":true,\"enumerable\":true,\"configurable\":true}"),
+                ("d.size()", "3"),
+                ("delete d.n && !('n' in d) && d.size()", "2"),
+                ("d.id = 1; delete d.id", "false"),
+                ("(function () { 'use strict'; delete d.id })()", "TypeError: could not delete property"),
+                ("d._own = 7; d.size() + ' ' + d._own + ' ' + Object.keys(d).join()", "3 7 _own,title,3,id"),
+                ("d[Symbol.iterator] = 1; d.size() + d[Symbol.iterator]", "4"),
+                ("d.secret", "TypeError: secret is not readable"),
+                ("try { d.secret } catch (e) { e.name }", "TypeError"),
+                ("Object.prototype.toString.call(d) + (d instanceof Doc)", "[object Doc]true"),
+                ("Object.defineProperty(d, 'title', {value: 'U'}); d.title", "U"),
+                ("Object.defineProperty(d, 'title', {enumerable: false})", "TypeError: property is not configurable"),
+                ("Object.defineProperty(d, 'late', {get() { return 'getter' }}); d.late + d.size()", "getter3"),
+                ("Reflect.ownKeys({...d}).map(String).join()", "3,_own,title,id,Symbol(Symbol.iterator)"),
+                ("var c = Object.create(d); c.title = 'mine'; c.other = 1; c.title + d.title + d.size() + c.id", "mineU31"),
+                ("Reflect.set({}, 'title', 5, d); d.title", "5"),
+                ("class Page extends Doc { get upper() { return this.title.toUpperCase() } } var p = new Page; p.title = 'a'; p.upper + p.size() + (p instanceof Doc)", "A1true"),
+                ("Doc()", "TypeError: must be called with new"),
+                ("Doc.prototype.size.call({})", "TypeError: Doc object expected"),
+                ("d.title = {toString() { return 'conv' + d.size() }}; d.title", "conv3"),
+            ]
+            for c in cases {
+                assert "${c.0} => ${eval_text(mut cx, c.0)}" == "${c.0} => ${c.1}"
+                cx.release(0)
+            }
+        }
+    }
+}
+
+test "finalizers" {
+    let st = std.sync.Mutex.new(App {})
+    defer close_app(move st)
+    provide { AppHost(st) } {
+        let cx = new_engine(st, quickjs.Limits {})?
+        assert eval_text(mut cx, "var keep = new Doc; for (var i = 0; i < 10; i++) new Doc; 0") == "0"
+        cx.release(0)
+        quickjs.js_run_gc(mut cx)
+        close_freed(mut cx, st)
+        assert st.with({ mut a => a.docs.len() }) == 11
+        assert st.with({ mut a => a.docs[0].open && !a.docs[1].open && !a.docs[10].open })
+        assert quickjs.js_take_freed(mut cx).len() == 0
+        // Values that the host keeps in an object live as long as the object, cycles included.
+        let keep = quickjs.js_eval(mut cx, "keep", "f.js", 0)?
+        let v = quickjs.js_eval(mut cx, "({back: keep, text: 'kept'})", "f.js", 0)?
+        quickjs.js_host_object_store(mut cx, keep, 2, v)
+        cx.release(0)
+        quickjs.js_run_gc(mut cx)
+        let k2 = quickjs.js_eval(mut cx, "keep", "f.js", 0)?
+        assert quickjs.js_to_text(mut cx, quickjs.js_get_property_str(mut cx, quickjs.js_host_object_stored(cx, k2, 2), "text")?)? == "kept"
+        assert quickjs.js_host_object_stored(cx, k2, 5) == quickjs.UNDEFINED
+        assert eval_text(mut cx, "keep = null; 0") == "0"
+        cx.release(0)
+        quickjs.js_run_gc(mut cx)
+        assert quickjs.js_take_freed(mut cx).len() == 1
+    }
+}
+
+test "values both ways" {
+    let st = std.sync.Mutex.new(App {})
+    defer close_app(move st)
+    provide { AppHost(st) } {
+        let cx = new_engine(st, quickjs.Limits {})?
+        let global = quickjs.js_get_global_object(cx)
+        let s = cx.str("a\0b é 😀")
+        let _ = quickjs.js_set_property_str(mut cx, global, "s", s)?
+        assert eval_text(mut cx, "s.length + ':' + s.charCodeAt(1) + ':' + (s === 'a\\0b é \\u{1f600}')") == "8:0:true"
+        let back = quickjs.js_eval(mut cx, "s + '\\0'", "v.js", 0)?
+        assert quickjs.js_to_text(mut cx, back)? == "a\0b é 😀\0"
+        // Half a surrogate pair goes through as code units.
+        let half = quickjs.js_eval(mut cx, "'x\\ud83d'", "v.js", 0)?
+        let units = quickjs.js_string_units(mut cx, half)
+        assert units.len() == 2 && units[1] == 0xd83d
+        let same = quickjs.js_new_string16(mut cx, units)
+        assert quickjs.js_string_eq(mut cx, same, half)
+
+        let list = quickjs.js_create_array(mut cx, [quickjs.mk_int(1), quickjs.mk_f64(2.5), quickjs.NULL, quickjs.TRUE])
+        let o = quickjs.js_new_object(mut cx)
+        let _ = quickjs.js_set_property_str(mut cx, o, "list", list)?
+        let _ = quickjs.js_set_property_str(mut cx, o, "big", quickjs.mk_i64(9007199254740991))?
+        assert quickjs.js_to_json(mut cx, o)? == .Some("{\"list\":[1,2.5,null,true],\"big\":9007199254740991}")
+        assert quickjs.js_to_json(mut cx, quickjs.UNDEFINED)? is .None
+        let parsed = quickjs.js_parse_json(mut cx, "{\"a\": [1, {\"b\": \"c\"}], \"x\": 1e3}", "data.json")?
+        assert std.text.join(quickjs.js_object_keys(mut cx, parsed)?, ",") == "a,x"
+        let items = quickjs.js_array_values(mut cx, quickjs.js_get_property_str(mut cx, parsed, "a")?)?
+        assert items.len() == 2 && items[0].as_int() == 1
+        assert quickjs.js_get_property_str(mut cx, parsed, "x")?.num() == 1000.0
+        let bytes = quickjs.js_new_bytes(mut cx, [1, 0, 255])?
+        let _ = quickjs.js_set_property_str(mut cx, global, "bytes", bytes)?
+        assert eval_text(mut cx, "bytes[2] = 7; bytes.constructor.name + bytes.length + bytes[0]") == "Uint8Array31"
+        assert quickjs.js_to_bytes(mut cx, bytes)? == [1, 0, 7]
+        let part = quickjs.js_eval(mut cx, "new Uint16Array([1, 2, 3]).subarray(1)", "v.js", 0)?
+        assert quickjs.js_to_bytes(mut cx, part)? == [2, 0, 3, 0]
+        let buffer = quickjs.js_eval(mut cx, "new Uint8Array([5, 6]).buffer", "v.js", 0)?
+        assert quickjs.js_to_bytes(mut cx, buffer)? == [5, 6]
+        assert (try quickjs.js_to_bytes(mut cx, half)).is_err()
+        let _ = quickjs.js_take_error(mut cx)
+        let r = try quickjs.js_parse_json(mut cx, "{bad", "data.json")
+        assert r.is_err()
+        assert failure(mut cx).starts_with("SyntaxError")
+    }
+}
+
+test "a module waits after an await" {
+    let st = std.sync.Mutex.new(App {})
+    defer close_app(move st)
+    provide { AppHost(st) } {
+        let cx = new_engine(st, quickjs.Limits {})?
+        cx.gc_stress = true
+        let p = quickjs.js_eval_module(mut cx, "await null; const x = wait(1); log('module ' + x)", "m.js")?
+        quickjs.js_run_jobs(mut cx)?
+        assert quickjs.js_promise_status(cx, p) is .Pending
+        assert resume_text(mut cx, st, quickjs.mk_int(8)) == "undefined"
+        quickjs.js_run_jobs(mut cx)?
+        assert quickjs.js_promise_status(cx, p) is .Fulfilled(_)
+        assert take_log(st) == "module 8"
+        let q = quickjs.js_eval_module(mut cx, "wait(1)", "m2.js")?
+        quickjs.js_run_jobs(mut cx)?
+        let .Rejected(e) = quickjs.js_promise_status(cx, q) else { assert false; return }
+        assert quickjs.js_to_text(mut cx, e)?.starts_with("TypeError: cannot wait here")
+    }
+}

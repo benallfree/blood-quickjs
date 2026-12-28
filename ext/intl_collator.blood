@@ -1,0 +1,312 @@
+namespace intl
+
+const COLLATOR_USAGE_SORT: i32 = 0
+const COLLATOR_USAGE_SEARCH: i32 = 1
+const COLLATOR_USAGE_NAMES: [str; 2] = ["sort", "search"]
+
+const COLLATOR_SENSITIVITY_BASE: i32 = 0
+const COLLATOR_SENSITIVITY_ACCENT: i32 = 1
+const COLLATOR_SENSITIVITY_CASE: i32 = 2
+const COLLATOR_SENSITIVITY_VARIANT: i32 = 3
+const COLLATOR_SENSITIVITY_NAMES: [str; 4] = ["base", "accent", "case", "variant"]
+
+const COLLATOR_CASEFIRST_UPPER: i32 = 0
+const COLLATOR_CASEFIRST_LOWER: i32 = 1
+const COLLATOR_CASEFIRST_FALSE: i32 = 2
+const COLLATOR_CASEFIRST_NAMES: [str; 3] = ["upper", "lower", "false"]
+
+struct CollatorData {
+    locale: str = "en-US"
+    usage: i32 = COLLATOR_USAGE_SORT
+    sensitivity: i32 = COLLATOR_SENSITIVITY_VARIANT
+    case_first: i32 = COLLATOR_CASEFIRST_FALSE
+    numeric: bool = false
+    ignore_punctuation: bool = false
+    collation: str = "default"
+    has_numeric: bool = false
+    has_case_first: bool = false
+}
+/// Index in the object's state of the cached bound compare function; the fields of
+/// `CollatorData` come before it.
+const COL_BOUND_COMPARE: u64 = 9
+
+fn collator_state(mut cx: quickjs.Rt, s: CollatorData) -> Vec<quickjs.Val> {
+    let locale = cx.str(s.locale)
+    let collation = cx.str(s.collation)
+    [
+        locale, quickjs.mk_int(s.usage), quickjs.mk_int(s.sensitivity), quickjs.mk_int(s.case_first), quickjs.mk_bool(s.numeric),
+        quickjs.mk_bool(s.ignore_punctuation), collation, quickjs.mk_bool(s.has_numeric), quickjs.mk_bool(s.has_case_first),
+        quickjs.UNDEFINED,
+    ]
+}
+fn collator_data(mut cx: quickjs.Rt, h: u32) -> CollatorData {
+    let locale = state_str(mut cx, h, 0)
+    let collation = state_str(mut cx, h, 6)
+    CollatorData {
+        locale, collation, usage: state_int(cx, h, 1), sensitivity: state_int(cx, h, 2), case_first: state_int(cx, h, 3),
+        numeric: cx.objs[h].vals[4] == quickjs.TRUE, ignore_punctuation: cx.objs[h].vals[5] == quickjs.TRUE,
+        has_numeric: cx.objs[h].vals[7] == quickjs.TRUE, has_case_first: cx.objs[h].vals[8] == quickjs.TRUE,
+    }
+}
+
+/// Whether `locale` is language `lang`, with or without more subtags.
+fn locale_is(locale: str, lang: str) -> bool {
+    locale.starts_with(lang) && (locale.len() == lang.len() || locale.byte(lang.len()) == '-')
+}
+
+fn is_collation_supported(collation: str, locale: str) -> bool {
+    // Every locale inherits the root collations.
+    if collation == "default" || collation == "emoji" || collation == "eor" { return true }
+    locale_is(locale, "de") && collation == "phonebk"
+}
+pub fn js_intl_collation_is_supported(collation: str, locale: str) -> bool { is_collation_supported(collation, locale) }
+
+fn casefirst_index(s: str) -> Option<i32> {
+    for i in 0..COLLATOR_CASEFIRST_NAMES.len() { if COLLATOR_CASEFIRST_NAMES[i] == s { return .Some(i.to_i32()) } }
+    .None
+}
+
+/// Text of an option value; `.None` when it cannot be converted, which the C code ignores.
+fn option_text(mut cx: quickjs.Rt, v: quickjs.Val, whole: bool) -> Option<str> needs { quickjs.Host } {
+    match try option_text1(mut cx, v, whole) {
+        .Ok(s) => .Some(s),
+        .Err(_) => {
+            let _ = cx.take_exc()
+            .None
+        },
+    }
+}
+fn option_text1(mut cx: quickjs.Rt, v: quickjs.Val, whole: bool) -> str needs { quickjs.Host } fails { quickjs.Throw } {
+    if !whole { return js_to_cstring(mut cx, v)? }
+    let s = quickjs.js_to_string(mut cx, v)?
+    cx.text(s)
+}
+
+fn js_collator_constructor(mut cx: quickjs.Rt, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let new_target = if args.nt.is_undef() { args.func } else { args.nt }
+    let s = CollatorData {}
+    s.locale = js_intl_extract_locale(mut cx, cx.arg(args, 0))?
+    // The canonical locale with its extensions
+    let canonical = js_canonicalize_locale_list_first(mut cx, cx.arg(args, 0))? ?? ""
+    if locale_is(s.locale, "th") { s.ignore_punctuation = true }
+
+    // Locale extensions are the defaults.
+    let has_kn = js_intl_locale_has_key(canonical, "kn")
+    let has_kf = js_intl_locale_has_key(canonical, "kf")
+    let kn = js_intl_locale_get_unicode_key(canonical, "kn")
+    let kf = js_intl_locale_get_unicode_key(canonical, "kf")
+    let co = js_intl_locale_get_unicode_key(canonical, "co")
+    if has_kn {
+        s.has_numeric = true
+        s.numeric = kn.is_none()
+    }
+    if has_kf {
+        s.has_case_first = true
+        s.case_first = COLLATOR_CASEFIRST_FALSE
+        if kf is .Some(v) { s.case_first = casefirst_index(v) ?? COLLATOR_CASEFIRST_FALSE }
+    }
+    let locale_collation: str = "default"
+    if co is .Some(v) { if is_collation_supported(v, s.locale) { locale_collation = v.clone() } }
+    s.collation = locale_collation.clone()
+
+    let a1 = cx.arg(args, 1)
+    let options = if a1.is_undef() { quickjs.js_new_object_proto(mut cx, quickjs.NULL) } else { quickjs.js_to_object(mut cx, a1)? }
+    let _ = js_intl_get_string_option(mut cx, options, "localeMatcher", INTL_LOCALEMATCHER_NAMES, INTL_LOCALEMATCHER_BESTFIT)?
+    s.usage = js_intl_get_string_option(mut cx, options, "usage", COLLATOR_USAGE_NAMES, COLLATOR_USAGE_SORT)?
+    s.sensitivity = js_intl_get_string_option(mut cx, options, "sensitivity", COLLATOR_SENSITIVITY_NAMES, COLLATOR_SENSITIVITY_VARIANT)?
+    let v = quickjs.js_get_property_str(mut cx, options, "ignorePunctuation")?
+    if !v.is_undef() { s.ignore_punctuation = quickjs.js_to_bool(cx, v) }
+
+    let v = quickjs.js_get_property_str(mut cx, options, "collation")?
+    if !v.is_undef() && option_text(mut cx, v, false) is .Some(t) {
+        let valid = t.len() >= 3 && t.len() <= 8
+        for i in 0..t.len() { if !is_alnum(t.byte(i).to_u32()) { valid = false } }
+        if !valid { fail cx.range_error("invalid collation option") }
+        s.collation = if is_collation_supported(t, s.locale) { t.clone() } else { locale_collation.clone() }
+    }
+
+    let v = quickjs.js_get_property_str(mut cx, options, "numeric")?
+    if !v.is_undef() {
+        s.numeric = quickjs.js_to_bool(cx, v)
+        s.has_numeric = true
+    }
+
+    let v = quickjs.js_get_property_str(mut cx, options, "caseFirst")?
+    if !v.is_undef() && option_text(mut cx, v, true) is .Some(t) {
+        let .Some(idx) = casefirst_index(t) else { fail cx.range_error("invalid caseFirst option") }
+        s.case_first = idx
+        s.has_case_first = true
+    }
+
+    // Keep the extensions of the locale that the options did not override.
+    let ext: str = ""
+    if has_kn && s.has_numeric && s.numeric == kn.is_none() {
+        ext.push("-kn")
+        if kn is .Some(v) { ext.push("-$v") }
+    }
+    let resolved_kf = COLLATOR_CASEFIRST_NAMES[s.case_first.to_u64()]
+    if has_kf && s.has_case_first {
+        if kf is .Some(v) { if v == resolved_kf { ext.push("-kf-$v") } } else if resolved_kf == "false" { ext.push("-kf") }
+    }
+    if co is .Some(v) { if v == s.collation { ext.push("-co-$v") } }
+    if ext.len() > 0 { s.locale.push("-u$ext") }
+
+    let obj = quickjs.js_create_from_constructor(mut cx, new_target, CL_INTL_COLLATOR)?
+    let state = collator_state(mut cx, s)
+    cx.objs[obj.payload()].vals = state
+    obj
+}
+
+fn is_combining_mark(c: u32) -> bool {
+    (c >= 0x0300 && c <= 0x036f) || (c >= 0x1ab0 && c <= 0x1aff) || (c >= 0x1dc0 && c <= 0x1dff) || (c >= 0x20d0 && c <= 0x20ff) || (c >= 0xfe20 && c <= 0xfe2f)
+}
+
+/// Whether a character counts when punctuation is ignored.
+fn is_significant(c: u32) -> bool { if c < 128 { is_alnum(c) } else { quickjs.unicode.lre_is_id_start(c) } }
+
+/// Compares two characters with the order of `caseFirst`.
+fn compare_case_order(c1: u32, c2: u32, case_first: i32) -> i32 {
+    let upper1 = c1 >= 'A' && c1 <= 'Z'
+    let upper2 = c2 >= 'A' && c2 <= 'Z'
+    let lower1 = c1 >= 'a' && c1 <= 'z'
+    let lower2 = c2 >= 'a' && c2 <= 'z'
+    let upper_first = case_first == COLLATOR_CASEFIRST_UPPER
+    if upper1 && lower2 { return if upper_first { -1 } else { 1 } }
+    if lower1 && upper2 { return if upper_first { 1 } else { -1 } }
+    if c1 < c2 { -1 } else if c1 > c2 { 1 } else { 0 }
+}
+
+/// The collation key of a string. `level`: 0 base, 1 accent, 2 case, 3 tertiary.
+fn transform_string(s: CollatorData, src: [u32], level: u8) -> Vec<u32> {
+    let german = locale_is(s.locale, "de")
+    let phonebook = s.collation == "phonebk" || (s.usage == COLLATOR_USAGE_SEARCH && german)
+    let german_sort = s.usage == COLLATOR_USAGE_SORT && german && !phonebook
+    let turkish = locale_is(s.locale, "tr") || locale_is(s.locale, "az")
+    let nfd = quickjs.unicode.unicode_normalize(src, quickjs.unicode.UNICODE_NFD)
+    let result = Vec.with_capacity<u32>(nfd.len())
+    let i: u64 = 0
+    while i < nfd.len() {
+        let c = nfd[i]
+        i += 1
+        if s.ignore_punctuation && !is_significant(c) { continue }
+        if (level == 0 || level == 2) && is_combining_mark(c) { continue }
+        if level >= 2 {
+            result.push(c)
+            continue
+        }
+        // A vowel and a combining diaeresis
+        if i < nfd.len() && nfd[i] == 0x0308 && (phonebook || german_sort) {
+            let base: u32 = match c {
+                'A' | 'a' => 'a',
+                'O' | 'o' => 'o',
+                'U' | 'u' => 'u',
+                _ => 0,
+            }
+            if base != 0 {
+                result.push(base)
+                result.push(if phonebook { 'e' } else { 1 })
+                i += 1
+                continue
+            }
+        }
+        if phonebook && c == 0x00df {
+            result.push('s')
+            result.push('s')
+            continue
+        }
+        let folded: [u32; 3] = [0, 0, 0]
+        let flen = quickjs.unicode.lre_case_conv(mut folded, c, quickjs.unicode.FOLD_CASE)
+        if turkish && flen == 1 && folded[0] == 0x0131 {
+            // Dotless i sorts between h and i.
+            result.push('h')
+            result.push(0xffff)
+            continue
+        }
+        for j in 0..flen { result.push(folded[j]) }
+    }
+    result
+}
+
+fn js_utf32_compare_len(a: [u32], b: [u32]) -> i32 {
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..n { if a[i] != b[i] { return a[i].to_i32() - b[i].to_i32() } }
+    if a.len() == b.len() { 0 } else if a.len() < b.len() { -1 } else { 1 }
+}
+
+fn js_collator_bound_compare(mut cx: quickjs.Rt, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let h = js_get_opaque2(mut cx, cx.func_data(args, 0), CL_INTL_COLLATOR)?
+    let a = quickjs.js_to_string(mut cx, cx.arg(args, 0))?
+    let b = quickjs.js_to_string(mut cx, cx.arg(args, 1))?
+    let _ = cx.flat(a)
+    let _ = cx.flat(b)
+    let a_buf = quickjs.js_to_utf32_string(mut cx, a)?
+    let b_buf = quickjs.js_to_utf32_string(mut cx, b)?
+    let s = collator_data(mut cx, h)
+    let level: u8 = match s.sensitivity {
+        COLLATOR_SENSITIVITY_BASE => 0,
+        COLLATOR_SENSITIVITY_CASE => 2,
+        _ => 1,
+    }
+    let a_key = transform_string(s, a_buf, level)
+    let b_key = transform_string(s, b_buf, level)
+    let cmp = js_utf32_compare_len(a_key, b_key)
+    if s.sensitivity == COLLATOR_SENSITIVITY_VARIANT && cmp == 0 {
+        let a_key2 = transform_string(s, a_buf, 3)
+        let b_key2 = transform_string(s, b_buf, 3)
+        let n = if a_key2.len() < b_key2.len() { a_key2.len() } else { b_key2.len() }
+        for i in 0..n {
+            cmp = compare_case_order(a_key2[i], b_key2[i], s.case_first)
+            if cmp != 0 { break }
+        }
+        if cmp == 0 { cmp = if a_key2.len() < b_key2.len() { -1 } else if a_key2.len() > b_key2.len() { 1 } else { 0 } }
+    }
+    quickjs.mk_int(cmp)
+}
+
+/// Getter of `Intl.Collator.prototype.compare`.
+fn js_collator_get_compare(mut cx: quickjs.Rt, this: quickjs.Val) -> quickjs.Val fails { quickjs.Throw } {
+    let h = js_get_opaque2(mut cx, this, CL_INTL_COLLATOR)?
+    let bound = cx.objs[h].vals[COL_BOUND_COMPARE]
+    if !bound.is_undef() { return bound }
+    let f = quickjs.js_new_cfunction_data(mut cx, ID_COLLATOR | 1, 2, 0, [this])
+    cx.objs[h].vals[COL_BOUND_COMPARE] = f
+    f
+}
+
+fn js_collator_resolved_options(mut cx: quickjs.Rt, this: quickjs.Val) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let h = js_get_opaque2(mut cx, this, CL_INTL_COLLATOR)?
+    let s = collator_data(mut cx, h)
+    let obj = quickjs.js_new_object(mut cx)
+    define_str_field(mut cx, obj, "locale", s.locale)?
+    define_str_field(mut cx, obj, "usage", COLLATOR_USAGE_NAMES[s.usage.to_u64()])?
+    define_str_field(mut cx, obj, "sensitivity", COLLATOR_SENSITIVITY_NAMES[s.sensitivity.to_u64()])?
+    define_field(mut cx, obj, "ignorePunctuation", quickjs.mk_bool(s.ignore_punctuation))?
+    define_str_field(mut cx, obj, "collation", s.collation)?
+    if s.has_numeric { define_field(mut cx, obj, "numeric", quickjs.mk_bool(s.numeric))? }
+    if s.has_case_first { define_str_field(mut cx, obj, "caseFirst", COLLATOR_CASEFIRST_NAMES[s.case_first.to_u64()])? }
+    obj
+}
+
+const JS_COLLATOR_PROTO_FUNCS: [quickjs.Def; 3] = [
+    quickjs.Def { name: "[Symbol.toStringTag]", kind: quickjs.DEF_STR, flags: quickjs.PF_CONFIGURABLE, s: "Intl.Collator" },
+    quickjs.Def { name: "compare", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: ID_COLLATOR | 2 },
+    quickjs.Def { name: "resolvedOptions", id: ID_COLLATOR | 3 },
+]
+const JS_COLLATOR_STATIC_FUNCS: [quickjs.Def; 1] = [
+    quickjs.Def { name: "supportedLocalesOf", len: 1, id: ID_COLLATOR | 4 },
+]
+
+pub fn collator_call(mut cx: quickjs.Rt, i: u32, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    match i {
+        0 => js_collator_constructor(mut cx, args)?,
+        1 => js_collator_bound_compare(mut cx, args)?,
+        2 => js_collator_get_compare(mut cx, this)?,
+        3 => js_collator_resolved_options(mut cx, this)?,
+        4 => js_intl_supported_locales_of(mut cx, this, args)?,
+        _ => { fail unknown_function(mut cx) },
+    }
+}
+
+pub fn js_add_collator(mut cx: quickjs.Rt, intl_obj: quickjs.Val) {
+    js_intl_new_constructor(mut cx, intl_obj, JS_INTL_CTOR_COLLATOR, CL_INTL_COLLATOR, "Collator", ID_COLLATOR, 0, quickjs.CF_CTOR_OR_FUNC, 0, JS_COLLATOR_STATIC_FUNCS, JS_COLLATOR_PROTO_FUNCS)
+}

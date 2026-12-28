@@ -1,0 +1,130 @@
+namespace temporal
+
+/// A signed 128-bit integer in two's complement. All operations wrap.
+@derive(Copy, Eq)
+pub struct I128 {
+    pub hi: i64 = 0
+    pub lo: u64 = 0
+}
+pub const I128_ZERO: I128 = I128 { hi: 0, lo: 0 }
+
+@inline(always)
+pub fn i128(x: i64) -> I128 { I128 { hi: x >> 63, lo: x.to_u64() } }
+pub fn i128_from_parts(high: i64, low: u64) -> I128 { I128 { hi: high, lo: low } }
+
+@overflow(wrap)
+pub fn I128.add(a: I128, b: I128) -> I128 {
+    let lo = a.lo + b.lo
+    let c: i64 = if lo < a.lo { 1 } else { 0 }
+    I128 { hi: a.hi + b.hi + c, lo: lo }
+}
+@overflow(wrap)
+pub fn I128.neg(a: I128) -> I128 {
+    let lo = ~a.lo + 1
+    let c: i64 = if lo == 0 { 1 } else { 0 }
+    I128 { hi: ~a.hi + c, lo: lo }
+}
+@overflow(wrap)
+pub fn I128.sub(a: I128, b: I128) -> I128 {
+    let c: i64 = if a.lo < b.lo { 1 } else { 0 }
+    I128 { hi: a.hi - b.hi - c, lo: a.lo - b.lo }
+}
+@overflow(wrap)
+pub fn I128.mul(a: I128, b: I128) -> I128 {
+    let w = std.u64.mul_wide(a.lo, b.lo)
+    let hi = w.hi + a.hi.to_u64() * b.lo + a.lo * b.hi.to_u64()
+    I128 { hi: hi.to_i64(), lo: w.lo }
+}
+/// Quotient rounded toward zero, and the remainder with the sign of `a`. Zero for `b` = 0.
+pub fn I128.div_rem(a: I128, b: I128) -> (I128, I128) {
+    if b == I128_ZERO { return (I128_ZERO, a) }
+    let (q, r) = udiv_rem128(a.abs(), b.abs())
+    (if (a.hi < 0) != (b.hi < 0) { q.neg() } else { q }, if a.hi < 0 { r.neg() } else { r })
+}
+/// Divides two values taken as unsigned; `b` is not 0.
+@overflow(wrap)
+fn udiv_rem128(a: I128, b: I128) -> (I128, I128) {
+    if b.hi == 0 {
+        let ah = a.hi.to_u64()
+        let q1 = ah / b.lo
+        let (q0, r) = std.u64.div_rem_wide(std.u64.Wide { hi: ah % b.lo, lo: a.lo }, b.lo) catch { _ => (a.lo, a.lo) }
+        return (I128 { hi: q1.to_i64(), lo: q0 }, I128 { hi: 0, lo: r })
+    }
+    // The quotient has at most 64 bits.
+    let r = I128 { hi: 0, lo: a.hi.to_u64() }
+    let q: u64 = 0
+    for i in 0..64 {
+        let carry = r.hi < 0
+        r = I128 { hi: ((r.hi.to_u64() << 1) | (r.lo >> 63)).to_i64(), lo: (r.lo << 1) | ((a.lo >> (63 - i)) & 1) }
+        q = q << 1
+        if carry || !ult128(r, b) {
+            r = r.sub(b)
+            q = q | 1
+        }
+    }
+    (I128 { hi: 0, lo: q }, r)
+}
+fn ult128(a: I128, b: I128) -> bool {
+    if a.hi == b.hi { a.lo < b.lo } else { a.hi.to_u64() < b.hi.to_u64() }
+}
+pub fn I128.div(a: I128, b: I128) -> I128 { a.div_rem(b).0 }
+pub fn I128.rem(a: I128, b: I128) -> I128 { a.div_rem(b).1 }
+pub fn I128.abs(a: I128) -> I128 { if a.hi < 0 { a.neg() } else { a } }
+pub fn I128.addi(a: I128, b: i64) -> I128 { a.add(i128(b)) }
+pub fn I128.subi(a: I128, b: i64) -> I128 { a.sub(i128(b)) }
+pub fn I128.muli(a: I128, b: i64) -> I128 { a.mul(i128(b)) }
+pub fn I128.divi(a: I128, b: i64) -> I128 { a.div_rem(i128(b)).0 }
+pub fn I128.remi(a: I128, b: i64) -> I128 { a.div_rem(i128(b)).1 }
+
+pub fn I128.lt(a: I128, b: I128) -> bool { if a.hi == b.hi { a.lo < b.lo } else { a.hi < b.hi } }
+pub fn I128.gt(a: I128, b: I128) -> bool { b.lt(a) }
+pub fn I128.le(a: I128, b: I128) -> bool { !b.lt(a) }
+pub fn I128.ge(a: I128, b: I128) -> bool { !a.lt(b) }
+pub fn I128.is_zero(a: I128) -> bool { a.hi == 0 && a.lo == 0 }
+/// -1, 0 or 1.
+pub fn I128.sign(a: I128) -> i32 { if a.hi < 0 { -1 } else if a.is_zero() { 0 } else { 1 } }
+/// The low 64 bits, as a C cast.
+@inline(always)
+pub fn I128.i64(a: I128) -> i64 { a.lo.to_i64() }
+pub fn I128.fits_i64(a: I128) -> bool { a.hi == (a.lo.to_i64() >> 63) }
+fn clz128(a: I128) -> i32 {
+    if a.hi != 0 { std.u64.leading_zeros(a.hi.to_u64()).to_i32() } else { std.u64.leading_zeros(a.lo).to_i32() + 64 }
+}
+/// The unsigned value shifted right by `n`, 0 to 127.
+fn I128.shr(a: I128, n: i32) -> I128 {
+    if n == 0 { return a }
+    let h = a.hi.to_u64()
+    if n >= 64 { return I128 { hi: 0, lo: h >> (n - 64).to_u64() } }
+    let s = n.to_u64()
+    I128 { hi: (h >> s).to_i64(), lo: (a.lo >> s) | (h << (64 - s)) }
+}
+fn I128.shl(a: I128, n: i32) -> I128 {
+    if n == 0 { return a }
+    if n >= 64 { return I128 { hi: (a.lo << (n - 64).to_u64()).to_i64(), lo: 0 } }
+    let s = n.to_u64()
+    I128 { hi: ((a.hi.to_u64() << s) | (a.lo >> (64 - s))).to_i64(), lo: a.lo << s }
+}
+/// The nearest double, ties to even.
+pub fn I128.f64(a: I128) -> f64 {
+    let m = a.abs()
+    let n = 64 - clz128(m)
+    let d = if n <= 0 { m.lo.to_f64() } else {
+        // The top 64 bits, with the lowest one set when a bit below them is.
+        let top = m.shr(n)
+        let sticky: u64 = if top.shl(n) == m { 0 } else { 1 }
+        (top.lo | sticky).to_f64() * pow2(n)
+    }
+    if a.hi < 0 { -d } else { d }
+}
+fn pow2(n: i32) -> f64 { std.f64.from_bits((n + 1023).to_u64() << 52) }
+/// `d` rounded toward zero, saturating; 0 for NaN.
+pub fn i128_from_f64(d: f64) -> I128 {
+    if d != d { return I128_ZERO }
+    if d >= 170141183460469231731687303715884105728.0 { return I128 { hi: std.i64.MAX, lo: std.u64.MAX } }
+    if d <= -170141183460469231731687303715884105728.0 { return I128 { hi: std.i64.MIN, lo: 0 } }
+    let bits = std.f64.to_bits(d)
+    let e = ((bits >> 52) & 0x7ff).to_i32() - 1075
+    let m = I128 { hi: 0, lo: (bits & 0xf_ffff_ffff_ffff) | 0x10_0000_0000_0000 }
+    let r = if e < -52 { I128_ZERO } else if e < 0 { m.shr(-e) } else { m.shl(e) }
+    if d < 0.0 { r.neg() } else { r }
+}

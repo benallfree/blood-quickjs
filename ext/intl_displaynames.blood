@@ -1,0 +1,181 @@
+namespace intl
+
+const DN_STYLE_NAMES: [str; 3] = ["narrow", "short", "long"]
+const DN_STYLE_LONG: i32 = 2
+const DN_TYPE_NAMES: [str; 6] = ["language", "region", "script", "currency", "calendar", "dateTimeField"]
+const DN_TYPE_LANGUAGE: i32 = 0
+const DN_TYPE_REGION: i32 = 1
+const DN_TYPE_SCRIPT: i32 = 2
+const DN_TYPE_CURRENCY: i32 = 3
+const DN_TYPE_CALENDAR: i32 = 4
+const DN_FALLBACK_NAMES: [str; 2] = ["code", "none"]
+const DN_LANGUAGE_DISPLAY_NAMES: [str; 2] = ["dialect", "standard"]
+
+// State of a DisplayNames: the locale and indexes into the lists above.
+const DN_LOCALE: u64 = 0
+const DN_STYLE: u64 = 1
+const DN_TYPE: u64 = 2
+const DN_FALLBACK: u64 = 3
+const DN_LANGUAGE_DISPLAY: u64 = 4
+
+fn js_displaynames_constructor(mut cx: quickjs.Rt, new_target: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    // The object is created before any option is read.
+    let obj = quickjs.js_create_from_constructor(mut cx, new_target, CL_INTL_DISPLAYNAMES)?
+    let locale = js_intl_extract_locale(mut cx, cx.arg(args, 0))?
+    let options = js_intl_get_options_object(mut cx, cx.arg(args, 1))?
+    let _ = js_intl_get_string_option(mut cx, options, "localeMatcher", INTL_LOCALEMATCHER_NAMES, INTL_LOCALEMATCHER_BESTFIT)?
+    let style = js_intl_get_string_option(mut cx, options, "style", DN_STYLE_NAMES, DN_STYLE_LONG)?
+    let v = quickjs.js_get_property_str(mut cx, options, "type")?
+    if v.is_undef() { fail cx.type_error("type option is required") }
+    let t = js_to_cstring_nz(mut cx, v)?
+    let dn_type: i32 = -1
+    for i in 0..DN_TYPE_NAMES.len() { if DN_TYPE_NAMES[i] == t { dn_type = i.to_i32() } }
+    if dn_type < 0 { fail cx.range_error("invalid type option") }
+    let fallback = js_intl_get_string_option(mut cx, options, "fallback", DN_FALLBACK_NAMES, 0)?
+    let language_display = js_intl_get_string_option(mut cx, options, "languageDisplay", DN_LANGUAGE_DISPLAY_NAMES, 0)?
+    let loc = cx.str(locale)
+    cx.objs[obj.payload()].vals = [loc, quickjs.mk_int(style), quickjs.mk_int(dn_type), quickjs.mk_int(fallback), quickjs.mk_int(language_display)]
+    obj
+}
+
+fn is_alpha(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Whether a language tag has a subtag of one character after the first.
+fn language_has_extension(s: str) -> bool {
+    let subtag_len = 0u32
+    let subtag_idx = 0u32
+    for i in 0..s.len() {
+        if s.byte(i) == '-' {
+            if subtag_idx > 0 && subtag_len == 1 { return true }
+            subtag_idx += 1
+            subtag_len = 0
+        } else {
+            subtag_len += 1
+        }
+    }
+    subtag_idx > 0 && subtag_len == 1
+}
+
+fn is_valid_region(s: str) -> bool {
+    let n = s.len()
+    if n != 2 && n != 3 { return false }
+    for i in 0..n { if !(if n == 2 { is_alpha(s.byte(i)) } else { is_digit(s.byte(i)) }) { return false } }
+    true
+}
+
+/// Subtags of 3 to 8 letters and digits.
+fn is_valid_calendar(s: str) -> bool {
+    if s.len() < 3 { return false }
+    let seg_len = 0u32
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '-' {
+            if seg_len < 3 || seg_len > 8 { return false }
+            seg_len = 0
+        } else if is_alpha(c) || is_digit(c) {
+            seg_len += 1
+        } else {
+            return false
+        }
+    }
+    seg_len >= 3 && seg_len <= 8
+}
+
+const DN_DATETIMEFIELD_NAMES: [str; 12] = [
+    "era", "year", "quarter", "month", "weekOfYear", "weekday", "day", "dayPeriod", "hour", "minute", "second",
+    "timeZoneName"]
+
+fn is_valid_datetimefield(s: str) -> bool {
+    for v in DN_DATETIMEFIELD_NAMES { if v == s { return true } }
+    false
+}
+
+fn is_valid_currency(s: str) -> bool {
+    if s.len() != 3 { return false }
+    for i in 0u64..3 { if s.byte(i) < 'A' || s.byte(i) > 'Z' { return false } }
+    true
+}
+
+/// Names of compound language tags that CLDR does not have.
+fn dn_fallback_language(code: str) -> Option<str> {
+    if code == "zh-Hans-CN" { return .Some("Chinese (Simplified, China)") }
+    if code == "zh-Hant-TW" { return .Some("Chinese (Traditional, Taiwan)") }
+    .None
+}
+
+fn dn_calendar_alias(code: str) -> str {
+    if code == "gregory" { "gregorian" } else if code == "ethioaa" { "ethiopic-amete-alem" } else { code.clone() }
+}
+
+fn js_displaynames_of(mut cx: quickjs.Rt, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let s = js_get_opaque2(mut cx, this, CL_INTL_DISPLAYNAMES)?
+    let code_val = quickjs.js_to_string(mut cx, cx.arg(args, 0))?
+    let code = js_to_cstring(mut cx, code_val)?
+    let dn_type = state_int(cx, s, DN_TYPE)
+    match dn_type {
+        DN_TYPE_LANGUAGE => if !is_wellformed_language_tag(code) || language_has_extension(code) { fail cx.range_error("invalid language code") },
+        DN_TYPE_REGION => if !is_valid_region(code) { fail cx.range_error("invalid region code") },
+        DN_TYPE_SCRIPT => {},
+        DN_TYPE_CURRENCY => if !is_valid_currency(code) { fail cx.range_error("invalid currency code") },
+        DN_TYPE_CALENDAR => if !is_valid_calendar(code) { fail cx.range_error("invalid calendar code") },
+        _ => if !is_valid_datetimefield(code) { fail cx.range_error("invalid dateTimeField code") },
+    }
+    let name: Option<str> = .None
+    if dn_find_locale_data(state_str(mut cx, s, DN_LOCALE)) is .Some(dn) {
+        match dn_type {
+            DN_TYPE_LANGUAGE => {
+                name = js_intl_find_display_name(dn, DN_LANGUAGES, code)
+                if name.is_none() { name = dn_fallback_language(code) }
+            },
+            DN_TYPE_REGION => {
+                if state_int(cx, s, DN_STYLE) != DN_STYLE_LONG { name = js_intl_find_display_name(dn, DN_REGIONS_SHORT, code) }
+                if name.is_none() { name = js_intl_find_display_name(dn, DN_REGIONS, code) }
+            },
+            DN_TYPE_SCRIPT => { name = js_intl_find_display_name(dn, DN_SCRIPTS, code) },
+            DN_TYPE_CURRENCY => { name = js_intl_find_display_name(dn, DN_CURRENCIES, code) },
+            DN_TYPE_CALENDAR => { name = js_intl_find_display_name(dn, DN_CALENDARS, dn_calendar_alias(code)) },
+            _ => { name = js_intl_find_display_name(dn, DN_DATETIMEFIELDS, code) },
+        }
+    }
+    if name is .Some(n) { return cx.str(n) }
+    if state_int(cx, s, DN_FALLBACK) == 1 { return quickjs.UNDEFINED }
+    cstring_val(mut cx, code_val)
+}
+
+fn js_displaynames_resolved_options(mut cx: quickjs.Rt, this: quickjs.Val) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let s = js_get_opaque2(mut cx, this, CL_INTL_DISPLAYNAMES)?
+    let obj = quickjs.js_new_object(mut cx)
+    let dn_type = state_int(cx, s, DN_TYPE)
+    define_field(mut cx, obj, "locale", cx.objs[s].vals[DN_LOCALE])?
+    define_str_field(mut cx, obj, "style", DN_STYLE_NAMES[state_int(cx, s, DN_STYLE).to_u64()])?
+    define_str_field(mut cx, obj, "type", DN_TYPE_NAMES[dn_type.to_u64()])?
+    define_str_field(mut cx, obj, "fallback", DN_FALLBACK_NAMES[state_int(cx, s, DN_FALLBACK).to_u64()])?
+    if dn_type == DN_TYPE_LANGUAGE {
+        define_str_field(mut cx, obj, "languageDisplay", DN_LANGUAGE_DISPLAY_NAMES[state_int(cx, s, DN_LANGUAGE_DISPLAY).to_u64()])?
+    }
+    obj
+}
+
+const JS_DISPLAYNAMES_PROTO_FUNCS: [quickjs.Def; 3] = [
+    quickjs.Def { name: "[Symbol.toStringTag]", kind: quickjs.DEF_STR, flags: quickjs.PF_CONFIGURABLE, s: "Intl.DisplayNames" },
+    quickjs.Def { name: "of", len: 1, id: ID_DISPLAYNAMES | 1 },
+    quickjs.Def { name: "resolvedOptions", id: ID_DISPLAYNAMES | 2 },
+]
+const JS_DISPLAYNAMES_STATIC_FUNCS: [quickjs.Def; 1] = [
+    quickjs.Def { name: "supportedLocalesOf", len: 1, id: ID_DISPLAYNAMES | 3 },
+]
+
+pub fn displaynames_call(mut cx: quickjs.Rt, i: u32, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    match i {
+        0 => js_displaynames_constructor(mut cx, this, args)?,
+        1 => js_displaynames_of(mut cx, this, args)?,
+        2 => js_displaynames_resolved_options(mut cx, this)?,
+        3 => js_intl_supported_locales_of(mut cx, this, args)?,
+        _ => { fail unknown_function(mut cx) },
+    }
+}
+
+pub fn js_add_displaynames(mut cx: quickjs.Rt, intl_obj: quickjs.Val) {
+    js_intl_new_constructor(mut cx, intl_obj, -1, CL_INTL_DISPLAYNAMES, "DisplayNames", ID_DISPLAYNAMES, 2, quickjs.CF_CTOR, 0, JS_DISPLAYNAMES_STATIC_FUNCS, JS_DISPLAYNAMES_PROTO_FUNCS)
+}

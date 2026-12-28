@@ -1,0 +1,222 @@
+namespace run262
+
+// `$$262.agent`: other threads, each with a runtime of its own, that share memory with the test.
+
+/// `cx.max_depth` needs the 8 MB that a main thread has.
+const AGENT_STACK: u64 = 8 << 20
+
+/// What the test and its agents share.
+linear struct AgentBoard {
+    reports: Vec<str>
+    /// By agent: a broadcast that it has not taken yet.
+    pending: Vec<Option<Broadcast>>
+    /// The agents' threads. They give what they have to say about their errors.
+    threads: Vec<std.sys.Thread<str>>
+    not_started: u64
+}
+@derive(Copy)
+struct Broadcast { ticket: u64, len: u64, val: i32 }
+
+/// The agents, as the test or one of them sees them.
+linear struct Agents {
+    memory: quickjs.SharedMemory
+    board: std.sync.Shared<std.sync.Mutex<AgentBoard>>
+    /// The number of this agent; -1 is the test.
+    num: i32
+}
+
+fn Agents.new() -> Agents {
+    let board = AgentBoard { reports: [], pending: [], threads: Vec.new_linear<std.sys.Thread<str>>(), not_started: 0 }
+    Agents { memory: quickjs.SharedMemory.new(), board: std.sync.Shared.new_mutex(move board), num: -1 }
+}
+fn free_agents(move a: Agents) {
+    let Agents { memory, board, .. } = move a
+    free_board(move board)
+    memory.release()
+}
+fn free_board(move b: std.sync.Shared<std.sync.Mutex<AgentBoard>>) {
+    std.sync.Shared.release_mutex_with(move b) { move b =>
+        let AgentBoard { threads, .. } = move b
+        threads.drain_with { move t => { let _ = std.sys.Thread.join(move t) } }
+    }
+}
+/// Waits for the agents to end. Gives the text of their errors.
+fn js_agent_free(move a: Agents) -> str {
+    let threads = a.board.with_mutex { mut b => std.mem.replace(mut b.threads, Vec.new_linear<std.sys.Thread<str>>()) }
+    let out = ""
+    threads.drain_with { move t => out.push(std.sys.Thread.join(move t)) }
+    free_agents(move a)
+    out
+}
+
+linear struct AgentArg {
+    agents: Agents
+    script: str
+    time_zone: str
+}
+fn free_agent_arg(move a: AgentArg) {
+    let AgentArg { agents, .. } = move a
+    free_agents(move agents)
+}
+
+/// The body of an agent's thread.
+fn agent_start(move arg: AgentArg) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let AgentArg { agents, script, time_zone } = move arg
+    let out = run_agent(agents, script, time_zone)
+    free_agents(move agents)
+    out
+}
+fn run_agent(agents: Agents, script: str, time_zone: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let st = std.sync.Mutex.new(HostState { show: true, time_zone: time_zone.clone() })
+    let cx = quickjs.js_new_runtime()
+    cx.mem_limit = JS_HEAP_LIMIT
+    quickjs.js_set_can_block(mut cx, true)
+    provide { NoStarter, TestHost(st, agents) } { agent_loop(mut cx, st, agents, script) }
+    let h = std.sync.Mutex.into_inner(move st)
+    h.out
+}
+fn agent_loop(mut cx: quickjs.Rt, st: std.sync.Mutex<HostState>, agents: Agents, script: str) needs { quickjs.Host } {
+    let _ = quickjs.js_new_context(mut cx)
+    let _ = try temporal.add_intrinsic(mut cx)
+    let _ = try intl.add_intrinsic(mut cx)
+    let _ = add_helpers1(mut cx)
+    cx.release(0)
+    if (try quickjs.js_eval(mut cx, script, "<evalScript>", quickjs.EVAL_TYPE_GLOBAL)).is_err() { dump_agent_error(mut cx) }
+    loop {
+        cx.release(0)
+        let ran = quickjs.js_execute_pending_job(mut cx) catch {
+            quickjs.Throw {} => {
+                dump_agent_error(mut cx)
+                break
+            }
+        }
+        let delay = quickjs.js_atomics_poll_waiters(mut cx)
+        if ran { continue }
+        let .Some(f) = st.with({ mut h => h.broadcast_func }) else {
+            // Asynchronous waiters may be left.
+            if delay < 0 { break }
+            quickjs.Host.sleep_ns(200_000)
+            continue
+        }
+        let got: Option<Broadcast> = .None
+        while got.is_none() {
+            got = agents.board.with_mutex { mut b => std.mem.replace(mut b.pending[agents.num.to_u64()], .None) }
+            if got.is_none() { quickjs.Host.sleep_ns(100_000) }
+        }
+        st.with { mut h => h.broadcast_func = .None }
+        let func = cx.rooted(f)
+        cx.unroot(f)
+        cx.keep(func)
+        if got is .Some(m) {
+            if (try call_broadcast(mut cx, func, m)).is_err() { dump_agent_error(mut cx) }
+        }
+    }
+}
+fn call_broadcast(mut cx: quickjs.Rt, f: quickjs.Val, m: Broadcast) needs { quickjs.Host } fails { quickjs.Throw } {
+    let sab = quickjs.js_shared_buffer_receive(mut cx, m.ticket, m.len, -1)?
+    let _ = quickjs.js_call(mut cx, f, quickjs.UNDEFINED, [sab, quickjs.mk_int(m.val)])?
+}
+fn dump_agent_error(mut cx: quickjs.Rt) needs { quickjs.Host } {
+    let e = cx.take_exc()
+    quickjs.Host.write("${quickjs.js_error_text(mut cx, e)}\n")
+}
+
+/// Calls function `i` of `AGENT_NAMES`.
+fn agent_call(mut cx: quickjs.Rt, st: std.sync.Mutex<HostState>, agents: Agents, i: u32, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, Starter } fails { quickjs.Throw } {
+    let a0 = cx.arg(args, 0)
+    match AGENT_NAMES[i] {
+        "start" => {
+            if agents.num >= 0 { fail cx.type_error("cannot be called inside an agent") }
+            let s = quickjs.js_to_string(mut cx, a0)?
+            if !Starter.start(agents, cx.text(s), st.with { mut h => h.time_zone.clone() }) { fail cx.type_error("cannot start an agent") }
+        }
+        "getReport" => {
+            let r: Option<str> = agents.board.with_mutex { mut b => if b.reports.is_empty() { .None } else { .Some(b.reports.remove(0) ?? "") } }
+            return match r { .Some(s) => cx.str(s), .None => quickjs.NULL }
+        }
+        "broadcast" => js_agent_broadcast(mut cx, agents, a0, cx.arg(args, 1))?,
+        "report" => {
+            let s = quickjs.js_to_string(mut cx, a0)?
+            let t = cx.text(s)
+            agents.board.with_mutex { mut b => b.reports.push(t) }
+        }
+        "leaving" => { if agents.num < 0 { fail cx.type_error("must be called inside an agent") } }
+        "receiveBroadcast" => {
+            if agents.num < 0 { fail cx.type_error("must be called inside an agent") }
+            if !quickjs.js_is_function(cx, a0) { fail cx.type_error("expecting function") }
+            let new = cx.root(a0)
+            if st.with({ mut h => std.mem.replace(mut h.broadcast_func, .Some(new)) }) is .Some(old) { cx.unroot(old) }
+        }
+        "sleep" => quickjs.Host.sleep_ns(quickjs.js_to_uint32(mut cx, a0)?.to_u64() * 1_000_000),
+        _ => { return quickjs.mk_num((quickjs.Host.now_ns() / 1_000_000).to_f64()) }
+    }
+    quickjs.UNDEFINED
+}
+/// Starts an agent's thread. Agents cannot start agents: they get `NoStarter`.
+service Starter { fn start(agents: Agents, script: str, time_zone: str) -> bool }
+layer NoStarter: Starter { fn start(_agents: Agents, _script: str, _time_zone: str) -> bool { false } }
+/// Asks the thread of `starter_main`. Blood refuses to start a thread in code that runs below a
+/// layer with state, and `TestHost` is one.
+layer ChannelStarter(requests: view std.sync.Sink<AgentArg>): Starter needs { std.sys.Clock } {
+    fn start(agents: Agents, script: str, time_zone: str) -> bool { js_agent_start(requests, agents, script.clone(), time_zone.clone()) }
+}
+fn js_agent_start(requests: std.sync.Sink<AgentArg>, agents: Agents, move script: str, move time_zone: str) -> bool needs { std.sys.Clock } {
+    match move agents.memory.share() {
+        .None => { return false }
+        .Some(memory) => {
+            let num = agents.board.with_mutex { mut b =>
+                b.pending.push(.None)
+                b.pending.len().to_i32() - 1
+            }
+            let a = Agents { memory: move memory, board: agents.board.share(), num }
+            match requests.send(move AgentArg { agents: move a, script, time_zone }) {
+                .Ok(_) => {}
+                .Err(e) => {
+                    match move e {
+                        .Full { item } => free_agent_arg(move item)
+                        .Closed { item } => free_agent_arg(move item)
+                    }
+                    return false
+                }
+            }
+        }
+    }
+    // the thread, or that there is none
+    let n = agents.board.with_mutex { mut b => b.pending.len() }
+    while agents.board.with_mutex({ mut b => b.threads.len_linear() + b.not_started }) < n { std.sys.Clock.sleep(std.time.nanos(20_000)) }
+    agents.board.with_mutex { mut b => b.not_started } == 0
+}
+/// The body of the thread that starts the agents of all tests, until `requests` closes.
+fn starter_main(move requests: std.sync.Channel<AgentArg>) needs { std.sys.Fs, std.sys.Clock, std.sys.Threads } {
+    loop {
+        match try requests.recv() {
+            .Ok(arg) => start_agent_thread(move arg)
+            .Err(_) => break
+        }
+    }
+    requests.close_drain { move a => free_agent_arg(move a) }
+}
+fn start_agent_thread(move arg: AgentArg) needs { std.sys.Fs, std.sys.Clock, std.sys.Threads } {
+    let board = arg.agents.board.share()
+    match std.sys.Thread.spawn(move arg, std.sys.Thread.Options { name: .Some("agent"), stack_bytes: .Some(AGENT_STACK) }, { move x => agent_start(move x) }) {
+        .Ok(t) => board.with_mutex { mut b => b.threads.push_linear(move t) }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            board.with_mutex { mut b => b.not_started += 1 }
+            free_agent_arg(move arg)
+        }
+    }
+    free_board(move board)
+}
+/// Gives all agents the buffer and the number, and waits until they have taken them.
+fn js_agent_broadcast(mut cx: quickjs.Rt, agents: Agents, sab: quickjs.Val, v: quickjs.Val) needs { quickjs.Host } fails { quickjs.Throw } {
+    if agents.num >= 0 { fail cx.type_error("cannot be called inside an agent") }
+    let len = quickjs.js_array_buffer_size(mut cx, sab)?
+    let val = quickjs.js_to_int32(mut cx, v)?
+    let n = agents.board.with_mutex { mut b => b.pending.len() }
+    for i in 0..n {
+        let ticket = quickjs.js_shared_buffer_send(mut cx, sab)?
+        agents.board.with_mutex { mut b => b.pending[i] = .Some(Broadcast { ticket, len, val }) }
+    }
+    while agents.board.with_mutex({ mut b => b.pending.any { p => p.is_some() } }) { quickjs.Host.sleep_ns(100_000) }
+}

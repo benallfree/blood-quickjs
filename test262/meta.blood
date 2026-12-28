@@ -1,0 +1,162 @@
+namespace run262
+
+/// What a test file asks for, and how to run it with the current settings.
+struct TestInfo {
+    includes: Vec<str> = []
+    error_type: Option<str> = .None
+    is_negative: bool = false
+    is_nostrict: bool = false
+    is_onlystrict: bool = false
+    is_async: bool = false
+    is_module: bool = false
+    can_block: bool = true
+    skip: bool = false
+    use_strict: bool = false
+    use_nostrict: bool = false
+    /// Messages about the file, one line each.
+    notes: str = ""
+}
+
+/// The text of the first comment that starts with `/*` and `style`.
+fn extract_desc(buf: str, style: u8, mut notes: str) -> Option<str> {
+    let p: u64 = 0
+    while index_from(buf, "/*", p) is .Some(q) {
+        if at(buf, q + 2) == style && at(buf, q + 3) != '/' {
+            let .Some(e) = index_from(buf, "*/", q + 3) else {
+                notes.push("run-test262: Expecting end of desc comment\n")
+                return .None
+            }
+            return .Some(sub(buf, q + 3, e))
+        }
+        p = q + 1
+    }
+    .None
+}
+
+/// Reads the values after a tag: `[a, b]`, or a list with one `- a` per line.
+struct Options { pos: Option<u64>, state: i32 }
+
+fn find_tag(desc: str, tag: str, from: u64) -> Options {
+    let pos: Option<u64> = match index_from(desc, tag, from) { .Some(p) => .Some(p + tag.len()), .None => .None }
+    Options { pos, state: 0 }
+}
+
+fn get_option(desc: str, mut o: Options) -> Option<str> {
+    let .Some(start) = o.pos else { return .None }
+    let p = start
+    loop {
+        let c = at(desc, p)
+        if c == '[' { o.state += 1 }
+        else if c == ']' {
+            o.state -= 1
+            if o.state <= 0 { break }
+        }
+        else if c == ' ' || c == '\t' || c == '\r' || c == ',' || c == '-' {}
+        else if c == '\n' {
+            if o.state <= 0 && at(desc, p + 1) != ' ' { break }
+        }
+        else if c == 0 { break }
+        else {
+            let n = span_until(desc, p, " \t\r\n,]")
+            o.pos = .Some(p + n)
+            return .Some(sub(desc, p, p + n))
+        }
+        p += 1
+    }
+    o.pos = .None
+    .None
+}
+
+fn analyze_test(c: Config, filename: str, buf: str) -> TestInfo {
+    let t = TestInfo {}
+    t.includes.push("sta.js")
+    if c.new_style { analyze_new(mut t, c, filename, buf) } else { analyze_old(mut t, c, buf) }
+    match c.test_mode {
+        .DefaultNostrict => if t.is_onlystrict { t.use_strict = true } else { t.use_nostrict = true }
+        .DefaultStrict => if t.is_nostrict { t.use_nostrict = true } else { t.use_strict = true }
+        .Nostrict => if !t.is_onlystrict { t.use_nostrict = true }
+        .Strict => if !t.is_nostrict { t.use_strict = true }
+        .All => if t.is_module {
+            t.use_nostrict = true
+        } else {
+            if !t.is_nostrict { t.use_strict = true }
+            if !t.is_onlystrict { t.use_nostrict = true }
+        }
+    }
+    if !t.use_strict && !t.use_nostrict { t.skip = true }
+    t
+}
+
+priv fn add_include(mut t: TestInfo, c: Config, name: str) {
+    if find_word(c.harness_exclude, name).is_some() { t.skip = true } else { t.includes.push(name.clone()) }
+}
+
+priv fn analyze_new(mut t: TestInfo, c: Config, filename: str, buf: str) {
+    t.includes.push("assert.js")
+    if extract_desc(buf, '-', mut t.notes) is .Some(desc) {
+        let o = find_tag(desc, "includes:", 0)
+        while get_option(desc, mut o) is .Some(f) { add_include(mut t, c, f) }
+        o = find_tag(desc, "flags:", 0)
+        while get_option(desc, mut o) is .Some(f) {
+            if f == "noStrict" || f == "raw" {
+                t.is_nostrict = true
+                if c.test_mode == .Strict { t.skip = true }
+            } else if f == "onlyStrict" {
+                t.is_onlystrict = true
+                if c.test_mode == .Nostrict { t.skip = true }
+            } else if f == "async" {
+                t.is_async = true
+                if c.skip_async { t.skip = true }
+            } else if f == "module" {
+                t.is_module = true
+                if c.skip_module { t.skip = true }
+            } else if f == "CanBlockIsFalse" {
+                t.can_block = false
+            }
+        }
+        if index_from(desc, "negative:", 0) is .Some(p) {
+            t.is_negative = true
+            if index_from(desc, "type:", p + 9) is .Some(q) {
+                let s = q + 5
+                while is_space(at(desc, s)) { s += 1 }
+                t.error_type = .Some(sub(desc, s, s + span_until(desc, s, " \n")))
+            }
+        }
+        o = find_tag(desc, "features:", 0)
+        while get_option(desc, mut o) is .Some(f) {
+            if find_word(c.harness_features, f).is_some() { continue }
+            if find_word(c.harness_skip_features, f).is_none() {
+                t.notes.push("$filename:1: unknown feature: $f\n")
+            }
+            t.skip = true
+        }
+    }
+    if t.is_async { t.includes.push("doneprintHandle.js") }
+}
+
+priv fn analyze_old(mut t: TestInfo, c: Config, buf: str) {
+    let p: u64 = 0
+    while index_from(buf, "$$INCLUDE(\"", p) is .Some(q) {
+        let s = q + 10
+        add_include(mut t, c, sub(buf, s, s + span_until(buf, s, "\"")))
+        p = s + 1
+    }
+    if extract_desc(buf, '*', mut t.notes) is .Some(desc) {
+        if desc.contains("@noStrict") {
+            t.is_nostrict = true
+            if c.test_mode == .Strict { t.skip = true }
+        }
+        if desc.contains("@onlyStrict") {
+            t.is_onlystrict = true
+            if c.test_mode == .Nostrict { t.skip = true }
+        }
+        if desc.contains("@negative") { t.is_negative = true }
+    }
+}
+
+/// The harness directory for a test when the configuration names none.
+fn default_harness(c: Config, filename: str) -> str {
+    if !c.harness_dir.is_empty() { return c.harness_dir.clone() }
+    let .Some(p) = index_from(filename, "test/", 0) else { return "" }
+    sub(filename, 0, p).concat(if c.new_style { "harness" } else { "test/harness" })
+}

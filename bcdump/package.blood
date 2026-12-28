@@ -1,0 +1,7 @@
+/// Compiles JavaScript files and prints their bytecode, for tools/bcdiff.sh.
+Package {
+    name: "bcdump"
+    version: "0.1.0"
+    entry: "bcdump.main"
+    deps: [Dep { name: "quickjs" }]
+}

@@ -1,0 +1,653 @@
+namespace intl
+
+// State of a Locale: strings, or undefined when absent; `numeric` is a boolean.
+const LOC_LOCALE: u64 = 0
+const LOC_BASE_NAME: u64 = 1
+const LOC_LANGUAGE: u64 = 2
+const LOC_SCRIPT: u64 = 3
+const LOC_REGION: u64 = 4
+const LOC_VARIANTS: u64 = 5
+const LOC_CALENDAR: u64 = 6
+const LOC_COLLATION: u64 = 7
+const LOC_HOUR_CYCLE: u64 = 8
+const LOC_NUMBERING_SYSTEM: u64 = 9
+const LOC_CASE_FIRST: u64 = 10
+const LOC_FIRST_DAY_OF_WEEK: u64 = 11
+const LOC_NUMERIC: u64 = 12
+
+/// Segments of 3 to 8 letters and digits.
+fn is_valid_type(s: str) -> bool {
+    let v = split_subtags(s)
+    for i in 0..v.len() { if v[i].len() < 3 || v[i].len() > 8 || !all_alphanum(v[i]) { return false } }
+    true
+}
+fn weekday_to_u_value(s: str) -> Option<str> {
+    if s.len() != 1 || s.byte(0) < '0' || s.byte(0) > '7' { return .None }
+    .Some(["sun", "mon", "tue", "wed", "thu", "fri", "sat", "sun"][(s.byte(0) - '0').to_u32()].clone())
+}
+/// `s[0..n]`, or all of it when it is shorter: the C buffers have a fixed size.
+fn str_cut(s: str, n: u64) -> str { if s.len() <= n { s.clone() } else { s[0..s.floor_char_boundary(n)].clone() } }
+/// At most `max` subtags of the first 255 bytes, without an empty one at the end.
+fn locale_split_subtags(s: str, max: u64) -> Vec<str> {
+    if s.len() == 0 { return [] }
+    let v = split_subtags(str_cut(s, 255))
+    if v[v.len() - 1].len() == 0 { v.truncate(v.len() - 1) }
+    v.truncate(max)
+    v
+}
+
+struct UKeyword {
+    key: str
+    value: str
+}
+/// Start and end of the "u" extension when it is the first one that starts with a letter.
+fn locale_find_u_extension(tag: str) -> Option<(u64, u64)> {
+    let i: u64 = 0
+    let start: Option<u64> = .None
+    while i < tag.len() {
+        let j = i
+        while j < tag.len() && tag.byte(j) != '-' { j += 1 }
+        if j - i == 1 && is_alpha_at(tag, i, 1) {
+            if start is .Some(s) { return .Some((s, i - 1)) }
+            if tag.byte(i) != 'u' { return .None }
+            start = .Some(i)
+        }
+        i = j + 1
+    }
+    if start is .Some(s) { .Some((s, tag.len())) } else { .None }
+}
+fn canonicalize_keyword_value(key: str, value: str) -> str {
+    if key == "ca" {
+        let l = ascii_lower(value)
+        if l == "islamicc" { return "islamic-civil" }
+        if l == "ethiopic-amete-alem" { return "ethioaa" }
+        if l == "gregorian" { return "gregory" }
+    }
+    value.clone()
+}
+/// The canonical form of a keyword value from the options; "" for "true".
+fn canonicalize_u_value(key: str, value: str) -> str {
+    let r = canonicalize_keyword_value(key, ascii_lower(value))
+    if r == "true" { "" } else { r }
+}
+/// The keywords and the attributes of a "u" extension.
+fn locale_parse_u_keywords(u_ext: str) -> (Vec<UKeyword>, Vec<str>) {
+    let v = split_subtags(u_ext)
+    let keywords: Vec<UKeyword> = []
+    let attributes: Vec<str> = []
+    let i: u64 = 1
+    while i < v.len() {
+        let len = v[i].len()
+        if len == 2 && all_alphanum(v[i]) && is_alpha_at(v[i], 1, 1) {
+            let key = v[i].clone()
+            let value = ""
+            i += 1
+            while i < v.len() && !(v[i].len() == 2 && is_alpha_at(v[i], 0, 1) && all_alphanum(v[i])) {
+                if value.len() > 0 { value.push("-") }
+                value.push(v[i])
+                i += 1
+            }
+            if keyword_find(keywords, key).is_none() && keywords.len() < 16 {
+                let c = canonicalize_keyword_value(key, value)
+                keywords.push(UKeyword { key: move key, value: move c })
+            }
+            continue
+        }
+        if len >= 3 && len <= 8 { attributes.push(v[i].clone()) }
+        i += 1
+    }
+    (move keywords, move attributes)
+}
+fn keyword_find(kw: Vec<UKeyword>, key: str) -> Option<u64> {
+    for i in 0..kw.len() { if kw[i].key == key { return .Some(i) } }
+    .None
+}
+fn keyword_get(kw: Vec<UKeyword>, key: str) -> Option<str> {
+    let .Some(i) = keyword_find(kw, key) else { return .None }
+    .Some(kw[i].value.clone())
+}
+fn keyword_put(mut kw: Vec<UKeyword>, key: str, value: str) {
+    if keyword_find(kw, key) is .Some(i) {
+        kw[i].value = value.clone()
+    } else if kw.len() < 16 {
+        kw.push(UKeyword { key: key.clone(), value: value.clone() })
+    }
+}
+fn title_case(s: str) -> str {
+    let a = s[0..1].clone()
+    let b = s[1..s.len()].clone()
+    "${ascii_upper(a)}${ascii_lower(b)}"
+}
+
+struct LocaleBase {
+    language: str = ""
+    script: Option<str> = .None
+    rgn: Option<str> = .None
+    variants: Option<str> = .None
+}
+/// Splits subtags `v[0..n]` without an extension.
+fn locale_parse_base(mut v: Vec<str>, n: u64) -> LocaleBase {
+    let r = LocaleBase {}
+    if n > 0 { r.language = v[0].clone() }
+    let i: u64 = 1
+    if i < n && is_script_subtag(v[i]) {
+        r.script = .Some(title_case(v[i]))
+        i += 1
+    }
+    if i < n && is_region_subtag(v[i]) {
+        r.rgn = .Some(ascii_upper(v[i]))
+        i += 1
+    }
+    if i < n {
+        sort_range(mut v, i, n)
+        r.variants = .Some(ascii_lower(join_subtags(v, i, n)))
+    }
+    r
+}
+fn join_subtags(v: Vec<str>, from: u64, to: u64) -> str {
+    let s = ""
+    for i in from..to {
+        if i > from { s.push("-") }
+        s.push(v[i])
+    }
+    s
+}
+fn push_opt(mut s: str, t: Option<str>) {
+    if t is .Some(x) {
+        s.push("-")
+        s.push(x)
+    }
+}
+/// Reads an option as text.
+fn get_opt_cstring(mut cx: quickjs.Rt, options: quickjs.Val, name: str) -> Option<str> needs { quickjs.Host } fails { quickjs.Throw } {
+    let v = quickjs.js_get_property_str(mut cx, options, name)?
+    if v.is_undef() { return .None }
+    .Some(js_to_cstring_nz(mut cx, v)?)
+}
+
+/// Applies the options to a canonical tag. The result is the state of a Locale.
+fn locale_build_locale_from_options(mut cx: quickjs.Rt, canonical: str, options: quickjs.Val) -> Vec<quickjs.Val> needs { quickjs.Host } fails { quickjs.Throw } {
+    let u_ext = locale_find_u_extension(canonical)
+    let base_name = canonical.clone()
+    let kw: Vec<UKeyword> = []
+    let attributes: Vec<str> = []
+    if u_ext is .Some(u) {
+        base_name = canonical[0..u.0 - 1].clone()
+        let r = locale_parse_u_keywords(canonical[u.0..u.1])
+        kw = move r.0
+        attributes = move r.1
+    }
+
+    let subtags = locale_split_subtags(base_name, 16)
+    let ext_start = subtags.len()
+    let ext_suffix = ""
+    for i in 1..subtags.len() {
+        if subtags[i].len() == 1 && all_alpha(subtags[i]) {
+            ext_start = i
+            if u_ext.is_none() {
+                let pos: u64 = 0
+                for k in 0..i { pos += subtags[k].len() + 1 }
+                ext_suffix = canonical[pos - 1..canonical.len()].clone()
+            }
+            break
+        }
+    }
+    let p = locale_parse_base(mut subtags, ext_start)
+
+    if get_opt_cstring(mut cx, options, "language")? is .Some(s) {
+        if s.len() < 2 || s.len() > 8 || s.len() == 4 || !all_alpha(s) { fail cx.range_error("invalid language subtag") }
+        p.language = s.clone()
+    }
+    if get_opt_cstring(mut cx, options, "script")? is .Some(s) {
+        if !is_script_subtag(s) { fail cx.range_error("invalid script subtag") }
+        p.script = .Some(title_case(s))
+    }
+    if get_opt_cstring(mut cx, options, "region")? is .Some(s) {
+        if !is_region_subtag(s) { fail cx.range_error("invalid region subtag") }
+        p.rgn = .Some(ascii_upper(s))
+    }
+    if get_opt_cstring(mut cx, options, "variants")? is .Some(s) {
+        if s.len() == 0 { fail cx.range_error("invalid variants") }
+        let v = locale_split_subtags(s, 16)
+        let all = split_subtags(s)
+        if all.len() != v.len() { fail cx.range_error("invalid variant subtag") }
+        for i in 0..v.len() { if !is_variant_subtag(v[i]) { fail cx.range_error("invalid variant subtag") } }
+        for i in 0..v.len() {
+            for j in i + 1..v.len() { if ascii_lower(v[i]) == ascii_lower(v[j]) { fail cx.range_error("duplicate variant subtag") } }
+        }
+        let n = v.len()
+        sort_range(mut v, 0, n)
+        p.variants = .Some(ascii_lower(join_subtags(v, 0, n)))
+    }
+    base_name = p.language.clone()
+    push_opt(mut base_name, p.script)
+    push_opt(mut base_name, p.rgn)
+    push_opt(mut base_name, p.variants)
+
+    let calendar: Option<str> = .None
+    if get_opt_cstring(mut cx, options, "calendar")? is .Some(s) {
+        if !is_valid_type(s) { fail cx.range_error("invalid calendar") }
+        let c = canonicalize_u_value("ca", s)
+        keyword_put(mut kw, "ca", c)
+        calendar = .Some(move c)
+    }
+    let collation: Option<str> = .None
+    if get_opt_cstring(mut cx, options, "collation")? is .Some(s) {
+        if !is_valid_type(s) { fail cx.range_error("invalid collation") }
+        let c = canonicalize_u_value("co", s)
+        keyword_put(mut kw, "co", c)
+        collation = .Some(move c)
+    }
+    let first_day: Option<str> = .None
+    if get_opt_cstring(mut cx, options, "firstDayOfWeek")? is .Some(s) {
+        let c = ""
+        if weekday_to_u_value(s) is .Some(d) {
+            c = d.clone()
+        } else {
+            if !is_valid_type(s) { fail cx.range_error("invalid firstDayOfWeek") }
+            c = canonicalize_u_value("fw", s)
+        }
+        keyword_put(mut kw, "fw", c)
+        first_day = .Some(move c)
+    }
+    let hour_cycle = get_opt_cstring(mut cx, options, "hourCycle")?
+    if hour_cycle is .Some(s) {
+        if s != "h11" && s != "h12" && s != "h23" && s != "h24" { fail cx.range_error("invalid hourCycle") }
+        keyword_put(mut kw, "hc", s)
+    }
+    let case_first = get_opt_cstring(mut cx, options, "caseFirst")?
+    if case_first is .Some(s) {
+        if s != "upper" && s != "lower" && s != "false" { fail cx.range_error("invalid caseFirst") }
+        keyword_put(mut kw, "kf", s)
+    }
+    let numeric: Option<bool> = .None
+    let val = quickjs.js_get_property_str(mut cx, options, "numeric")?
+    if !val.is_undef() {
+        let b = quickjs.js_to_bool(cx, val)
+        keyword_put(mut kw, "kn", if b { "true" } else { "false" })
+        numeric = .Some(b)
+    }
+    let numbering: Option<str> = .None
+    if get_opt_cstring(mut cx, options, "numberingSystem")? is .Some(s) {
+        if !is_valid_type(s) { fail cx.range_error("invalid numberingSystem") }
+        let c = canonicalize_u_value("nu", s)
+        keyword_put(mut kw, "nu", c)
+        numbering = .Some(move c)
+    }
+
+    // what the options do not set comes from the tag
+    if calendar.is_none() { calendar = keyword_get(kw, "ca") }
+    if collation.is_none() { collation = keyword_get(kw, "co") }
+    if first_day.is_none() { first_day = keyword_get(kw, "fw") }
+    if hour_cycle.is_none() { hour_cycle = keyword_get(kw, "hc") }
+    if case_first.is_none() {
+        case_first = keyword_get(kw, "kf")
+        if case_first is .Some(s) { if s == "true" { case_first = .Some("") } }
+    }
+    if numbering.is_none() { numbering = keyword_get(kw, "nu") }
+    let is_numeric = if numeric is .Some(b) { b } else if keyword_get(kw, "kn") is .Some(s) { s == "true" || s == "" } else { false }
+
+    let locale = base_name.clone()
+    let kn = kw.len()
+    for i in 0..kn {
+        let j = i
+        while j > 0 && str_less(kw[j].key, kw[j - 1].key) {
+            kw.swap(j, j - 1)
+            j -= 1
+        }
+    }
+    if kn > 0 || attributes.len() > 0 {
+        locale.push("-u")
+        let an = attributes.len()
+        if an > 0 {
+            if an > 1 {
+                let all = join_subtags(attributes, 0, an)
+                attributes = locale_split_subtags(all, 16)
+                an = attributes.len()
+                sort_range(mut attributes, 0, an)
+            }
+            locale.push("-")
+            locale.push(join_subtags(attributes, 0, an))
+        }
+        for i in 0..kn {
+            locale.push("-")
+            locale.push(kw[i].key)
+            if kw[i].value != "" && kw[i].value != "true" {
+                locale.push("-")
+                locale.push(kw[i].value)
+            }
+        }
+    }
+    if u_ext is .Some(u) { locale.push(canonical[u.1..canonical.len()]) }
+    locale.push(ext_suffix)
+
+    if locale.len() < 512 && split_subtags(locale).len() < 64 {
+        locale = canonicalize_locale(locale)
+        base_name = if locale_find_u_extension(locale) is .Some(u) { locale[0..u.0 - 1].clone() } else { locale.clone() }
+        let v = locale_split_subtags(base_name, 16)
+        let n = v.len()
+        p = locale_parse_base(mut v, n)
+    }
+    let vals: Vec<quickjs.Val> = []
+    let slots: Vec<Option<str>> = [.Some(move locale), .Some(move base_name), .Some(p.language.clone()), p.script.clone(), p.rgn.clone(), p.variants.clone(), move calendar, move collation, move hour_cycle, move numbering, move case_first, move first_day]
+    for s in slots {
+        let v = opt_str_val(mut cx, s)
+        vals.push(cx.keep(v))
+    }
+    vals.push(quickjs.mk_bool(is_numeric))
+    vals
+}
+
+/// The locale of an `Intl.Locale` object as a string value, or undefined for any other value.
+pub fn js_locale_get_locale_string(mut cx: quickjs.Rt, v: quickjs.Val) -> quickjs.Val {
+    if js_get_opaque(cx, v, CL_INTL_LOCALE) is .Some(h) { cx.objs[h].vals[LOC_LOCALE] } else { quickjs.UNDEFINED }
+}
+
+fn js_locale_constructor(mut cx: quickjs.Rt, new_target: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let v = cx.arg(args, 0)
+    if !v.is_str() && !v.is_obj() { fail cx.type_error("tag must be a string or object") }
+    if v.is_obj() {
+        let loc = js_locale_get_locale_string(mut cx, v)
+        if !loc.is_undef() { v = loc }
+    }
+    let tag = js_to_cstring_nz(mut cx, v)?
+    let options = js_intl_get_options_object(mut cx, cx.arg(args, 1))?
+    let _ = cx.keep(options)
+    if !is_wellformed_language_tag(tag) { fail cx.range_error("invalid language tag") }
+    let vals = locale_build_locale_from_options(mut cx, canonicalize_locale(tag), options)?
+    let obj = quickjs.js_create_from_constructor(mut cx, new_target, CL_INTL_LOCALE)?
+    cx.objs[obj.payload()].vals = move vals
+    obj
+}
+
+/// Splits a locale before its first extension.
+fn locale_split_base_suffix(locale: str) -> (str, str) {
+    let i: u64 = 0
+    while i < locale.len() {
+        let j = i
+        while j < locale.len() && locale.byte(j) != '-' { j += 1 }
+        if j - i == 1 && i > 0 && is_alpha_at(locale, i, 1) {
+            let base = locale[0..i - 1].clone()
+            let suffix = locale[i - 1..locale.len()].clone()
+            return (str_cut(base, 255), str_cut(suffix, 255))
+        }
+        i = j + 1
+    }
+    (str_cut(locale, 255), "")
+}
+
+// Likely subtags (UTS 35). "" is an absent subtag.
+
+/// The maximized language, script and region; `.None` when no data matches.
+fn locale_add_likely_subtags(lang: str, script: str, rgn: str) -> Option<str> {
+    let has_lang = lang != "" && lang != "und"
+    let has_script = script != "" && script != "Zzzz"
+    let has_region = rgn != "" && rgn != "ZZ"
+    let prefix = if has_lang { lang.clone() } else { "und" }
+    if has_lang && has_script && has_region { return .Some("$lang-$script-$rgn") }
+    let found: Option<str> = .None
+    if !has_lang && has_script && has_region { found = likely_subtags_lookup("und-$script-$rgn") }
+    if found.is_none() && has_script { found = likely_subtags_lookup("$prefix-$script") }
+    if found.is_none() && has_region { found = likely_subtags_lookup("$prefix-$rgn") }
+    if found.is_none() { found = likely_subtags_lookup(prefix) }
+    let .Some(value) = found else { return .None }
+    let v = locale_split_subtags(value, 4)
+    if v.len() != 3 { return .None }
+    let sc = if has_script { script.clone() } else { v[1].clone() }
+    let rg = if has_region { rgn.clone() } else { v[2].clone() }
+    let r = if has_lang { lang.clone() } else { v[0].clone() }
+    if sc != "" { r.push("-$sc") }
+    if rg != "" { r.push("-$rg") }
+    .Some(r)
+}
+struct LocaleNameParts {
+    lang: str = ""
+    script: str = ""
+    rgn: str = ""
+    /// The variants, each after a "-".
+    variants: str = ""
+}
+fn locale_parse_name(name: str) -> Option<LocaleNameParts> {
+    let v = locale_split_subtags(name, 16)
+    if v.len() == 0 { return .None }
+    let p = LocaleNameParts { lang: v[0].clone() }
+    let i: u64 = 1
+    if i < v.len() && is_script_subtag(v[i]) {
+        p.script = v[i].clone()
+        i += 1
+    }
+    if i < v.len() && is_region_subtag(v[i]) {
+        p.rgn = v[i].clone()
+        i += 1
+    }
+    for k in i..v.len() { p.variants.push("-${v[k]}") }
+    .Some(p)
+}
+fn locale_maximize_parts(p: LocaleNameParts, script: str, rgn: str) -> Option<str> {
+    let .Some(r) = locale_add_likely_subtags(p.lang, script, rgn) else { return .None }
+    .Some("$r${p.variants}")
+}
+fn locale_join_parts(p: LocaleNameParts, script: str, rgn: str) -> str {
+    let r = p.lang.clone()
+    if script != "" { r.push("-$script") }
+    if rgn != "" { r.push("-$rgn") }
+    r.push(p.variants)
+    r
+}
+/// The maximized base name; `.None` when no data matches.
+fn locale_maximize_to(base: str) -> Option<str> {
+    let .Some(p) = locale_parse_name(base) else { return .None }
+    locale_maximize_parts(p, p.script, p.rgn)
+}
+/// Drops the script and the region, or one of them, when the result still maximizes to the same.
+fn locale_minimize_base(base: str) -> str {
+    let .Some(max) = locale_maximize_to(base) else { return base.clone() }
+    let .Some(p) = locale_parse_name(max) else { return max }
+    if (locale_maximize_parts(p, "", "") ?? "") == max { return locale_join_parts(p, "", "") }
+    if p.rgn != "" && (locale_maximize_parts(p, "", p.rgn) ?? "") == max { return locale_join_parts(p, "", p.rgn) }
+    if p.script != "" && (locale_maximize_parts(p, p.script, "") ?? "") == max { return locale_join_parts(p, p.script, "") }
+    max
+}
+fn js_locale_maximize(mut cx: quickjs.Rt, h: u32, minimize: bool) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let r = locale_split_base_suffix(state_str(mut cx, h, LOC_LOCALE))
+    let base = if minimize { locale_minimize_base(r.0) } else { locale_maximize_to(r.0) ?? r.0 }
+    let s = cx.str("$base${r.1}")
+    quickjs.js_call_constructor(mut cx, js_get_context_value(cx, JS_INTL_CTOR_LOCALE), [s])?
+}
+
+/// The region in the "sd" or "rg" keyword of the locale.
+fn locale_canonical_subdivision(locale: str, key: str) -> Option<str> {
+    let .Some(value) = js_intl_locale_get_unicode_key(locale, key) else { return .None }
+    let v = locale_split_subtags(str_cut(value, 63), 3)
+    if v.len() == 2 {
+        if is_region_subtag(v[0]) && v[1].len() >= 4 && v[1].len() <= 8 && all_alphanum(v[1]) { return .Some(ascii_upper(v[0])) }
+    } else if v.len() == 1 && v[0].len() >= 4 && v[0].len() <= 8 && all_alphanum(v[0]) {
+        for n in [3u64, 2] {
+            let r = v[0][0..n].clone()
+            if is_region_subtag(r) { return .Some(ascii_upper(r)) }
+        }
+    }
+    .None
+}
+/// The regions whose preferences apply: the "rg" override, or "", and the region of the locale.
+fn locale_region_preference(mut cx: quickjs.Rt, h: u32) -> (str, str) {
+    let locale = state_str(mut cx, h, LOC_LOCALE)
+    let over = locale_canonical_subdivision(locale, "rg") ?? ""
+    let rgn = state_str(mut cx, h, LOC_REGION)
+    if rgn == "" { rgn = locale_canonical_subdivision(locale, "sd") ?? "" }
+    if rgn == "" {
+        if locale_maximized_parts(locale) is .Some(p) { rgn = p.rgn.clone() }
+    }
+    (move over, if rgn == "" { "001" } else { rgn })
+}
+fn locale_maximized_parts(locale: str) -> Option<LocaleNameParts> {
+    let r = locale_split_base_suffix(locale)
+    let .Some(max) = locale_maximize_to(r.0) else { return .None }
+    locale_parse_name(max)
+}
+/// The list of a preference table for the locale.
+fn locale_pref_list(mut cx: quickjs.Rt, h: u32, table: str) -> Option<Vec<str>> {
+    let r = locale_region_preference(mut cx, h)
+    let language = state_str(mut cx, h, LOC_LANGUAGE)
+    if r.0 != "" && record_find(table, r.0).is_some() {
+        let v = record_find(table, "$language-${r.0}") ?? (record_find(table, r.0) ?? "")
+        return .Some(split_list(v))
+    }
+    if record_find(table, "$language-${r.1}") is .Some(v) { return .Some(split_list(v)) }
+    if record_find(table, r.1) is .Some(v) { return .Some(split_list(v)) }
+    .None
+}
+/// The state value as the only item of a list, when it is set.
+fn locale_own_list(mut cx: quickjs.Rt, h: u32, i: u64) -> Option<quickjs.Val> {
+    let v = cx.objs[h].vals[i]
+    if v.is_undef() { .None } else { .Some(quickjs.js_create_array(mut cx, [v])) }
+}
+fn calendar_is_available(name: str) -> bool {
+    for i in 0..INTL_CALENDARS.len() { if INTL_CALENDARS[i] == name { return true } }
+    false
+}
+fn js_locale_get_calendars(mut cx: quickjs.Rt, h: u32) -> quickjs.Val {
+    if locale_own_list(mut cx, h, LOC_CALENDAR) is .Some(v) { return v }
+    let items: Vec<str> = []
+    if locale_pref_list(mut cx, h, intl.data.CAL_PREF) is .Some(l) {
+        for i in 0..l.len() {
+            let c = canonicalize_keyword_value("ca", ascii_lower(l[i]))
+            if calendar_is_available(c) && !items.contains(c) { items.push(move c) }
+        }
+    }
+    if items.len() == 0 { items.push("gregory") }
+    str_array(mut cx, items)
+}
+fn js_locale_get_time_zones(mut cx: quickjs.Rt, h: u32) -> quickjs.Val {
+    if cx.objs[h].vals[LOC_REGION].is_undef() { return quickjs.UNDEFINED }
+    let rgn = state_str(mut cx, h, LOC_REGION)
+    let l: Vec<str> = []
+    if record_find(intl.data.REGION_ZONE, rgn) is .Some(z) { l.push(z.clone()) }
+    str_array(mut cx, l)
+}
+fn js_locale_get_text_info(mut cx: quickjs.Rt, h: u32) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let script = state_str(mut cx, h, LOC_SCRIPT)
+    if script == "" {
+        if locale_maximized_parts(state_str(mut cx, h, LOC_LOCALE)) is .Some(p) { script = p.script.clone() }
+    }
+    let obj = quickjs.js_new_object(mut cx)
+    let _ = cx.keep(obj)
+    let dir = quickjs.UNDEFINED
+    if record_find(intl.data.SCRIPT_DIR, script) is .Some(d) { dir = cx.str(if d == "1" { "rtl" } else { "ltr" }) }
+    let _ = quickjs.js_define_property_value_str(mut cx, obj, "direction", dir, quickjs.PF_C_W_E)?
+    obj
+}
+fn js_locale_get_collations(mut cx: quickjs.Rt, h: u32) -> quickjs.Val {
+    if locale_own_list(mut cx, h, LOC_COLLATION) is .Some(v) { return v }
+    let r = locale_split_base_suffix(state_str(mut cx, h, LOC_LOCALE))
+    let items: Vec<str> = ["emoji", "eor"]
+    if locale_data_match(r.0) is .Some(ld) {
+        let name = ld_locale(ld)
+        for i in 0..INTL_SUPPORTED_COLLATIONS.len() {
+            let c = INTL_SUPPORTED_COLLATIONS[i].clone()
+            if js_intl_collation_is_supported(c, name) && !items.contains(c) { items.push(move c) }
+        }
+    }
+    let n = items.len()
+    sort_range(mut items, 0, n)
+    str_array(mut cx, items)
+}
+fn js_locale_get_hour_cycles(mut cx: quickjs.Rt, h: u32) -> quickjs.Val {
+    if locale_own_list(mut cx, h, LOC_HOUR_CYCLE) is .Some(v) { return v }
+    let l = locale_pref_list(mut cx, h, intl.data.TIME_DATA) ?? ["h23"]
+    str_array(mut cx, l)
+}
+/// The numbering systems of the longest prefix of the locale that has data.
+fn locale_find_nu(locale: str) -> str {
+    let prefix = str_cut(locale, 63)
+    while true {
+        if locale_data_find(prefix).is_some() { return record_find(intl.data.NU_PREF, prefix) ?? "latn" }
+        let pos = prefix.len()
+        while pos > 0 && prefix.byte(pos - 1) != '-' { pos -= 1 }
+        if pos == 0 { break }
+        pos -= 1
+        while pos >= 2 && prefix.byte(pos - 2) == '-' { pos -= 2 }
+        prefix = prefix[0..pos].clone()
+    }
+    "latn"
+}
+fn js_locale_get_numbering_systems(mut cx: quickjs.Rt, h: u32) -> quickjs.Val {
+    if locale_own_list(mut cx, h, LOC_NUMBERING_SYSTEM) is .Some(v) { return v }
+    let l = split_list(locale_find_nu(state_str(mut cx, h, LOC_LOCALE)))
+    str_array(mut cx, l)
+}
+fn js_locale_get_week_info(mut cx: quickjs.Rt, h: u32) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let r = locale_region_preference(mut cx, h)
+    let wd = record_find(intl.data.WEEK_DATA, r.0) ?? (record_find(intl.data.WEEK_DATA, r.1) ?? (record_find(intl.data.WEEK_DATA, "001") ?? "167"))
+    let first_day = (wd.byte(0) - '0').to_i32()
+    let weekend_start = (wd.byte(1) - '0').to_i32()
+    let weekend_end = (wd.byte(2) - '0').to_i32()
+    let d = match state_str(mut cx, h, LOC_FIRST_DAY_OF_WEEK) {
+        "mon" => 1,
+        "tue" => 2,
+        "wed" => 3,
+        "thu" => 4,
+        "fri" => 5,
+        "sat" => 6,
+        "sun" => 7,
+        _ => 0i32,
+    }
+    if d > 0 { first_day = d }
+    let days: Vec<quickjs.Val> = []
+    for d in 1i32..=7 {
+        let inside = if weekend_start <= weekend_end { d >= weekend_start && d <= weekend_end } else { d >= weekend_start || d <= weekend_end }
+        if inside { days.push(quickjs.mk_int(d)) }
+    }
+    let obj = quickjs.js_new_object(mut cx)
+    let _ = cx.keep(obj)
+    let _ = quickjs.js_define_property_value_str(mut cx, obj, "firstDay", quickjs.mk_int(first_day), quickjs.PF_C_W_E)?
+    let weekend = quickjs.js_create_array(mut cx, move days)
+    let _ = quickjs.js_define_property_value_str(mut cx, obj, "weekend", weekend, quickjs.PF_C_W_E)?
+    obj
+}
+
+pub fn locale_call(mut cx: quickjs.Rt, i: u32, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    if i == 1 { return js_locale_constructor(mut cx, this, args)? }
+    let h = js_get_opaque2(mut cx, this, CL_INTL_LOCALE)?
+    match i {
+        2 => cx.objs[h].vals[args.magic.to_u64()],
+        3 => js_locale_get_calendars(mut cx, h),
+        4 => js_locale_get_time_zones(mut cx, h),
+        5 => js_locale_get_text_info(mut cx, h)?,
+        6 => js_locale_get_week_info(mut cx, h)?,
+        7 => js_locale_get_collations(mut cx, h),
+        8 => js_locale_get_hour_cycles(mut cx, h),
+        9 => js_locale_get_numbering_systems(mut cx, h),
+        10 => js_locale_maximize(mut cx, h, false)?,
+        11 => js_locale_maximize(mut cx, h, true)?,
+        _ => { fail unknown_function(mut cx) },
+    }
+}
+const JS_LOCALE_PROTO_FUNCS: [quickjs.Def; 23] = [
+    quickjs.Def { name: "[Symbol.toStringTag]", kind: quickjs.DEF_STR, flags: 1, s: "Intl.Locale" },
+    quickjs.Def { name: "language", kind: quickjs.DEF_GETSET, flags: 1, id: ID_LOCALE | 2, magic: 2 },
+    quickjs.Def { name: "script", kind: quickjs.DEF_GETSET, flags: 1, id: ID_LOCALE | 2, magic: 3 },
+    quickjs.Def { name: "region", kind: quickjs.DEF_GETSET, flags: 1, id: ID_LOCALE | 2, magic: 4 },
+    quickjs.Def { name: "baseName", kind: quickjs.DEF_GETSET, flags: 1, id: ID_LOCALE | 2, magic: 1 },
+    quickjs.Def { name: "variants", kind: quickjs.DEF_GETSET, flags: 1, id: ID_LOCALE | 2, magic: 5 },
+    quickjs.Def { name: "calendar", kind: quickjs.DEF_GETSET, flags: 1, id: ID_LOCALE | 2, magic: 6 },
+    quickjs.Def { name: "collation", kind: quickjs.DEF_GETSET, flags: 1, id: ID_LOCALE | 2, magic: 7 },
+    quickjs.Def { name: "hourCycle", kind: quickjs.DEF_GETSET, flags: 1, id: ID_LOCALE | 2, magic: 8 },
+    quickjs.Def { name: "numberingSystem", kind: quickjs.DEF_GETSET, flags: 1, id: ID_LOCALE | 2, magic: 9 },
+    quickjs.Def { name: "caseFirst", kind: quickjs.DEF_GETSET, flags: 1, id: ID_LOCALE | 2, magic: 10 },
+    quickjs.Def { name: "numeric", kind: quickjs.DEF_GETSET, flags: 1, id: ID_LOCALE | 2, magic: 12 },
+    quickjs.Def { name: "firstDayOfWeek", kind: quickjs.DEF_GETSET, flags: 1, id: ID_LOCALE | 2, magic: 11 },
+    quickjs.Def { name: "getCalendars", id: ID_LOCALE | 3 },
+    quickjs.Def { name: "getTimeZones", id: ID_LOCALE | 4 },
+    quickjs.Def { name: "getTextInfo", id: ID_LOCALE | 5 },
+    quickjs.Def { name: "getWeekInfo", id: ID_LOCALE | 6 },
+    quickjs.Def { name: "getCollations", id: ID_LOCALE | 7 },
+    quickjs.Def { name: "getHourCycles", id: ID_LOCALE | 8 },
+    quickjs.Def { name: "getNumberingSystems", id: ID_LOCALE | 9 },
+    quickjs.Def { name: "maximize", id: ID_LOCALE | 10 },
+    quickjs.Def { name: "minimize", id: ID_LOCALE | 11 },
+    quickjs.Def { name: "toString", id: ID_LOCALE | 2, magic: 0 },
+]
+pub fn js_add_locale(mut cx: quickjs.Rt, intl_obj: quickjs.Val) {
+    js_intl_new_constructor(mut cx, intl_obj, JS_INTL_CTOR_LOCALE, CL_INTL_LOCALE, "Locale", ID_LOCALE | 1, 1, quickjs.CF_CTOR, 0, [], JS_LOCALE_PROTO_FUNCS)
+}

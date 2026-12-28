@@ -1,0 +1,398 @@
+namespace intl
+
+// State of a RelativeTimeFormat.
+const RTF_LOCALE: u64 = 0
+const RTF_NUMBERING_SYSTEM: u64 = 1
+const RTF_STYLE: u64 = 2
+const RTF_NUMERIC: u64 = 3
+
+/// Reads a string option that has to be one of `valid`; the first one when it is undefined.
+fn rtf_get_option(mut cx: quickjs.Rt, options: quickjs.Val, name: str, valid: [str]) -> str needs { quickjs.Host } fails { quickjs.Throw } {
+    let v = quickjs.js_get_property_str(mut cx, options, name)?
+    if v.is_undef() { return valid[0].clone() }
+    let s = js_to_cstring_nz(mut cx, v)?
+    for i in 0..valid.len() { if valid[i] == s { return s } }
+    fail cx.range_error("invalid $name option")
+}
+/// The numbering system of the "nu" keyword of a locale, or latn.
+pub fn locale_numbering_system(canonical: Option<str>) -> i32 {
+    if canonical is .Some(c) {
+        if js_intl_locale_get_numbering_system(c) is .Some(n) {
+            let ns = js_intl_string_to_numbering_system(n)
+            if ns != NS_UNKNOWN { return ns }
+        }
+    }
+    NS_LATN
+}
+/// The locale, with the "nu" keyword of `canonical` unless an option changed the numbering system.
+pub fn locale_with_nu(locale: str, canonical: Option<str>, has_option: bool, ns: i32) -> str {
+    if canonical is .Some(c) {
+        if js_intl_locale_get_unicode_key(c, "nu") is .Some(n) {
+            if !has_option || js_intl_string_to_numbering_system(n) == ns { return "$locale-u-nu-$n" }
+        }
+    }
+    locale.clone()
+}
+fn js_relativetimeformat_constructor(mut cx: quickjs.Rt, new_target: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let locale = js_intl_extract_locale(mut cx, cx.arg(args, 0))?
+    let canonical = js_canonicalize_locale_list_first(mut cx, cx.arg(args, 0))?
+    let ns = locale_numbering_system(canonical)
+    let has_option = false
+    let style = "long"
+    let numeric = "always"
+    if !cx.arg(args, 1).is_undef() {
+        let options = quickjs.js_to_object(mut cx, cx.arg(args, 1))?
+        let _ = cx.keep(options)
+        let _ = rtf_get_option(mut cx, options, "localeMatcher", INTL_LOCALEMATCHER_NAMES)?
+        let v = quickjs.js_get_property_str(mut cx, options, "numberingSystem")?
+        if !v.is_undef() {
+            let s = js_to_cstring_nz(mut cx, v)?
+            if !is_valid_type(s) { fail cx.range_error("invalid numberingSystem option") }
+            let n = js_intl_string_to_numbering_system(s)
+            if n != NS_UNKNOWN {
+                has_option = true
+                ns = n
+            }
+        }
+        style = rtf_get_option(mut cx, options, "style", ["long", "short", "narrow"])?
+        numeric = rtf_get_option(mut cx, options, "numeric", ["always", "auto"])?
+    }
+    locale = locale_with_nu(locale, canonical, has_option, ns)
+    let obj = quickjs.js_create_from_constructor(mut cx, new_target, CL_INTL_RELATIVETIMEFORMAT)?
+    let _ = cx.keep(obj)
+    let l = cx.keep(cx.str(locale))
+    let s = cx.keep(cx.str(style))
+    let n = cx.str(numeric)
+    cx.objs[obj.payload()].vals = [l, quickjs.mk_int(ns), s, n]
+    obj
+}
+
+const RELATIVETIMEFORMAT_UNITS: [str; 8] = ["second", "minute", "hour", "day", "week", "month", "quarter", "year"]
+/// The number and the index of the unit.
+fn js_relativetimeformat_validate(mut cx: quickjs.Rt, args: quickjs.Args) -> (f64, u64) needs { quickjs.Host } fails { quickjs.Throw } {
+    let d = quickjs.js_to_float64(mut cx, cx.arg(args, 0))?
+    if d != d || d == std.f64.INFINITY || d == -std.f64.INFINITY { fail cx.range_error("invalid value") }
+    let v = quickjs.js_to_string(mut cx, cx.arg(args, 1))?
+    let unit = cx.text(v)
+    if unit.ends_with("s") { unit = unit[0..unit.len() - 1].clone() }
+    for i in 0..RELATIVETIMEFORMAT_UNITS.len() { if RELATIVETIMEFORMAT_UNITS[i] == unit { return (d, i) } }
+    fail cx.range_error("invalid unit")
+}
+fn rtf_plural_en(n: f64) -> i32 { if n == 1.0 || n == -1.0 { PLURAL_ONE } else { PLURAL_OTHER } }
+fn rtf_plural_pl(n: f64) -> i32 {
+    let abs_n = if n < 0.0 { -n } else { n }
+    let int_n = abs_n.to_i32_sat()
+    if abs_n != int_n.to_f64() { return PLURAL_OTHER }
+    if int_n == 1 { return PLURAL_ONE }
+    if int_n % 10 >= 2 && int_n % 10 <= 4 && (int_n % 100 < 12 || int_n % 100 > 14) { return PLURAL_FEW }
+    PLURAL_MANY
+}
+
+struct RTFLocaleUnits {
+    locale: str
+    long_one: [str; 8]
+    long_other: [str; 8]
+    short_one: [str; 8]
+    short_other: [str; 8]
+    future_prefix: str
+    future_suffix: str
+    past_prefix: str
+    past_suffix: str
+}
+const RTF_LOCALES: [RTFLocaleUnits; 11] = [
+    RTFLocaleUnits {
+        locale: "en",
+        long_one: ["second", "minute", "hour", "day", "week", "month", "quarter", "year"],
+        long_other: ["seconds", "minutes", "hours", "days", "weeks", "months", "quarters", "years"],
+        short_one: ["sec.", "min.", "hr.", "day", "wk.", "mo.", "qtr.", "yr."],
+        short_other: ["sec.", "min.", "hr.", "days", "wk.", "mo.", "qtrs.", "yr."],
+        future_prefix: "in ",
+        future_suffix: "",
+        past_prefix: "",
+        past_suffix: " ago",
+    },
+    RTFLocaleUnits {
+        locale: "de",
+        long_one: ["Sekunde", "Minute", "Stunde", "Tag", "Woche", "Monat", "Quartal", "Jahr"],
+        long_other: ["Sekunden", "Minuten", "Stunden", "Tagen", "Wochen", "Monaten", "Quartalen", "Jahren"],
+        short_one: ["Sek.", "Min.", "Std.", "Tag", "Wo.", "Mon.", "Quart.", "J."],
+        short_other: ["Sek.", "Min.", "Std.", "Tagen", "Wo.", "Mon.", "Quart.", "J."],
+        future_prefix: "in ",
+        future_suffix: "",
+        past_prefix: "vor ",
+        past_suffix: "",
+    },
+    RTFLocaleUnits {
+        locale: "fr",
+        long_one: ["seconde", "minute", "heure", "jour", "semaine", "mois", "trimestre", "an"],
+        long_other: ["secondes", "minutes", "heures", "jours", "semaines", "mois", "trimestres", "ans"],
+        short_one: ["s", "min", "h", "j", "sem.", "mois", "trim.", "an"],
+        short_other: ["s", "min", "h", "j", "sem.", "mois", "trim.", "ans"],
+        future_prefix: "dans ",
+        future_suffix: "",
+        past_prefix: "il y a ",
+        past_suffix: "",
+    },
+    RTFLocaleUnits {
+        locale: "es",
+        long_one: ["segundo", "minuto", "hora", "día", "semana", "mes", "trimestre", "año"],
+        long_other: ["segundos", "minutos", "horas", "días", "semanas", "meses", "trimestres", "años"],
+        short_one: ["sg", "min", "h", "d", "sem.", "m.", "trim.", "a."],
+        short_other: ["sg", "min", "h", "d", "sem.", "m.", "trim.", "a."],
+        future_prefix: "dentro de ",
+        future_suffix: "",
+        past_prefix: "hace ",
+        past_suffix: "",
+    },
+    RTFLocaleUnits {
+        locale: "ja",
+        long_one: ["秒", "分", "時間", "日", "週間", "か月", "四半期", "年"],
+        long_other: ["秒", "分", "時間", "日", "週間", "か月", "四半期", "年"],
+        short_one: ["秒", "分", "時間", "日", "週間", "か月", "四半期", "年"],
+        short_other: ["秒", "分", "時間", "日", "週間", "か月", "四半期", "年"],
+        future_prefix: "",
+        future_suffix: "後",
+        past_prefix: "",
+        past_suffix: "前",
+    },
+    RTFLocaleUnits {
+        locale: "zh",
+        long_one: ["秒", "分钟", "小时", "天", "周", "个月", "个季度", "年"],
+        long_other: ["秒", "分钟", "小时", "天", "周", "个月", "个季度", "年"],
+        short_one: ["秒", "分钟", "小时", "天", "周", "个月", "个季度", "年"],
+        short_other: ["秒", "分钟", "小时", "天", "周", "个月", "个季度", "年"],
+        future_prefix: "",
+        future_suffix: "后",
+        past_prefix: "",
+        past_suffix: "前",
+    },
+    RTFLocaleUnits {
+        locale: "pl",
+        long_one: ["sekunda", "minuta", "godzina", "dzień", "tydzień", "miesiąc", "kwartał", "rok"],
+        long_other: ["sekundy", "minuty", "godziny", "dni", "tygodnie", "miesiące", "kwartały", "lata"],
+        short_one: ["sek.", "min.", "godz.", "dzień", "tydz.", "mies.", "kw.", "r."],
+        short_other: ["sek.", "min.", "godz.", "dni", "tydz.", "mies.", "kw.", "r."],
+        future_prefix: "za ",
+        future_suffix: "",
+        past_prefix: "",
+        past_suffix: " temu",
+    },
+    RTFLocaleUnits {
+        locale: "ru",
+        long_one: ["секунда", "минута", "час", "день", "неделя", "месяц", "квартал", "год"],
+        long_other: ["секунды", "минуты", "часа", "дня", "недели", "месяца", "квартала", "года"],
+        short_one: ["с", "мин", "ч", "д", "нед.", "мес.", "кв.", "г."],
+        short_other: ["с", "мин", "ч", "д", "нед.", "мес.", "кв.", "г."],
+        future_prefix: "через ",
+        future_suffix: "",
+        past_prefix: "",
+        past_suffix: " назад",
+    },
+    RTFLocaleUnits {
+        locale: "pt",
+        long_one: ["segundo", "minuto", "hora", "dia", "semana", "mês", "trimestre", "ano"],
+        long_other: ["segundos", "minutos", "horas", "dias", "semanas", "meses", "trimestres", "anos"],
+        short_one: ["seg.", "min.", "h.", "dia", "sem.", "mês", "trim.", "a."],
+        short_other: ["seg.", "min.", "h.", "dias", "sem.", "meses", "trim.", "a."],
+        future_prefix: "em ",
+        future_suffix: "",
+        past_prefix: "há ",
+        past_suffix: "",
+    },
+    RTFLocaleUnits {
+        locale: "ko",
+        long_one: ["초", "분", "시간", "일", "주", "개월", "분기", "년"],
+        long_other: ["초", "분", "시간", "일", "주", "개월", "분기", "년"],
+        short_one: ["초", "분", "시간", "일", "주", "개월", "분기", "년"],
+        short_other: ["초", "분", "시간", "일", "주", "개월", "분기", "년"],
+        future_prefix: "",
+        future_suffix: " 후",
+        past_prefix: "",
+        past_suffix: " 전",
+    },
+    RTFLocaleUnits {
+        locale: "it",
+        long_one: ["secondo", "minuto", "ora", "giorno", "settimana", "mese", "trimestre", "anno"],
+        long_other: ["secondi", "minuti", "ore", "giorni", "settimane", "mesi", "trimestri", "anni"],
+        short_one: ["s", "min", "h", "g", "sett.", "mese", "trim.", "a."],
+        short_other: ["s", "min", "h", "g", "sett.", "mesi", "trim.", "a."],
+        future_prefix: "tra ",
+        future_suffix: "",
+        past_prefix: "",
+        past_suffix: " fa",
+    },
+]
+/// The index in `RTF_LOCALES`; English for an unknown language.
+fn rtf_find_locale(locale: str) -> u64 {
+    for i in 0..RTF_LOCALES.len() { if locale.starts_with(RTF_LOCALES[i].locale) { return i } }
+    0
+}
+
+/// What numeric "auto" writes for -1, 0 and 1: a text per unit; "" where there is none.
+struct RTFAuto {
+    locale: str
+    past: [str; 8]
+    now: [str; 8]
+    future: [str; 8]
+}
+const RTF_AUTO: [RTFAuto; 5] = [
+    RTFAuto { locale: "de", past: ["", "", "", "gestern", "letzte Woche", "letzten Monat", "", "letztes Jahr"], now: ["", "", "", "", "", "", "", ""], future: ["", "", "", "morgen", "nächste Woche", "nächsten Monat", "", "nächstes Jahr"] },
+    RTFAuto { locale: "fr", past: ["", "", "", "hier", "la semaine dernière", "le mois dernier", "", "l’année dernière"], now: ["", "", "", "", "", "", "", ""], future: ["", "", "", "demain", "la semaine prochaine", "le mois prochain", "", "l’année prochaine"] },
+    RTFAuto { locale: "es", past: ["", "", "", "ayer", "la semana pasada", "el mes pasado", "", "el año pasado"], now: ["", "", "", "", "", "", "", ""], future: ["", "", "", "mañana", "la próxima semana", "el próximo mes", "", "el próximo año"] },
+    RTFAuto { locale: "ja", past: ["", "", "", "昨日", "先週", "先月", "", "昨年"], now: ["", "", "", "", "", "", "", ""], future: ["", "", "", "明日", "来週", "来月", "", "来年"] },
+    RTFAuto { locale: "", past: ["", "", "", "yesterday", "last week", "last month", "last quarter", "last year"], now: ["now", "this minute", "this hour", "today", "this week", "this month", "this quarter", "this year"], future: ["", "", "", "tomorrow", "next week", "next month", "next quarter", "next year"] },
+]
+fn rtf_auto_exception(locale: str, unit_idx: u64, value: f64) -> str {
+    if locale.starts_with("pl") { return "" }
+    for i in 0..RTF_AUTO.len() {
+        if locale.starts_with(RTF_AUTO[i].locale) {
+            if value == -1.0 { return RTF_AUTO[i].past[unit_idx].clone() }
+            if value == 0.0 { return RTF_AUTO[i].now[unit_idx].clone() }
+            if value == 1.0 { return RTF_AUTO[i].future[unit_idx].clone() }
+        }
+    }
+    ""
+}
+
+/// The Polish units for one, few, many and other.
+const RTF_PL_LONG: [[str; 4]; 8] = [
+    ["sekundę", "sekundy", "sekund", "sekundy"],
+    ["minutę", "minuty", "minut", "minuty"],
+    ["godzinę", "godziny", "godzin", "godziny"],
+    ["dzień", "dni", "dni", "dnia"],
+    ["tydzień", "tygodnie", "tygodni", "tygodnia"],
+    ["miesiąc", "miesiące", "miesięcy", "miesiąca"],
+    ["kwartał", "kwartały", "kwartałów", "kwartału"],
+    ["rok", "lata", "lat", "roku"],
+]
+const RTF_EN_NARROW: [str; 8] = ["s", "m", "h", "d", "w", "mo", "q", "y"]
+const RTF_PL_NARROW: [str; 8] = ["s", "min", "g.", "d", "tyg.", "mies.", "kw.", "lat"]
+const RTF_PL_SHORT: [str; 8] = ["sek.", "min", "godz.", "dni", "tyg.", "mies.", "kw.", "lat"]
+fn rtf_unit_form(locale: str, style: str, unit_idx: u64, plural: i32) -> str {
+    let is_narrow = style == "narrow"
+    let is_long = style == "long"
+    let is_one = plural == PLURAL_ONE
+    if locale.starts_with("pl") {
+        let form: u64 = if is_one { 0 } else if plural == PLURAL_FEW { 1 } else if plural == PLURAL_MANY { 2 } else { 3 }
+        if is_long || unit_idx == 3 || unit_idx == 7 { return RTF_PL_LONG[unit_idx][form].clone() }
+        if unit_idx == 4 && is_one { return "tydz." }
+        return if is_narrow { RTF_PL_NARROW[unit_idx].clone() } else { RTF_PL_SHORT[unit_idx].clone() }
+    }
+    if is_narrow && locale.starts_with("en") { return RTF_EN_NARROW[unit_idx].clone() }
+    let l = rtf_find_locale(locale)
+    if is_long { return if is_one { RTF_LOCALES[l].long_one[unit_idx].clone() } else { RTF_LOCALES[l].long_other[unit_idx].clone() } }
+    if is_one { RTF_LOCALES[l].short_one[unit_idx].clone() } else { RTF_LOCALES[l].short_other[unit_idx].clone() }
+}
+fn rtf_format_number_value(mut cx: quickjs.Rt, locale: str, ns: i32, value: f64) -> str needs { quickjs.Host } fails { quickjs.Throw } {
+    let l = cx.keep(cx.str(locale))
+    let o = quickjs.js_new_object(mut cx)
+    let _ = cx.keep(o)
+    set_str(mut cx, o, "numberingSystem", js_intl_numbering_system_to_string(ns))?
+    // Polish groups from 10000 on
+    if locale.starts_with("pl") { set_str(mut cx, o, "useGrouping", "min2")? }
+    let r = js_numberformat_format_number(mut cx, value, [l, o])?
+    cx.text(r)
+}
+/// Sets a property of an options object to a string.
+fn set_str(mut cx: quickjs.Rt, o: quickjs.Val, name: str, s: str) needs { quickjs.Host } fails { quickjs.Throw } {
+    let v = cx.keep(cx.str(s))
+    let _ = quickjs.js_set_property_str(mut cx, o, name, v)?
+}
+
+/// Appends a part, with property `unit` unless it is "".
+fn rtf_add_part(mut cx: quickjs.Rt, mut list: Vec<quickjs.Val>, type: str, value: str, unit: str) needs { quickjs.Host } fails { quickjs.Throw } {
+    let o = quickjs.js_new_object(mut cx)
+    list.push(cx.keep(o))
+    set_str(mut cx, o, "type", type)?
+    set_str(mut cx, o, "value", value)?
+    if unit != "" { set_str(mut cx, o, "unit", unit)? }
+}
+fn text_at(s: str, p: u64, t: str) -> bool {
+    if t.len() == 0 || p + t.len() > s.len() { return false }
+    for i in 0..t.len() { if s.byte(p + i) != t.byte(i) { return false } }
+    true
+}
+/// The parts of a formatted number. Digits other than ASCII digits give none.
+fn rtf_add_number_parts(mut cx: quickjs.Rt, mut list: Vec<quickjs.Val>, num_str: str, unit: str, decimal_sep: str, group_sep: str) needs { quickjs.Host } fails { quickjs.Throw } {
+    let p: u64 = 0
+    let in_fraction = false
+    while p < num_str.len() {
+        let c = num_str.byte(p)
+        if text_at(num_str, p, group_sep) {
+            rtf_add_part(mut cx, mut list, "group", group_sep, unit)?
+            p += group_sep.len()
+        } else if text_at(num_str, p, decimal_sep) {
+            rtf_add_part(mut cx, mut list, "decimal", decimal_sep, unit)?
+            p += decimal_sep.len()
+            in_fraction = true
+        } else if c >= '0' && c <= '9' {
+            let start = p
+            while p < num_str.len() && num_str.byte(p) >= '0' && num_str.byte(p) <= '9' { p += 1 }
+            let digits = num_str[start..p].clone()
+            rtf_add_part(mut cx, mut list, if in_fraction { "fraction" } else { "integer" }, digits, unit)?
+        } else {
+            p += 1
+        }
+    }
+}
+
+fn js_relativetimeformat_format(mut cx: quickjs.Rt, this: quickjs.Val, args: quickjs.Args, parts: bool) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let h = js_get_opaque2(mut cx, this, CL_INTL_RELATIVETIMEFORMAT)?
+    let (value, unit_idx) = js_relativetimeformat_validate(mut cx, args)?
+    let locale = state_str(mut cx, h, RTF_LOCALE)
+    let list: Vec<quickjs.Val> = []
+    if state_str(mut cx, h, RTF_NUMERIC) == "auto" {
+        let t = rtf_auto_exception(locale, unit_idx, value)
+        if t != "" {
+            if !parts { return cx.str(t) }
+            rtf_add_part(mut cx, mut list, "literal", t, "")?
+            return quickjs.js_create_array(mut cx, move list)
+        }
+    }
+    let plural = if locale.starts_with("pl") { rtf_plural_pl(value) } else { rtf_plural_en(value) }
+    let unit_str = rtf_unit_form(locale, state_str(mut cx, h, RTF_STYLE), unit_idx, plural)
+    let l = rtf_find_locale(locale)
+    let future = value > 0.0 || value.to_bits() == 0
+    let prefix = if future { RTF_LOCALES[l].future_prefix.clone() } else { RTF_LOCALES[l].past_prefix.clone() }
+    let suffix = if future { RTF_LOCALES[l].future_suffix.clone() } else { RTF_LOCALES[l].past_suffix.clone() }
+    let num_str = rtf_format_number_value(mut cx, locale, state_int(cx, h, RTF_NUMBERING_SYSTEM), std.f64.abs(value))?
+    if !parts { return cx.str("$prefix$num_str $unit_str$suffix") }
+    if prefix != "" { rtf_add_part(mut cx, mut list, "literal", prefix, "")? }
+    let ld = js_intl_find_locale_data(locale)
+    rtf_add_number_parts(mut cx, mut list, num_str, RELATIVETIMEFORMAT_UNITS[unit_idx], ld_decimal(ld), ld_group(ld))?
+    rtf_add_part(mut cx, mut list, "literal", " $unit_str$suffix", "")?
+    quickjs.js_create_array(mut cx, move list)
+}
+fn js_relativetimeformat_resolved_options(mut cx: quickjs.Rt, this: quickjs.Val) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let h = js_get_opaque2(mut cx, this, CL_INTL_RELATIVETIMEFORMAT)?
+    let o = quickjs.js_new_object(mut cx)
+    let _ = cx.keep(o)
+    def_str(mut cx, o, "locale", state_str(mut cx, h, RTF_LOCALE))?
+    def_str(mut cx, o, "style", state_str(mut cx, h, RTF_STYLE))?
+    def_str(mut cx, o, "numeric", state_str(mut cx, h, RTF_NUMERIC))?
+    def_str(mut cx, o, "numberingSystem", js_intl_numbering_system_to_string(state_int(cx, h, RTF_NUMBERING_SYSTEM)))?
+    o
+}
+
+pub fn relativetimeformat_call(mut cx: quickjs.Rt, i: u32, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    match i {
+        0 => js_relativetimeformat_constructor(mut cx, this, args)?,
+        1 => js_relativetimeformat_format(mut cx, this, args, false)?,
+        2 => js_relativetimeformat_format(mut cx, this, args, true)?,
+        3 => js_relativetimeformat_resolved_options(mut cx, this)?,
+        4 => js_intl_supported_locales_of(mut cx, this, args)?,
+        _ => { fail unknown_function(mut cx) },
+    }
+}
+const JS_RELATIVETIMEFORMAT_PROTO_FUNCS: [quickjs.Def; 4] = [
+    quickjs.Def { name: "[Symbol.toStringTag]", kind: quickjs.DEF_STR, flags: 1, s: "Intl.RelativeTimeFormat" },
+    quickjs.Def { name: "format", len: 2, id: ID_RELATIVETIMEFORMAT | 1 },
+    quickjs.Def { name: "formatToParts", len: 2, id: ID_RELATIVETIMEFORMAT | 2 },
+    quickjs.Def { name: "resolvedOptions", id: ID_RELATIVETIMEFORMAT | 3 },
+]
+const JS_RELATIVETIMEFORMAT_STATIC_FUNCS: [quickjs.Def; 1] = [
+    quickjs.Def { name: "supportedLocalesOf", len: 1, id: ID_RELATIVETIMEFORMAT | 4 },
+]
+pub fn js_add_relativetimeformat(mut cx: quickjs.Rt, intl_obj: quickjs.Val) {
+    js_intl_new_constructor(mut cx, intl_obj, -1, CL_INTL_RELATIVETIMEFORMAT, "RelativeTimeFormat", ID_RELATIVETIMEFORMAT, 0, quickjs.CF_CTOR, 0, JS_RELATIVETIMEFORMAT_STATIC_FUNCS, JS_RELATIVETIMEFORMAT_PROTO_FUNCS)
+}

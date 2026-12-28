@@ -1,0 +1,176 @@
+namespace run262
+
+/// What one run of a test gave.
+struct Outcome {
+    /// The run did what the test expects.
+    ok: bool
+    /// The exception, as text.
+    msg: Option<str> = .None
+    /// Where the exception's stack says it is.
+    error_line: Option<i32> = .None
+}
+
+/// The messages and counts for one test.
+struct Report {
+    /// Lines that belong in an error file.
+    errors: str = ""
+    /// Other lines, for the user.
+    text: str = ""
+    /// The failure on one line, whether it is a known one or not.
+    failure: str = ""
+    new_errors: u32 = 0
+    changed_errors: u32 = 0
+    fixed_errors: u32 = 0
+}
+
+/// The text of the file of known errors, if there is one.
+struct ErrorFile { present: bool = false, text: str = "" }
+
+/// A known error of `filename`, with its line, from the text of the error file.
+fn find_error(error_file: str, filename: str, is_strict: bool) -> Option<(str, i32)> {
+    let f = error_file
+    let len = filename.len()
+    let p: u64 = 0
+    while index_from(f, filename, p) is .Some(at0) {
+        p = at0 + len
+        if at(f, p) != ':' { continue }
+        if at0 != 0 && f.byte(at0 - 1) != '\n' && f.byte(at0 - 1) != '(' { continue }
+        let q = p + 1
+        let line = parse_int(f, mut q)
+        if at(f, q) == ':' { q += 1 }
+        while at(f, q) == ' ' { q += 1 }
+        let strict = f.matches_at(q, "strict mode: ")
+        if strict { q += 13 }
+        if strict != is_strict { continue }
+        if f.matches_at(q, "unexpected error: ") { q += 18 }
+        let head = sub(filename, 0, if len < 8 { len } else { 8 })
+        let r = q + span_until(f, q, "\n")
+        while at(f, r) == '\n' && at(f, r + 1) != 0 && !f.matches_at(r + 1, head) {
+            r += 1
+            r += span_until(f, r, "\n")
+        }
+        return .Some((sub(f, q, r), line))
+    }
+    .None
+}
+
+/// A decimal number at `i`, which moves past it.
+fn parse_int(s: str, mut i: u64) -> i32 {
+    let n: i32 = 0
+    while is_digit(at(s, i)) {
+        if n < 100_000_000 { n = n * 10 + (at(s, i) - '0').to_i32() }
+        i += 1
+    }
+    n
+}
+
+/// The offset just past the first character of code, and its line.
+fn skip_comments(s: str) -> (u64, i32) {
+    let p: u64 = 0
+    let line: i32 = 1
+    while p < s.len() {
+        let c = s.byte(p)
+        p += 1
+        if is_space(c) {
+            if c == '\n' { line += 1 }
+        } else if c == '/' && at(s, p) == '/' {
+            while at(s, p) != 0 && at(s, p) != '\n' { p += 1 }
+        } else if c == '/' && at(s, p) == '*' {
+            p += 1
+            while at(s, p) != 0 {
+                if s.byte(p) == '\n' { line += 1 }
+                if s.byte(p) == '*' && at(s, p + 1) == '/' {
+                    p += 2
+                    break
+                }
+                p += 1
+            }
+        } else {
+            return (p, line)
+        }
+    }
+    (p + 1, line)
+}
+
+/// The line, from `pos` on, where the longest beginning of `find` is.
+fn longest_match(s: str, find: str, pos: u64, start_line: i32) -> i32 {
+    let maxlen: u64 = 0
+    let found = start_line
+    let line = start_line
+    if find.is_empty() { return found }
+    for p in pos..s.len() {
+        if s.byte(p) == find.byte(0) {
+            let len: u64 = 1
+            while p + len < s.len() && len < find.len() && s.byte(p + len) == find.byte(len) { len += 1 }
+            if len > maxlen {
+                maxlen = len
+                found = line
+                if len == find.len() { break }
+            }
+        }
+        if s.byte(p) == '\n' { line += 1 }
+    }
+    found
+}
+
+/// Adds the messages for one run to `r`.
+fn report_run(mut r: Report, error_file: ErrorFile, filename: str, buf: str, is_strict: bool, is_negative: bool, o: Outcome) {
+    let (pos, pos_line) = skip_comments(buf)
+    let error_line = o.error_line ?? pos_line
+    let known: Option<(str, i32)> = if error_file.present { find_error(error_file.text, filename, is_strict) } else { .None }
+    let strict_mode = if is_strict { "strict mode: " } else { "" }
+    if is_negative {
+        if o.ok {
+            if known is .Some((s, _)) && o.msg is .Some(msg) {
+                if s == "expected error" || s.starts_with("unexpected error type:") || s == msg {
+                    if o.error_line.is_none() { error_line = longest_match(buf, msg, pos, pos_line) }
+                    r.text.push("$filename:$error_line: ${strict_mode}OK, now has error $msg\n")
+                    r.fixed_errors += 1
+                }
+            }
+            return
+        }
+        let what = match o.msg { .Some(msg) => "unexpected error type: $msg", .None => "expected error" }
+        let l = "$filename:$error_line: $strict_mode$what"
+        r.failure = one_line(l)
+        if known.is_none() {
+            r.errors.push("$l\n")
+            r.new_errors += 1
+        }
+        return
+    }
+    if o.msg is .Some(msg) {
+        if o.error_line.is_none() {
+            let p = if msg.starts_with("Test262 Error: ") { sub(msg, 15, msg.len()) } else { msg.clone() }
+            let find = if p.contains("Test case returned non-true value!") { "runTestCase" } else { p }
+            error_line = longest_match(buf, find, pos, pos_line)
+        }
+        r.failure = one_line("$filename:$error_line: $strict_mode$msg")
+        if known is .Some((s, _)) && s == msg { return }
+        let prefix = if error_file.present { "unexpected error: " } else { "" }
+        r.errors.push("$filename:$error_line: $strict_mode$prefix$msg\n")
+        if known is .Some((s, s_line)) {
+            r.text.push("$filename:$s_line: ${strict_mode}previous error: $s\n")
+            r.changed_errors += 1
+        } else {
+            r.new_errors += 1
+        }
+    } else if known is .Some((s, s_line)) {
+        r.text.push("$filename:$s_line: ${strict_mode}OK, fixed error: $s\n")
+        r.fixed_errors += 1
+    }
+}
+
+fn one_line(s: str) -> str { s.replace("\r", "\\r").replace("\n", "\\n") }
+
+/// The class name at the start of an exception's text.
+fn error_class(msg: str) -> str { sub(msg, 0, span_until(msg, 0, ":")) }
+
+/// The line after `filename` in a stack.
+fn stack_line(stack: str, filename: str) -> Option<i32> {
+    let .Some(p) = index_from(stack, filename, 0) else { return .None }
+    let q = p + filename.len()
+    if at(stack, q) != ':' { return .None }
+    q += 1
+    .Some(parse_int(stack, mut q))
+}

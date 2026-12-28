@@ -1,0 +1,73 @@
+namespace run262
+
+priv fn conf() -> Config {
+    Config { new_style: true, harness_features: " BigInt let", harness_skip_features: " Temporal", harness_exclude: " bad.js" }
+}
+
+test "test file metadata" {
+    let src = """
+        // Copyright
+        /*---
+        includes: [compareArray.js, propertyHelper.js]
+        negative:
+          phase: parse
+          type: SyntaxError
+        flags: [onlyStrict, async, CanBlockIsFalse]
+        features:
+          - BigInt
+          - let
+        ---*/
+        $$DONE();
+        """
+    let t = analyze_test(conf(), "t.js", src)
+    assert t.includes == ["sta.js", "assert.js", "compareArray.js", "propertyHelper.js", "doneprintHandle.js"]
+    assert t.is_negative && t.is_async && t.is_onlystrict && !t.can_block && !t.is_module
+    assert (t.error_type ?? "") == "SyntaxError"
+    assert t.use_strict && !t.use_nostrict && !t.skip
+    assert t.notes == ""
+}
+
+test "features and modes" {
+    let t = analyze_test(conf(), "t.js", "/*---\nfeatures: [Temporal]\n---*/")
+    assert t.skip && t.notes == ""
+    t = analyze_test(conf(), "t.js", "/*---\nfeatures: [New]\n---*/")
+    assert t.skip && t.notes == "t.js:1: unknown feature: New\n"
+    t = analyze_test(conf(), "t.js", "/*---\nincludes: [bad.js]\n---*/")
+    assert t.skip
+    let c = conf()
+    c.test_mode = .All
+    t = analyze_test(c, "t.js", "1")
+    assert t.use_strict && t.use_nostrict && !t.skip
+    t = analyze_test(c, "t.js", "/*---\nflags: [module]\n---*/")
+    assert !t.use_strict && t.use_nostrict && t.is_module
+    t = analyze_test(c, "t.js", "/*---\nflags: [raw]\n---*/")
+    assert !t.use_strict && t.use_nostrict
+}
+
+test "reports against an error file" {
+    let known = ErrorFile { present: true, text: "test262/a.js:12: TypeError: x\ntest262/b.js:3: strict mode: unexpected error: Test262Error: y\ntest262/c.js:1: expected error\n" }
+    let r = Report {}
+    report_run(mut r, known, "test262/a.js", "1", false, false, Outcome { ok: false, msg: .Some("TypeError: x"), error_line: .Some(12) })
+    assert r.errors == "" && r.new_errors == 0 && r.failure == "test262/a.js:12: TypeError: x"
+    r = Report {}
+    report_run(mut r, known, "test262/a.js", "1", false, false, Outcome { ok: false, msg: .Some("TypeError: z"), error_line: .Some(5) })
+    assert r.errors == "test262/a.js:5: unexpected error: TypeError: z\n"
+    assert r.text == "test262/a.js:12: previous error: TypeError: x\n" && r.changed_errors == 1
+    r = Report {}
+    report_run(mut r, known, "test262/b.js", "1", true, false, Outcome { ok: true })
+    assert r.text == "test262/b.js:3: strict mode: OK, fixed error: Test262Error: y\n" && r.fixed_errors == 1
+    r = Report {}
+    report_run(mut r, known, "test262/b.js", "1", false, false, Outcome { ok: true })
+    assert r.text == ""
+    r = Report {}
+    report_run(mut r, known, "test262/c.js", "1", false, true, Outcome { ok: true, msg: .Some("SyntaxError: q") })
+    assert r.fixed_errors == 1
+    r = Report {}
+    report_run(mut r, ErrorFile {}, "test262/d.js", "// c\n\nvar a;\nfoo(1, 2)", false, false, Outcome { ok: false, msg: .Some("foo(1, 3)") })
+    assert r.errors == "test262/d.js:4: foo(1, 3)\n" && r.new_errors == 1
+    r = Report {}
+    report_run(mut r, ErrorFile {}, "test262/d.js", "x", false, true, Outcome { ok: false })
+    assert r.errors == "test262/d.js:1: expected error\n"
+    assert stack_line("    at f (test262/d.js:17:3)\n", "test262/d.js") is .Some(17)
+    assert error_class("TypeError: x") == "TypeError"
+}

@@ -1,0 +1,186 @@
+namespace intl
+
+const ID_LOCALE_METHOD: u32 = ID_INTL | 3
+const NUMBER_LOCALE_FUNCS: [quickjs.Def; 1] = [quickjs.Def { name: "toLocaleString", id: ID_LOCALE_METHOD }]
+const BIGINT_LOCALE_FUNCS: [quickjs.Def; 1] = [quickjs.Def { name: "toLocaleString", id: ID_LOCALE_METHOD + 1 }]
+/// Bit 0 of the magic number: with date fields; bit 1: with time fields.
+const DATE_LOCALE_FUNCS: [quickjs.Def; 3] = [
+    quickjs.Def { name: "toLocaleString", id: ID_LOCALE_METHOD + 2, magic: 3 },
+    quickjs.Def { name: "toLocaleDateString", id: ID_LOCALE_METHOD + 2, magic: 1 },
+    quickjs.Def { name: "toLocaleTimeString", id: ID_LOCALE_METHOD + 2, magic: 2 },
+]
+/// Bit 0 of the magic number is set for lower case.
+const STRING_LOCALE_FUNCS: [quickjs.Def; 3] = [
+    quickjs.Def { name: "localeCompare", len: 1, id: ID_LOCALE_METHOD + 3 },
+    quickjs.Def { name: "toLocaleLowerCase", id: ID_LOCALE_METHOD + 4, magic: 3 },
+    quickjs.Def { name: "toLocaleUpperCase", id: ID_LOCALE_METHOD + 4, magic: 2 },
+]
+const ARRAY_LOCALE_FUNCS: [quickjs.Def; 1] = [quickjs.Def { name: "toLocaleString", id: quickjs.NF_ARRAY_JOIN, magic: 2 }]
+const TYPED_ARRAY_LOCALE_FUNCS: [quickjs.Def; 1] = [quickjs.Def { name: "toLocaleString", id: quickjs.NF_TYPED_ARRAY_JOIN, magic: 2 }]
+
+/// Gives methods of Number, BigInt, Date, String, Array and typed arrays their locale-aware form.
+fn js_intl_set_locale_methods(mut cx: quickjs.Rt) needs { quickjs.Host } fails { quickjs.Throw } {
+    quickjs.js_set_property_function_list(mut cx, cx.class_proto(quickjs.CL_NUMBER), NUMBER_LOCALE_FUNCS)
+    quickjs.js_set_property_function_list(mut cx, cx.class_proto(quickjs.CL_BIG_INT), BIGINT_LOCALE_FUNCS)
+    quickjs.js_set_property_function_list(mut cx, cx.class_proto(quickjs.CL_DATE), DATE_LOCALE_FUNCS)
+    quickjs.js_set_property_function_list(mut cx, cx.class_proto(quickjs.CL_STRING), STRING_LOCALE_FUNCS)
+    quickjs.js_set_property_function_list(mut cx, cx.class_proto(quickjs.CL_ARRAY), ARRAY_LOCALE_FUNCS)
+    // %TypedArray%.prototype
+    let proto = quickjs.js_get_prototype(mut cx, cx.class_proto(quickjs.CL_INT8_ARRAY))?
+    quickjs.js_set_property_function_list(mut cx, proto, TYPED_ARRAY_LOCALE_FUNCS)
+}
+
+/// The arguments from `from` on, at most 2.
+fn locale_args(cx: quickjs.Rt, args: quickjs.Args, from: u32) -> Vec<quickjs.Val> {
+    let r: Vec<quickjs.Val> = []
+    for i in from..from + 2 { if i < args.n { r.push(cx.arg(args, i)) } }
+    r
+}
+/// Makes a formatter with the constructor at context slot `ctor` and returns it with its getter `name`.
+fn new_formatter(mut cx: quickjs.Rt, ctor: i32, args: [quickjs.Val], name: str) -> (quickjs.Val, quickjs.Val) needs { quickjs.Host } fails { quickjs.Throw } {
+    let obj = quickjs.js_call_constructor(mut cx, js_get_context_value(cx, ctor), args)?
+    let _ = cx.keep(obj)
+    let f = quickjs.js_get_property_str(mut cx, obj, name)?
+    (obj, cx.keep(f))
+}
+fn js_intl_number_to_locale_string(mut cx: quickjs.Rt, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let v = quickjs.js_this_number_value(mut cx, this)?
+    js_numberformat_format_number(mut cx, v.num(), locale_args(cx, args, 0))?
+}
+fn js_intl_bigint_to_locale_string(mut cx: quickjs.Rt, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let v = quickjs.js_this_bigint_value(mut cx, this)?
+    let (obj, format) = new_formatter(mut cx, JS_INTL_CTOR_NUMBERFORMAT, locale_args(cx, args, 0), "format")?
+    quickjs.js_call(mut cx, format, obj, [v])?
+}
+
+/// Whether the options have fields of a kind. An error counts as yes and is dropped.
+fn has_fields(mut cx: quickjs.Rt, options: quickjs.Val, time: bool) -> bool needs { quickjs.Host } {
+    let r = if time { try js_intl_options_has_time_fields(mut cx, options) } else { try js_intl_options_has_date_fields(mut cx, options) }
+    if r is .Ok(b) { return b }
+    let _ = cx.take_exc()
+    true
+}
+fn js_intl_date_to_locale_string(mut cx: quickjs.Rt, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let d = quickjs.js_this_date_value(mut cx, this)?
+    if d != d { return cx.str("Invalid Date") }
+    let has_options = !cx.arg(args, 1).is_undef()
+    let options = if has_options { cx.arg(args, 1) } else { quickjs.js_new_object(mut cx) }
+    let _ = cx.keep(options)
+    let date = (args.magic & 1) != 0
+    let time = (args.magic & 2) != 0
+    let found = has_options && (date && has_fields(mut cx, options, false) || time && has_fields(mut cx, options, true))
+    if !found {
+        let numeric = cx.keep(cx.str("numeric"))
+        for i in 0u64..6 {
+            if if i < 3 { date } else { time } {
+                let name = (["year", "month", "day", "hour", "minute", "second"])[i].clone()
+                // C adds the fields to the caller's object, and ignores errors
+                if (try quickjs.js_define_property_value_str(mut cx, options, name, numeric, quickjs.PF_C_W_E)).is_err() { let _ = cx.take_exc() }
+            }
+        }
+    }
+    let (obj, format) = new_formatter(mut cx, JS_INTL_CTOR_DATETIMEFORMAT, [cx.arg(args, 0), options], "format")?
+    quickjs.js_call(mut cx, format, obj, [this])?
+}
+
+fn js_intl_string_locale_compare(mut cx: quickjs.Rt, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let (_, compare) = new_formatter(mut cx, JS_INTL_CTOR_COLLATOR, locale_args(cx, args, 1), "compare")?
+    if this.is_nullish() { fail cx.type_error("null or undefined are forbidden") }
+    let a = quickjs.js_to_string(mut cx, this)?
+    let _ = cx.keep(a)
+    let b = quickjs.js_to_string(mut cx, cx.arg(args, 0))?
+    let _ = cx.keep(b)
+    quickjs.js_call(mut cx, compare, quickjs.UNDEFINED, [a, b])?
+}
+
+const LANG_TURKISH: i32 = 1
+const LANG_LITHUANIAN: i32 = 2
+/// The language with its own case rules, or 0.
+fn js_intl_get_string_locale_lang(mut cx: quickjs.Rt, locales: quickjs.Val) -> i32 needs { quickjs.Host } fails { quickjs.Throw } {
+    let .Some(c) = js_canonicalize_locale_list_first(mut cx, locales)? else { return 0 }
+    if c.starts_with("tr") || c.starts_with("az") { return LANG_TURKISH }
+    if c.starts_with("lt") { return LANG_LITHUANIAN }
+    0
+}
+const CC_ABOVE: u32 = 230
+const DOT_ABOVE: u32 = 0x307
+/// Whether a dot above follows at `i`, after case-ignorable characters that are not above.
+fn followed_by_dot(s: quickjs.SV, i: u64) -> bool {
+    let k = i
+    let blocked = false
+    while k < s.len() {
+        let c = s.getc(mut k)
+        if !quickjs.unicode.lre_is_case_ignorable(c) { break }
+        if c == DOT_ABOVE { return !blocked }
+        if quickjs.unicode.unicode_get_cc(c) == CC_ABOVE { blocked = true }
+    }
+    false
+}
+/// Whether a character that goes above follows at `i`.
+fn followed_by_above(s: quickjs.SV, i: u64) -> bool {
+    let k = i
+    while k < s.len() {
+        let c = s.getc(mut k)
+        if !quickjs.unicode.lre_is_case_ignorable(c) { break }
+        if quickjs.unicode.unicode_get_cc(c) == CC_ABOVE { return true }
+    }
+    false
+}
+/// Copies case-ignorable characters from `i` on up to a dot above, which is dropped.
+fn copy_to_dot(mut b: quickjs.StrBuf, s: quickjs.SV, mut i: u64) {
+    while i < s.len() {
+        let k = i
+        let c = s.getc(mut k)
+        if c == DOT_ABOVE {
+            i = k
+            return
+        }
+        if !quickjs.unicode.lre_is_case_ignorable(c) { return }
+        b.putc(c)
+        i = k
+    }
+}
+fn put_case(mut b: quickjs.StrBuf, c: u32, lower: bool) {
+    let res: [u32; 3] = [0; 3]
+    let l = quickjs.unicode.lre_case_conv(mut res, c, if lower { 1 } else { 0 })
+    for j in 0..l { b.putc(res[j]) }
+}
+fn js_intl_string_to_lower_case(mut cx: quickjs.Rt, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let lang = js_intl_get_string_locale_lang(mut cx, cx.arg(args, 0))?
+    if lang == 0 { return quickjs.js_string_to_lower_case(mut cx, this, args)? }
+    let lower = (args.magic & 1) != 0
+    let v = quickjs.js_to_string_check_object(mut cx, this)?
+    let s = cx.sv(v)
+    let b = quickjs.StrBuf {}
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.getc(mut i)
+        if c == 0x3a3 && lower && quickjs.test_final_sigma(s, i - 1) {
+            b.putc(0x3c2)
+        } else if lang == LANG_TURKISH && lower && c == 0x130 {
+            b.putc('i')
+        } else if lang == LANG_TURKISH && lower && c == 'I' {
+            if followed_by_dot(s, i) {
+                b.putc('i')
+                copy_to_dot(mut b, s, mut i)
+            } else {
+                b.putc(0x131)
+            }
+        } else if lang == LANG_TURKISH && !lower && c == 'i' {
+            b.putc(0x130)
+        } else if lang == LANG_LITHUANIAN && lower && (c == 'I' || c == 'J' || c == 0x12e) {
+            put_case(mut b, c, lower)
+            if followed_by_above(s, i) { b.putc(DOT_ABOVE) }
+        } else if lang == LANG_LITHUANIAN && lower && (c == 0xcc || c == 0xcd || c == 0x128) {
+            b.putc('i')
+            b.putc(DOT_ABOVE)
+            b.putc(if c == 0xcc { 0x300 } else if c == 0xcd { 0x301 } else { 0x303 })
+        } else if lang == LANG_LITHUANIAN && !lower && quickjs.unicode.lre_is_soft_dotted(c) {
+            put_case(mut b, c, lower)
+            copy_to_dot(mut b, s, mut i)
+        } else {
+            put_case(mut b, c, lower)
+        }
+    }
+    b.end(mut cx)
+}

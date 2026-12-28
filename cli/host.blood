@@ -1,0 +1,264 @@
+namespace qjs
+
+/// The engine's host.
+layer CliHost(st: view std.sync.Mutex<CliState>, link: view ThreadLink): quickjs.Host needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys, std.sys.FsSys } {
+    fn write(s: [u8]) { put(st, 1, s) }
+    fn now_ms() -> f64 { (std.sys.Clock.wall().ns / 1_000_000).to_f64() }
+    fn now_ns() -> u64 {
+        // the engine asks for the time to see if it must stop: SIGINT stops evalScript
+        poll_signals(st, link)
+        if st.with({ mut h => h.eval_recurse > 0 && (h.pending >> SIGINT.to_u64()) & 1 != 0 }) { return std.u64.MAX }
+        std.sys.Clock.now()
+    }
+    fn tz_offset(ms: f64) -> i32 {
+        let m = quickjs.zone_time(ms)
+        let s = std.sys.Clock.zone_offset(std.time.Timestamp { ns: m.to_i64() * 1_000_000 }) ?? 0
+        (s / 60).to_i32()
+    }
+    fn random_seed() -> u64 { std.sys.Clock.now() | 1 }
+    fn wall_ns() -> i64 { std.sys.Clock.wall().ns }
+    fn time_zone() -> str { time_zone_name(st.with({ mut h => h.getenv("TZ") }) ?? "") }
+    fn extension(mut cx: quickjs.Rt, id: u32, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val fails { quickjs.Throw } {
+        provide { CliHost(st, link) } { intl.extension_call(mut cx, id, this, args)? }
+    }
+    fn call(mut cx: quickjs.Rt, id: u32, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val fails { quickjs.Throw } {
+        provide { CliHost(st, link) } { host_call(mut cx, st, link, id, this, args)? }
+    }
+    fn module_name(base: str, name: str) -> str fails { quickjs.NoModule } { js_default_module_normalize_name(base, name) }
+    fn module_source(name: str) -> str fails { quickjs.NoModule } {
+        if js_load_file(st, name) is .Ok(b) { std.text.from_utf8_lossy(b) } else { fail quickjs.NoModule {} }
+    }
+    fn module_bytes(name: str) -> Vec<u8> fails { quickjs.NoModule } {
+        if js_load_file(st, name) is .Ok(b) { std.bytes.Bytes.into_vec(move b) } else { fail quickjs.NoModule {} }
+    }
+    fn module_url(name: str) -> str {
+        if name.contains(":") { return name.clone() }
+        if real_path(full_path(st, name)) is .Ok(p) { "file://$p" } else { "file://$name" }
+    }
+    fn sleep_ns(ns: u64) { std.sys.Clock.sleep(std.time.nanos(ns)) }
+    fn shared(r: quickjs.SharedRequest) -> u64 { link.request(r) }
+    fn shared_load(slot: u32, at: u64, n: u64) -> Vec<u8> { link.memory.load(slot, at, n) }
+    fn shared_store(slot: u32, at: u64, b: [u8]) { link.memory.store(slot, at, b) }
+}
+
+fn time_zone_name(tz: str) -> str needs { std.sys.Fs, std.sys.FsSys, std.sys.Clock } {
+    let buf = Vec.filled<u8>(512, 0)
+    let n = std.sys.FsSys.readlink("/etc/localtime", mut buf) catch { std.os.Errno { .. } => 0 }
+    let link = std.text.from_utf8_lossy(buf.view_of()[0..n.to_u64()])
+    let file = std.sys.Fs.read_text("/etc/timezone") catch { _ => "" }
+    temporal.system_time_zone(tz, link, file, std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0)
+}
+
+/// Moves arrived signals to `pending`.
+fn poll_signals(st: std.sync.Mutex<CliState>, link: ThreadLink) {
+    let got = link.take_signals()
+    if got != 0 { st.with { mut h => h.pending |= got } }
+}
+
+fn host_call(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink, id: u32, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys, std.sys.FsSys } fails { quickjs.Throw } {
+    if id >= O_FN_OPEN { return os_call(mut cx, st, link, id, args)? }
+    if id == F_CLOSE { return js_std_file_close(mut cx, st, this)? }
+    if id > F_CLOSE {
+        let i = js_std_file_get(mut cx, st, this)?
+        return file_call(mut cx, st, id, i, args)?
+    }
+    match id {
+        H_INIT_STD => js_std_init(mut cx, st, this),
+        H_INIT_OS => js_os_init(mut cx, st, this)?,
+        H_PRINT => js_print(mut cx, st, args),
+        H_CONSOLE_LOG => {
+            let _ = js_print(mut cx, st, args)
+            st.with { mut h => let _ = h.files[1].flush() }
+            quickjs.UNDEFINED
+        },
+        S_EXIT => {
+            let a0 = cx.arg(args, 0)
+            let status = quickjs.js_to_int32(mut cx, a0) catch { quickjs.Throw {} => -1 }
+            exit_process(st, link, status)
+            quickjs.UNDEFINED
+        },
+        S_GC => {
+            quickjs.js_run_gc(mut cx)
+            quickjs.UNDEFINED
+        },
+        S_EVAL_SCRIPT => js_evalscript(mut cx, st, args)?,
+        S_LOAD_SCRIPT => js_loadscript(mut cx, st, args)?,
+        S_GETENV => {
+            let a0 = cx.arg(args, 0)
+            let name = to_cstring(mut cx, a0)?
+            match st.with({ mut h => h.getenv(name) }) {
+                .Some(v) => cx.str(v),
+                .None => quickjs.UNDEFINED,
+            }
+        },
+        S_SETENV => {
+            let a0 = cx.arg(args, 0)
+            let a1 = cx.arg(args, 1)
+            let name = to_cstring(mut cx, a0)?
+            let value = to_cstring(mut cx, a1)?
+            st.with { mut h => h.setenv(name, value) }
+            quickjs.UNDEFINED
+        },
+        S_UNSETENV => {
+            let a0 = cx.arg(args, 0)
+            let name = to_cstring(mut cx, a0)?
+            st.with { mut h => h.unsetenv(name) }
+            quickjs.UNDEFINED
+        },
+        S_GETENVIRON => js_std_getenviron(mut cx, st),
+        S_URL_GET => js_std_urlget(mut cx, st, args)?,
+        S_LOAD_FILE => {
+            let a0 = cx.arg(args, 0)
+            let filename = to_cstring(mut cx, a0)?
+            match js_load_file(st, filename) {
+                .Ok(b) => new_string(mut cx, b),
+                .Err(_) => quickjs.NULL,
+            }
+        },
+        S_STRERROR => {
+            let a0 = cx.arg(args, 0)
+            let code = quickjs.js_to_int32(mut cx, a0)?
+            cx.str(if code == 0 { "Undefined error: 0" } else { std.os.Errno { code }.message() })
+        },
+        S_PARSE_EXT_JSON => {
+            let a0 = cx.arg(args, 0)
+            let b = to_bytes(mut cx, a0)?
+            quickjs.js_parse_json2(mut cx, std.text.from_utf8_lossy(b), "<input>", true)?
+        },
+        S_OPEN => js_std_open(mut cx, st, args)?,
+        S_POPEN => {
+            let a0 = cx.arg(args, 0)
+            let cmd = to_cstring(mut cx, a0)?
+            let mode = mode_arg(mut cx, args, "rw")?
+            open_result(mut cx, st, args, popen(st, cmd, mode))?
+        },
+        S_FDOPEN => js_std_fdopen(mut cx, st, args)?,
+        S_TMPFILE => js_std_tmpfile(mut cx, st, args)?,
+        S_PUTS => js_std_file_puts(mut cx, st, 1, args)?,
+        S_PRINTF => {
+            let b = js_printf_internal(mut cx, args)?
+            put(st, 1, b)
+            quickjs.mk_i64(b.len().to_i64())
+        },
+        S_SPRINTF => {
+            let b = js_printf_internal(mut cx, args)?
+            new_string(mut cx, b)
+        },
+        S_PRINT_OBJECT => {
+            let a0 = cx.arg(args, 0)
+            put(st, 1, quickjs.js_print_value(mut cx, a0, quickjs.PrintOptions {}))
+            quickjs.UNDEFINED
+        },
+        S_SPRINT_OBJECT => {
+            let a0 = cx.arg(args, 0)
+            let b = quickjs.js_print_value(mut cx, a0, quickjs.PrintOptions {})
+            new_string(mut cx, b)
+        },
+        H_WORKER => js_worker_ctor(mut cx, st, link, this, args)?,
+        _ => worker_call(mut cx, st, link, id, this, args)?,
+    }
+}
+/// A method of the file at entry `i` of the file table.
+priv fn file_call(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, id: u32, i: u64, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys, std.sys.FsSys } fails { quickjs.Throw } {
+    match id {
+        F_PUTS => js_std_file_puts(mut cx, st, i, args)?,
+        F_PRINTF => {
+            let b = js_printf_internal(mut cx, args)?
+            put(st, i, b)
+            quickjs.mk_i64(b.len().to_i64())
+        },
+        F_FLUSH => {
+            st.with { mut h => let _ = h.files[i].flush() }
+            quickjs.UNDEFINED
+        },
+        F_TELL => {
+            let p = st.with { mut h => h.files[i].tell() }
+            if args.magic != 0 { quickjs.js_new_big_int64(mut cx, p) } else { quickjs.mk_i64(p) }
+        },
+        F_SEEK => {
+            let a0 = cx.arg(args, 0)
+            let a1 = cx.arg(args, 1)
+            let pos = quickjs.js_to_int64_ext(mut cx, a0)?
+            let whence = quickjs.js_to_int32(mut cx, a1)?
+            quickjs.mk_int(st.with({ mut h => h.files[i].seek(pos, whence) }))
+        },
+        F_EOF => quickjs.mk_bool(st.with({ mut h => h.files[i].eof })),
+        F_FILENO => quickjs.mk_int(st.with({ mut h => h.files[i].fd })),
+        F_ERROR => quickjs.mk_bool(st.with({ mut h => h.files[i].err })),
+        F_CLEARERR => {
+            st.with { mut h =>
+                h.files[i].err = false
+                h.files[i].eof = false
+            }
+            quickjs.UNDEFINED
+        },
+        F_READ => js_std_file_read_write(mut cx, st, i, args)?,
+        F_GETLINE => {
+            match st.with({ mut h => h.files[i].getline() }) {
+                .Some(b) => new_string(mut cx, b),
+                .None => quickjs.NULL,
+            }
+        },
+        F_READ_AS_STRING => js_std_file_readasstring(mut cx, st, i, args)?,
+        F_GET_BYTE => quickjs.mk_int(st.with({ mut h => h.files[i].getc() })),
+        F_PUT_BYTE => {
+            let a0 = cx.arg(args, 0)
+            let c = (quickjs.js_to_int32(mut cx, a0)? & 255).to_u8()
+            quickjs.mk_int(if st.with({ mut h => h.files[i].write([c]) }) == 1 { c.to_i32() } else { -1 })
+        },
+        _ => quickjs.UNDEFINED,
+    }
+}
+priv fn os_call(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink, id: u32, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys, std.sys.FsSys } fails { quickjs.Throw } {
+    match id {
+        O_FN_OPEN => js_os_open(mut cx, st, args)?,
+        O_FN_CLOSE => js_os_close(mut cx, args)?,
+        O_FN_SEEK => js_os_seek(mut cx, args)?,
+        O_FN_READ => js_os_read_write(mut cx, args)?,
+        O_FN_ISATTY => {
+            let a0 = cx.arg(args, 0)
+            let fd = quickjs.js_to_int32(mut cx, a0)?
+            quickjs.mk_bool(std.sys.Stdio.is_tty(fd))
+        },
+        O_FN_TTY_GET_WIN_SIZE => js_os_ttygetwinsize(mut cx, link, args)?,
+        O_FN_TTY_SET_RAW => js_os_ttysetraw(mut cx, st, link, args)?,
+        O_FN_REMOVE => js_os_remove(mut cx, st, args)?,
+        O_FN_RENAME => js_os_rename(mut cx, st, args)?,
+        O_FN_SET_READ_HANDLER => js_os_setreadhandler(mut cx, st, args)?,
+        O_FN_SIGNAL => js_os_signal(mut cx, st, args)?,
+        O_FN_NOW => quickjs.mk_f64(std.sys.Clock.now().to_f64() / 1.0e6),
+        O_FN_SET_TIMEOUT => js_os_settimeout(mut cx, st, args)?,
+        O_FN_CLEAR_TIMEOUT => js_os_cleartimeout(mut cx, st, args)?,
+        O_FN_SLEEP_ASYNC => js_os_sleepasync(mut cx, st, args)?,
+        O_FN_GETCWD => js_os_getcwd(mut cx, st),
+        O_FN_CHDIR => js_os_chdir(mut cx, st, args)?,
+        O_FN_MKDIR => js_os_mkdir(mut cx, st, args)?,
+        O_FN_READDIR => js_os_readdir(mut cx, st, args)?,
+        O_FN_STAT => js_os_stat(mut cx, st, args)?,
+        O_FN_UTIMES => js_os_utimes(mut cx, st, args)?,
+        O_FN_SLEEP => js_os_sleep(mut cx, args)?,
+        O_FN_REALPATH => js_os_realpath(mut cx, st, args)?,
+        O_FN_SYMLINK => js_os_symlink(mut cx, st, args)?,
+        O_FN_READLINK => js_os_readlink(mut cx, st, args)?,
+        O_FN_EXEC => js_os_exec(mut cx, st, args)?,
+        O_FN_GETPID => quickjs.mk_int(std.sys.FsSys.getpid()),
+        O_FN_WAITPID => js_os_waitpid(mut cx, args)?,
+        O_FN_PIPE => js_os_pipe(mut cx),
+        O_FN_KILL => js_os_kill(mut cx, link, args)?,
+        O_FN_DUP => js_os_dup(mut cx, args)?,
+        O_FN_DUP2 => js_os_dup2(mut cx, args)?,
+        _ => quickjs.UNDEFINED,
+    }
+}
+
+fn js_print(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host, std.os.FdAtSys } {
+    let line = std.bytes.Bytes.new()
+    for i in 0..args.n {
+        if i != 0 { line.push_byte(' ') }
+        let v = cx.arg(args, i)
+        if v.is_str() { line.push_bytes(quickjs.js_source_text(mut cx, v)) } else { line.push_bytes(quickjs.js_print_value(mut cx, v, quickjs.PrintOptions {})) }
+    }
+    line.push_byte(10)
+    put(st, 1, line)
+    quickjs.UNDEFINED
+}

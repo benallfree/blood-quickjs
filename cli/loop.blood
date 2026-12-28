@@ -1,0 +1,182 @@
+namespace qjs
+
+// The event loop.
+
+/// `poll` for any number of descriptors; `std.os.Libc.poll` takes 16.
+shareable extern service PollSys {
+    fn poll(@ptr mut fds: [std.os.PollFd], nfds: std.ffi.CNfds, timeout_ms: i32) -> i32 fails { std.os.Errno } = "poll"
+}
+/// Waits until a descriptor is ready or the time is up, and sets every `revents`.
+fn poll_fds(mut fds: Vec<std.os.PollFd>, timeout_ms: i32) needs { PollSys } {
+    let n = std.ffi.CNfds.from_u64(fds.len())
+    let r = try PollSys.poll(mut fds, n, timeout_ms)
+    if r.is_err() { for i in 0..fds.len() { fds[i].revents = 0 } }
+}
+
+/// Prints the pending exception.
+fn js_std_dump_error(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>) needs { quickjs.Host, std.os.FdAtSys } {
+    let e = cx.take_exc()
+    js_std_dump_error1(mut cx, st, e)
+}
+priv fn js_std_dump_error1(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, e: quickjs.Val) needs { quickjs.Host, std.os.FdAtSys } {
+    let b = quickjs.js_print_value(mut cx, e, quickjs.PrintOptions {})
+    b.push_byte(10)
+    put(st, 2, b)
+}
+/// Ends the program when its time is up.
+priv fn check_limit(st: std.sync.Mutex<CliState>, link: ThreadLink) needs { std.sys.Clock, std.os.FdAtSys, std.sys.ProcSys } {
+    let limit = st.with { mut h => h.limit }
+    if limit != 0 && std.sys.Clock.now() >= limit { exit_process(st, link, 1) }
+}
+
+priv fn call_handler(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, func: quickjs.Val) needs { quickjs.Host, std.os.FdAtSys } {
+    let r = try quickjs.js_call(mut cx, func, quickjs.UNDEFINED, [])
+    if r.is_err() { js_std_dump_error(mut cx, st) }
+    cx.release(0)
+}
+
+/// Runs one handler, or waits for an event. False: there is nothing to wait for.
+fn js_os_poll(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink) -> bool needs { quickjs.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
+    check_limit(st, link)
+    poll_signals(st, link)
+    let arrived = st.with { mut h =>
+        let func: Option<u32> = .None
+        for x in h.signals {
+            let mask = 1u64 << x.sig.to_u64()
+            if h.pending & mask != 0 {
+                h.pending &= ~mask
+                func = .Some(x.func)
+                break
+            }
+        }
+        func
+    }
+    if arrived is .Some(f) {
+        let func = cx.rooted(f)
+        call_handler(mut cx, st, func)
+        return true
+    }
+    let min_delay: i64 = 10000
+    let delay = quickjs.js_atomics_poll_waiters(mut cx)
+    if st.with({ mut h => h.handlers.is_empty() && h.timers.is_empty() && !h.listens() }) && delay < 0 { return false }
+    if delay >= 0 && delay < min_delay { min_delay = delay }
+
+    let now = time_ms()
+    let (expired, wait, limit) = st.with { mut h =>
+        let expired: Option<u32> = .None
+        let wait = min_delay
+        for i in 0..h.timers.len() {
+            let d = h.timers[i].timeout - now
+            if d <= 0 {
+                expired = .Some(h.timers[i].func)
+                let _ = try h.timers.remove(i)
+                break
+            }
+            wait = std.num.min(wait, d)
+        }
+        (expired, wait, h.limit)
+    }
+    if expired is .Some(f) {
+        let func = cx.keep(cx.rooted(f))
+        cx.unroot(f)
+        call_handler(mut cx, st, func)
+        return true
+    }
+    if limit != 0 { wait = std.num.min(wait, (limit / 1_000_000).to_i64() - now + 1) }
+
+    if handle_posted_message(mut cx, st, link) { return true }
+
+    // the output of a program with threads may have no other time to appear
+    st.with { mut h => if h.is_worker || h.has_workers { let _ = h.files[1].flush() } }
+    let list = st.with { mut h =>
+        let list: Vec<RwHandler> = []
+        for x in h.handlers { list.push(x) }
+        list
+    }
+    let fds: Vec<std.os.PollFd> = [
+        std.os.PollFd { fd: link.wake_fd(), events: std.os.POLLIN, revents: 0 },
+    ]
+    let first = fds.len()
+    for x in list {
+        let events: i16 = 0
+        if x.read.is_some() { events |= std.os.POLLIN }
+        if x.write.is_some() { events |= std.os.POLLOUT }
+        fds.push(std.os.PollFd { fd: x.fd, events, revents: 0 })
+    }
+    poll_fds(mut fds, wait.to_i32())
+    let bad = std.os.POLLERR | std.os.POLLHUP | 0x20
+    link.clear_wake()
+    for i in first..fds.len() {
+        let x = list[i - first]
+        let got = fds[i].revents
+        let func: Option<u32> = .None
+        if got & (bad | std.os.POLLIN) != 0 { func = x.read }
+        if func.is_none() && got & (bad | std.os.POLLOUT) != 0 { func = x.write }
+        if func is .Some(f) {
+            // stop here: the list may have changed
+            let v = cx.keep(cx.rooted(f))
+            call_handler(mut cx, st, v)
+            return true
+        }
+    }
+    true
+}
+
+/// Reports rejected promises that nothing handles, and ends the program.
+priv fn js_std_promise_rejection_check(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink) needs { quickjs.Host, std.os.FdAtSys, std.sys.ProcSys } {
+    let n = cx.ext.rejection.list.len()
+    if n == 0 { return }
+    for i in 0..n {
+        put(st, 2, "Possibly unhandled promise rejection: ")
+        let e = cx.rooted(cx.ext.rejection.list[i].reason)
+        js_std_dump_error1(mut cx, st, e)
+    }
+    exit_process(st, link, 1)
+}
+
+/// Runs a pending job. False: there was none.
+priv fn run_job(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>) -> bool needs { quickjs.Host, std.os.FdAtSys } {
+    let r = try quickjs.js_execute_pending_job(mut cx)
+    match r {
+        .Ok(b) => {
+            cx.release(0)
+            b
+        },
+        .Err(_) => {
+            js_std_dump_error(mut cx, st)
+            cx.release(0)
+            true
+        },
+    }
+}
+
+/// Runs jobs and handlers until there are none.
+fn js_std_loop(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink) needs { quickjs.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
+    loop {
+        while run_job(mut cx, st) { check_limit(st, link) }
+        js_std_promise_rejection_check(mut cx, st, link)
+        if !js_os_poll(mut cx, st, link) { return }
+    }
+}
+
+/// Waits for a promise: its value, or its reason as an exception. Other values are returned as
+/// they are.
+fn js_std_await(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink, v: quickjs.Val) -> quickjs.Val needs { quickjs.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } fails { quickjs.Throw } {
+    let id = cx.root(v)
+    loop {
+        let p = cx.rooted(id)
+        let state = quickjs.js_promise_state(cx, p)
+        if state != quickjs.PROMISE_PENDING {
+            cx.unroot(id)
+            let _ = cx.keep(p)
+            if state < 0 { return p }
+            let r = quickjs.js_promise_result(cx, p)
+            if state == quickjs.PROMISE_REJECTED { fail cx.throw(r) }
+            return r
+        }
+        check_limit(st, link)
+        if run_job(mut cx, st) { continue }
+        js_std_promise_rejection_check(mut cx, st, link)
+        let _ = js_os_poll(mut cx, st, link)
+    }
+}

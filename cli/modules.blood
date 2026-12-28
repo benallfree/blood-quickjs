@@ -1,0 +1,89 @@
+namespace qjs
+
+/// Declares the modules `std` and `os` in the current realm.
+fn js_init_modules(mut cx: quickjs.Rt) fails { quickjs.Throw } {
+    let m = quickjs.js_new_cmodule(mut cx, "std", HF | H_INIT_STD)
+    quickjs.js_add_module_export_list(mut cx, m, std_defs())?
+    for n in ["Error", "in", "out", "err"] { quickjs.js_add_module_export(mut cx, m, n)? }
+    let o = quickjs.js_new_cmodule(mut cx, "os", HF | H_INIT_OS)
+    quickjs.js_add_module_export_list(mut cx, o, os_defs())?
+    quickjs.js_add_module_export(mut cx, o, "Worker")?
+}
+
+fn js_std_init(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, this: quickjs.Val) -> quickjs.Val {
+    let proto = quickjs.js_new_object(mut cx)
+    quickjs.js_set_property_function_list(mut cx, proto, file_defs())
+    let id = cx.root(proto)
+    st.with { mut h => h.file_proto = id }
+    quickjs.js_set_module_export_list(mut cx, this.payload(), std_defs())
+    let e = quickjs.js_new_object(mut cx)
+    quickjs.js_set_property_function_list(mut cx, e, errno_defs())
+    let m = this.payload()
+    let _ = quickjs.js_set_module_export(mut cx, m, "Error", e)
+    let names: Vec<str> = ["in", "out", "err"]
+    for i in 0u64..3 {
+        let f = js_new_std_file(mut cx, i, proto)
+        let _ = quickjs.js_set_module_export(mut cx, m, names[i], f)
+    }
+    quickjs.UNDEFINED
+}
+fn js_os_init(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, this: quickjs.Val) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    quickjs.js_set_module_export_list(mut cx, this.payload(), os_defs())
+    let w = js_worker_init(mut cx, st)?
+    let _ = quickjs.js_set_module_export(mut cx, this.payload(), "Worker", w)
+    quickjs.UNDEFINED
+}
+
+/// Defines `console`, `performance`, `scriptArgs`, `print` and `__loadScript`.
+fn js_std_add_helpers(mut cx: quickjs.Rt, script_args: Vec<str>) {
+    let g = cx.realms[cx.realm].global_obj
+    let console = quickjs.js_new_object(mut cx)
+    define_function(mut cx, console, H_CONSOLE_LOG, "log", 1)
+    define(mut cx, g, "console", console)
+    let performance = quickjs.js_new_object(mut cx)
+    define_function(mut cx, performance, O_FN_NOW, "now", 0)
+    define(mut cx, g, "performance", performance)
+    let list: Vec<quickjs.Val> = []
+    for a in script_args { list.push(cx.str(a)) }
+    let o = quickjs.js_create_array(mut cx, move list)
+    define(mut cx, g, "scriptArgs", o)
+    define_function(mut cx, g, H_PRINT, "print", 1)
+    define_function(mut cx, g, S_LOAD_SCRIPT, "__loadScript", 1)
+}
+priv fn define_function(mut cx: quickjs.Rt, o: quickjs.Val, id: u32, name: str, len: u8) {
+    let f = quickjs.js_new_host_function(mut cx, id, name, len)
+    define(mut cx, o, name, f)
+}
+
+/// Resolves the `.` and `..` that `name` starts with against `base`.
+fn js_default_module_normalize_name(base: str, name: str) -> str {
+    if !name.starts_with(".") { return name.clone() }
+    let dir = dir_name(base)
+    let r: u64 = 0
+    loop {
+        let rest = name[r..name.len()]
+        if rest.starts_with("./") {
+            r += 2
+        } else if rest.starts_with("../") {
+            if dir.is_empty() { break }
+            let up = dir_name(dir)
+            let last = if up.is_empty() && !dir.contains("/") { dir.clone() } else { dir[up.len() + 1..dir.len()].clone() }
+            if last == "." || last == ".." { break }
+            dir = up
+            r += 3
+        } else {
+            break
+        }
+    }
+    let rest = name[r..name.len()].clone()
+    if dir.is_empty() { rest } else { "$dir/$rest" }
+}
+/// What is before the last `/`; "" without one.
+priv fn dir_name(p: str) -> str {
+    let i = p.len()
+    while i > 0 {
+        i -= 1
+        if p.byte(i) == '/' { return p[0..i].clone() }
+    }
+    ""
+}

@@ -1,0 +1,231 @@
+namespace qjs
+
+// The tables of the `std` and `os` modules and the host's function numbers.
+
+const HF: u32 = quickjs.MOD_HOST << 16
+const H_INIT_STD: u32 = 1
+const H_INIT_OS: u32 = 2
+const H_PRINT: u32 = 3
+const H_CONSOLE_LOG: u32 = 4
+const H_WORKER: u32 = 5
+const W_POST_MESSAGE: u32 = 6
+const W_GET_ONMESSAGE: u32 = 7
+const W_SET_ONMESSAGE: u32 = 8
+const S_EXIT: u32 = 10
+const S_GC: u32 = 11
+const S_EVAL_SCRIPT: u32 = 12
+const S_LOAD_SCRIPT: u32 = 13
+const S_GETENV: u32 = 14
+const S_SETENV: u32 = 15
+const S_UNSETENV: u32 = 16
+const S_GETENVIRON: u32 = 17
+const S_URL_GET: u32 = 18
+const S_LOAD_FILE: u32 = 19
+const S_STRERROR: u32 = 20
+const S_PARSE_EXT_JSON: u32 = 21
+const S_OPEN: u32 = 22
+const S_POPEN: u32 = 23
+const S_FDOPEN: u32 = 24
+const S_TMPFILE: u32 = 25
+const S_PUTS: u32 = 26
+const S_PRINTF: u32 = 27
+const S_SPRINTF: u32 = 28
+const S_PRINT_OBJECT: u32 = 29
+const S_SPRINT_OBJECT: u32 = 30
+const F_CLOSE: u32 = 31
+const F_PUTS: u32 = 32
+const F_PRINTF: u32 = 33
+const F_FLUSH: u32 = 34
+const F_TELL: u32 = 35
+const F_SEEK: u32 = 36
+const F_EOF: u32 = 37
+const F_FILENO: u32 = 38
+const F_ERROR: u32 = 39
+const F_CLEARERR: u32 = 40
+const F_READ: u32 = 41
+const F_GETLINE: u32 = 42
+const F_READ_AS_STRING: u32 = 43
+const F_GET_BYTE: u32 = 44
+const F_PUT_BYTE: u32 = 45
+const O_FN_OPEN: u32 = 46
+const O_FN_CLOSE: u32 = 47
+const O_FN_SEEK: u32 = 48
+const O_FN_READ: u32 = 49
+const O_FN_ISATTY: u32 = 50
+const O_FN_TTY_GET_WIN_SIZE: u32 = 51
+const O_FN_TTY_SET_RAW: u32 = 52
+const O_FN_REMOVE: u32 = 53
+const O_FN_RENAME: u32 = 54
+const O_FN_SET_READ_HANDLER: u32 = 55
+const O_FN_SIGNAL: u32 = 56
+const O_FN_NOW: u32 = 57
+const O_FN_SET_TIMEOUT: u32 = 58
+const O_FN_CLEAR_TIMEOUT: u32 = 59
+const O_FN_SLEEP_ASYNC: u32 = 60
+const O_FN_GETCWD: u32 = 61
+const O_FN_CHDIR: u32 = 62
+const O_FN_MKDIR: u32 = 63
+const O_FN_READDIR: u32 = 64
+const O_FN_STAT: u32 = 65
+const O_FN_UTIMES: u32 = 66
+const O_FN_SLEEP: u32 = 67
+const O_FN_REALPATH: u32 = 68
+const O_FN_SYMLINK: u32 = 69
+const O_FN_READLINK: u32 = 70
+const O_FN_EXEC: u32 = 71
+const O_FN_GETPID: u32 = 72
+const O_FN_WAITPID: u32 = 73
+const O_FN_PIPE: u32 = 74
+const O_FN_KILL: u32 = 75
+const O_FN_DUP: u32 = 76
+const O_FN_DUP2: u32 = 77
+
+priv fn num_def(name: str, v: i32) -> quickjs.Def { quickjs.Def { name: name.clone(), kind: quickjs.DEF_NUM, flags: quickjs.PF_CONFIGURABLE, num: v.to_f64() } }
+priv fn fn_def(name: str, len: u8, id: u32, magic: i32) -> quickjs.Def { quickjs.Def { name: name.clone(), len, id: HF | id, magic } }
+
+fn std_defs() -> Vec<quickjs.Def> {
+    let d: Vec<quickjs.Def> = []
+    d.push(fn_def("exit", 1, S_EXIT, 0))
+    d.push(fn_def("gc", 0, S_GC, 0))
+    d.push(fn_def("evalScript", 1, S_EVAL_SCRIPT, 0))
+    d.push(fn_def("loadScript", 1, S_LOAD_SCRIPT, 0))
+    d.push(fn_def("getenv", 1, S_GETENV, 0))
+    d.push(fn_def("setenv", 2, S_SETENV, 0))
+    d.push(fn_def("unsetenv", 1, S_UNSETENV, 0))
+    d.push(fn_def("getenviron", 1, S_GETENVIRON, 0))
+    d.push(fn_def("urlGet", 1, S_URL_GET, 0))
+    d.push(fn_def("loadFile", 1, S_LOAD_FILE, 0))
+    d.push(fn_def("strerror", 1, S_STRERROR, 0))
+    d.push(fn_def("parseExtJSON", 1, S_PARSE_EXT_JSON, 0))
+    d.push(fn_def("open", 2, S_OPEN, 0))
+    d.push(fn_def("popen", 2, S_POPEN, 0))
+    d.push(fn_def("fdopen", 2, S_FDOPEN, 0))
+    d.push(fn_def("tmpfile", 0, S_TMPFILE, 0))
+    d.push(fn_def("puts", 1, S_PUTS, 0))
+    d.push(fn_def("printf", 1, S_PRINTF, 0))
+    d.push(fn_def("sprintf", 1, S_SPRINTF, 0))
+    d.push(num_def("SEEK_SET", SEEK_SET))
+    d.push(num_def("SEEK_CUR", SEEK_CUR))
+    d.push(num_def("SEEK_END", SEEK_END))
+    d.push(fn_def("__printObject", 1, S_PRINT_OBJECT, 0))
+    d.push(fn_def("__sprintObject", 1, S_SPRINT_OBJECT, 0))
+    d
+}
+fn file_defs() -> Vec<quickjs.Def> {
+    let d: Vec<quickjs.Def> = []
+    d.push(fn_def("close", 0, F_CLOSE, 0))
+    d.push(fn_def("puts", 1, F_PUTS, 1))
+    d.push(fn_def("printf", 1, F_PRINTF, 0))
+    d.push(fn_def("flush", 0, F_FLUSH, 0))
+    d.push(fn_def("tell", 0, F_TELL, 0))
+    d.push(fn_def("tello", 0, F_TELL, 1))
+    d.push(fn_def("seek", 2, F_SEEK, 0))
+    d.push(fn_def("eof", 0, F_EOF, 0))
+    d.push(fn_def("fileno", 0, F_FILENO, 0))
+    d.push(fn_def("error", 0, F_ERROR, 0))
+    d.push(fn_def("clearerr", 0, F_CLEARERR, 0))
+    d.push(fn_def("read", 3, F_READ, 0))
+    d.push(fn_def("write", 3, F_READ, 1))
+    d.push(fn_def("getline", 0, F_GETLINE, 0))
+    d.push(fn_def("readAsString", 0, F_READ_AS_STRING, 0))
+    d.push(fn_def("getByte", 0, F_GET_BYTE, 0))
+    d.push(fn_def("putByte", 1, F_PUT_BYTE, 0))
+    d
+}
+fn os_defs() -> Vec<quickjs.Def> {
+    let d: Vec<quickjs.Def> = []
+    d.push(fn_def("open", 2, O_FN_OPEN, 0))
+    d.push(num_def("O_RDONLY", std.os.O_RDONLY))
+    d.push(num_def("O_WRONLY", std.os.O_WRONLY))
+    d.push(num_def("O_RDWR", std.os.O_RDWR))
+    d.push(num_def("O_APPEND", std.os.O_APPEND))
+    d.push(num_def("O_CREAT", std.os.O_CREAT))
+    d.push(num_def("O_EXCL", std.os.O_EXCL))
+    d.push(num_def("O_TRUNC", std.os.O_TRUNC))
+    d.push(fn_def("close", 1, O_FN_CLOSE, 0))
+    d.push(fn_def("seek", 3, O_FN_SEEK, 0))
+    d.push(fn_def("read", 4, O_FN_READ, 0))
+    d.push(fn_def("write", 4, O_FN_READ, 1))
+    d.push(fn_def("isatty", 1, O_FN_ISATTY, 0))
+    d.push(fn_def("ttyGetWinSize", 1, O_FN_TTY_GET_WIN_SIZE, 0))
+    d.push(fn_def("ttySetRaw", 1, O_FN_TTY_SET_RAW, 0))
+    d.push(fn_def("remove", 1, O_FN_REMOVE, 0))
+    d.push(fn_def("rename", 2, O_FN_RENAME, 0))
+    d.push(fn_def("setReadHandler", 2, O_FN_SET_READ_HANDLER, 0))
+    d.push(fn_def("setWriteHandler", 2, O_FN_SET_READ_HANDLER, 1))
+    d.push(fn_def("signal", 2, O_FN_SIGNAL, 0))
+    let mac = std.os.target() is .MacOs
+    d.push(num_def("SIGINT", 2))
+    d.push(num_def("SIGABRT", 6))
+    d.push(num_def("SIGFPE", 8))
+    d.push(num_def("SIGILL", 4))
+    d.push(num_def("SIGSEGV", 11))
+    d.push(num_def("SIGTERM", 15))
+    d.push(num_def("SIGQUIT", 3))
+    d.push(num_def("SIGPIPE", 13))
+    d.push(num_def("SIGALRM", 14))
+    d.push(num_def("SIGUSR1", if mac { 30 } else { 10 }))
+    d.push(num_def("SIGUSR2", if mac { 31 } else { 12 }))
+    d.push(num_def("SIGCHLD", if mac { 20 } else { 17 }))
+    d.push(num_def("SIGCONT", if mac { 19 } else { 18 }))
+    d.push(num_def("SIGSTOP", if mac { 17 } else { 19 }))
+    d.push(num_def("SIGTSTP", if mac { 18 } else { 20 }))
+    d.push(num_def("SIGTTIN", 21))
+    d.push(num_def("SIGTTOU", 22))
+    d.push(fn_def("now", 0, O_FN_NOW, 0))
+    d.push(fn_def("setTimeout", 2, O_FN_SET_TIMEOUT, 0))
+    d.push(fn_def("clearTimeout", 1, O_FN_CLEAR_TIMEOUT, 0))
+    d.push(fn_def("sleepAsync", 1, O_FN_SLEEP_ASYNC, 0))
+    d.push(quickjs.Def { name: "platform", kind: quickjs.DEF_STR, flags: 0, s: if mac { "darwin" } else { "linux" } })
+    d.push(fn_def("getcwd", 0, O_FN_GETCWD, 0))
+    d.push(fn_def("chdir", 1, O_FN_CHDIR, 0))
+    d.push(fn_def("mkdir", 1, O_FN_MKDIR, 0))
+    d.push(fn_def("readdir", 1, O_FN_READDIR, 0))
+    d.push(num_def("S_IFMT", 0xf000))
+    d.push(num_def("S_IFIFO", 0x1000))
+    d.push(num_def("S_IFCHR", 0x2000))
+    d.push(num_def("S_IFDIR", 0x4000))
+    d.push(num_def("S_IFBLK", 0x6000))
+    d.push(num_def("S_IFREG", 0x8000))
+    d.push(num_def("S_IFSOCK", 0xc000))
+    d.push(num_def("S_IFLNK", 0xa000))
+    d.push(num_def("S_ISGID", 0x400))
+    d.push(num_def("S_ISUID", 0x800))
+    d.push(fn_def("stat", 1, O_FN_STAT, 0))
+    d.push(fn_def("utimes", 3, O_FN_UTIMES, 0))
+    d.push(fn_def("sleep", 1, O_FN_SLEEP, 0))
+    d.push(fn_def("realpath", 1, O_FN_REALPATH, 0))
+    d.push(fn_def("lstat", 1, O_FN_STAT, 1))
+    d.push(fn_def("symlink", 2, O_FN_SYMLINK, 0))
+    d.push(fn_def("readlink", 1, O_FN_READLINK, 0))
+    d.push(fn_def("exec", 1, O_FN_EXEC, 0))
+    d.push(fn_def("getpid", 0, O_FN_GETPID, 0))
+    d.push(fn_def("waitpid", 2, O_FN_WAITPID, 0))
+    d.push(num_def("WNOHANG", 1))
+    d.push(fn_def("pipe", 0, O_FN_PIPE, 0))
+    d.push(fn_def("kill", 2, O_FN_KILL, 0))
+    d.push(fn_def("dup", 1, O_FN_DUP, 0))
+    d.push(fn_def("dup2", 2, O_FN_DUP2, 0))
+    d
+}
+fn worker_defs() -> Vec<quickjs.Def> {
+    let d: Vec<quickjs.Def> = []
+    d.push(fn_def("postMessage", 1, W_POST_MESSAGE, 0))
+    d.push(quickjs.Def { name: "onmessage", kind: quickjs.DEF_GETSET, id: HF | W_GET_ONMESSAGE, set: HF | W_SET_ONMESSAGE })
+    d
+}
+fn errno_defs() -> Vec<quickjs.Def> {
+    let d: Vec<quickjs.Def> = []
+    d.push(num_def("EINVAL", std.os.EINVAL))
+    d.push(num_def("EIO", std.os.EIO))
+    d.push(num_def("EACCES", std.os.EACCES))
+    d.push(num_def("EEXIST", std.os.EEXIST))
+    d.push(num_def("ENOSPC", std.os.ENOSPC))
+    d.push(num_def("ENOSYS", std.os.ENOSYS))
+    d.push(num_def("EBUSY", std.os.EBUSY))
+    d.push(num_def("ENOENT", std.os.ENOENT))
+    d.push(num_def("EPERM", std.os.EPERM))
+    d.push(num_def("EPIPE", std.os.EPIPE))
+    d.push(num_def("EBADF", std.os.EBADF))
+    d
+}

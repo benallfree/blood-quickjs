@@ -1,0 +1,504 @@
+namespace temporal
+
+/// `t` adds the result of a function to the list `o`, or its error.
+priv const PRELUDE: str = """
+var o=[];function t(f){try{o.push(String(f()))}catch(e){o.push(e.name+\": \"+e.message)}}
+var T=Temporal,D=T.Duration;
+"""
+
+priv layer TemporalTestHost: quickjs.Host {
+    fn write(_s: [u8]) {}
+    fn now_ms() -> f64 { 0.0 }
+    fn now_ns() -> u64 { 0 }
+    fn tz_offset(_ms: f64) -> i32 { 0 }
+    fn random_seed() -> u64 { 1 }
+    fn extension(mut cx: quickjs.Rt, id: u32, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val fails { quickjs.Throw } {
+        provide { TemporalTestHost } { intl.extension_call(mut cx, id, this, args)? }
+    }
+    fn call(mut _cx: quickjs.Rt, _id: u32, _this: quickjs.Val, _args: quickjs.Args) -> quickjs.Val fails { quickjs.Throw } { quickjs.UNDEFINED }
+    fn module_name(_base: str, name: str) -> str fails { quickjs.NoModule } { name.clone() }
+    fn module_source(_name: str) -> str fails { quickjs.NoModule } { fail quickjs.NoModule {} }
+    fn sleep_ns(_ns: u64) {}
+}
+
+/// Runs a program and compares the lines it puts in `o` with what QuickJS gives.
+priv fn same(src: str, want: str, stress: bool) {
+    let cx = quickjs.js_new_runtime()
+    let _ = quickjs.js_new_context(mut cx)
+    provide { TemporalTestHost } {
+        let r = try {
+            add_intrinsic(mut cx)?
+            cx.gc_stress = stress
+            let v = quickjs.js_eval(mut cx, "(function() {$PRELUDE$src\nreturn o.join('\\n')\n})()", "<test>", quickjs.EVAL_TYPE_GLOBAL)?
+            let s = quickjs.js_to_string(mut cx, v)?
+            cx.text(s)
+        } catch {
+            quickjs.Throw {} => {
+                let e = cx.take_exc()
+                let s = quickjs.js_to_string(mut cx, e) ?? cx.empty()
+                "error: ${cx.text(s)}"
+            }
+        }
+        assert(r == want.trim())
+    }
+}
+
+test "duration strings" {
+    same("""
+for (var s of [\"P1Y2M3W4DT5H6M7.123456789S\",\"-PT1.5H\",\"PT1.75M\",\"PT0.000000001S\",\"P\",\"PT\",\"PT1,5S\",\"PT1.0000000001S\",\"P1.5D\",\"PT1.5H3M\",\"PT9007199254740992S\",\"PT9007199254740991.999999999S\",\"pt1h\",\"+P1W\",\"PT1.1H\",\"P1M1Y\",\"PT.5S\",\"P1YT\"])
+  t(function(){var d=D.from(s);return [d,d.negated(),d.sign,d.blank].join(\" \")});
+""", """
+P1Y2M3W4DT5H6M7.123456789S -P1Y2M3W4DT5H6M7.123456789S 1 false
+-PT1H30M PT1H30M -1 false
+PT1M45S -PT1M45S 1 false
+PT0.000000001S -PT0.000000001S 1 false
+RangeError: invalid duration string
+RangeError: invalid duration string
+PT1.5S -PT1.5S 1 false
+RangeError: invalid duration string
+RangeError: invalid duration string
+RangeError: invalid duration string
+RangeError: duration out of range
+PT9007199254740991.999999999S -PT9007199254740991.999999999S 1 false
+PT1H -PT1H 1 false
+P1W -P1W 1 false
+PT1H6M -PT1H6M 1 false
+RangeError: invalid duration string
+RangeError: invalid duration string
+RangeError: invalid duration string
+""", true)
+}
+
+test "duration fields" {
+    same("""
+t(()=>new D(1,2,3,4,5,6,7,8,9,10));t(()=>new D(0,0,0,0,0,0,0,0,0,9.1e24));t(()=>new D(0,0,0,0,0,0,0,1e15+1,1e18+128,1e21));
+t(()=>new D(1,-1));t(()=>new D(1.5));t(()=>new D(1e20));t(()=>D(1));t(()=>D.from({days:1,hours:-1}));t(()=>D.from({}));t(()=>D.from(5));
+t(()=>D.from(\"P1D\").with({hours:3,minutes:\"4\"}));t(()=>D.from(\"P1D\").with({hours:-3}));t(()=>D.from(\"P1D\").valueOf());t(()=>D.prototype.abs.call({}));
+t(()=>Object.getOwnPropertyNames(D.prototype));t(()=>D.length+D.name+Object.getOwnPropertyNames(D)+Object.getOwnPropertyNames(T.Now));
+""", """
+P1Y2M3W4DT5H6M7.00800901S
+RangeError: duration out of range
+PT3000000000000.001128S
+RangeError: duration out of range
+RangeError: value must be an integer
+RangeError: value out of range
+TypeError: must be called with new
+RangeError: mixed-sign duration not allowed
+TypeError: no duration properties found
+TypeError: unsupported argument type for Temporal.Duration.from
+P1DT3H4M
+RangeError: duration out of range
+TypeError: cannot compare Temporal.Duration with < or >
+TypeError: Temporal.Duration object expected
+years,months,weeks,days,hours,minutes,seconds,milliseconds,microseconds,nanoseconds,blank,negated,abs,sign,with,add,subtract,total,round,toString,toJSON,toLocaleString,valueOf,constructor
+0Durationlength,name,from,compare,prototypeinstant,plainDateISO,plainDateTimeISO,plainTimeISO,zonedDateTimeISO,timeZoneId
+""", false)
+}
+
+test "duration arithmetic" {
+    same("""
+var ds=[\"P1DT12H\",\"PT1.000000001S\",\"-PT49H30M\",\"PT100000000.5S\"];
+for (var a of ds) for (var b of ds) t(function(){var x=D.from(a),y=D.from(b);return [x.add(y),x.subtract(y),D.compare(x,y)].join(\" \")});
+t(()=>D.from(\"P1M\").add(\"P1D\"));t(()=>D.compare(\"P1M\",\"P30D\"));for (var r of [\"2020-02-01\",\"2021-02-01\",\"2020-01-31\"]) t(()=>D.compare(\"P1M\",\"P30D\",{relativeTo:r}));
+""", """
+P3D PT0S 0
+P1DT12H1.000000001S P1DT11H59M58.999999999S 1
+-PT13H30M P3DT13H30M 1
+P1158DT21H46M40.5S -P1155DT21H46M40.5S -1
+P1DT12H1.000000001S -P1DT11H59M58.999999999S -1
+PT2.000000002S PT0S 0
+-PT49H29M58.999999999S PT49H30M1.000000001S 1
+PT100000001.500000001S -PT99999999.499999999S -1
+-PT13H30M -P3DT13H30M -1
+-PT49H29M58.999999999S -PT49H30M1.000000001S -1
+-PT99H PT0S 0
+PT27728H16M40.5S -PT27827H16M40.5S -1
+P1158DT21H46M40.5S P1155DT21H46M40.5S 1
+PT100000001.500000001S PT99999999.499999999S 1
+PT27728H16M40.5S PT27827H16M40.5S 1
+PT200000001S PT0S 0
+RangeError: duration contains calendar units
+RangeError: relativeTo is required
+-1
+-1
+-1
+""", false)
+}
+
+test "duration round and total" {
+    same("""
+for (var d of [\"P1Y2M3W4DT5H6M7.123456789S\",\"-P45DT30H\",\"PT1000000H\",\"PT23H59M59.9S\",\"PT0S\"]) for (var r of [undefined,\"2020-02-29\",\"2024-03-10T01:30[America/New_York]\",{year:2021,month:12,day:31}])
+  for (var u of [\"year\",\"week\",\"day\",\"minute\",\"nanosecond\"]) t(function(){var x=D.from(d);return [x.total({unit:u,relativeTo:r}),x.round({smallestUnit:u,relativeTo:r}),x.round({largestUnit:u,relativeTo:r})].join(\" \")});
+t(()=>D.from(\"P1D\").round(\"x\"));t(()=>D.from(\"P1D\").round());t(()=>D.from(\"P1D\").total(1));t(()=>D.from(\"P1D\").round({smallestUnit:\"hour\",roundingIncrement:5}));t(()=>D.from(\"P1D\").round({largestUnit:\"hour\",relativeTo:5}));
+""", """
+RangeError: a starting point is required for durations with calendar units
+RangeError: a starting point is required for durations with calendar units
+RangeError: a starting point is required for durations with calendar units
+RangeError: a starting point is required for durations with calendar units
+RangeError: a starting point is required for durations with calendar units
+1.233459129992922 P1Y P1Y2M25DT5H6M7.123456789S
+64.3160832067738 P1Y2M4W P64W2DT5H6M7.123456789S
+450.21258244741654 P1Y2M25D P450DT5H6M7.123456789S
+648306.1187242798 P1Y2M25DT5H6M PT648306M7.123456789S
+38898367123456790 P1Y2M25DT5H6M7.123456789S PT38898367.123456792S
+1.2361988560203192 P1Y P1Y2M25DT5H6M7.123456789S
+64.45894034963094 P1Y2M4W P64W3DT5H6M7.123456789S
+451.21258244741654 P1Y2M25D P451DT5H6M7.123456789S
+649686.1187242798 P1Y2M25DT5H6M PT649686M7.123456789S
+38981167123456790 P1Y2M25DT5H6M7.123456789S PT38981167.123456792S
+1.2307194039655247 P1Y P1Y2M25DT5H6M7.123456789S
+64.17322606391664 P1Y2M4W P64W1DT5H6M7.123456789S
+449.21258244741654 P1Y2M25D P449DT5H6M7.123456789S
+646866.1187242798 P1Y2M25DT5H6M PT646866M7.123456789S
+38811967123456790 P1Y2M25DT5H6M7.123456789S PT38811967.123456792S
+RangeError: a starting point is required for durations with calendar units
+RangeError: a starting point is required for durations with calendar units
+-46.25 -P46D -P46DT6H
+-66600 -P46DT6H -PT66600M
+-3996000000000000 -P46DT6H -PT3996000S
+-0.12636612021857924 PT0S -P1M15DT6H
+-6.607142857142857 -P7W -P6W4DT6H
+-46.25 -P46D -P46DT6H
+-66600 -P46DT6H -PT66600M
+-3996000000000000 -P46DT6H -PT3996000S
+-0.12636612021857924 PT0S -P1M17DT6H
+-6.607142857142857 -P7W -P6W4DT6H
+-46.25 -P46D -P46DT6H
+-66600 -P46DT6H -PT66600M
+-3996000000000000 -P46DT6H PT3996000S
+-0.1267123287671233 PT0S -P1M15DT6H
+-6.607142857142857 -P7W -P6W4DT6H
+-46.25 -P46D -P46DT6H
+-66600 -P46DT6H -PT66600M
+-3996000000000000 -P46DT6H -PT3996000S
+RangeError: a starting point is required for durations with calendar units
+RangeError: a starting point is required for durations with calendar units
+41666.666666666664 P41667D P41666DT16H
+60000000 PT1000000H PT60000000M
+3600000000000000000 PT1000000H PT3600000000S
+114.08127853881278 P114Y P114Y1MT16H
+5952.380952380952 P5952W P5952W2DT16H
+41666.666666666664 P41667D P41666DT16H
+60000000 PT1000000H PT60000000M
+3600000000000000000 PT1000000H PT3600000000S
+114.08127853881278 P114Y P114Y29DT16H
+5952.380952380952 P5952W P5952W2DT16H
+41666.666666666664 P41667D P41666DT16H
+60000000 PT1000000H PT60000000M
+3600000000000000000 PT1000000H PT3600000000S
+114.08105646630237 P114Y P114Y29DT16H
+5952.380952380952 P5952W P5952W2DT16H
+41666.666666666664 P41667D P41666DT16H
+60000000 PT1000000H PT60000000M
+3600000000000000000 PT1000000H PT3600000000S
+RangeError: a starting point is required for durations with calendar units
+RangeError: a starting point is required for durations with calendar units
+0.9999988425925926 P1D PT23H59M59.9S
+1439.9983333333332 PT24H PT1439M59.9S
+86399900000000 PT23H59M59.9S PT86399.9S
+0.002739722856418062 PT0S PT23H59M59.9S
+0.1428569775132275 PT0S PT23H59M59.9S
+0.9999988425925926 P1D PT23H59M59.9S
+1439.9983333333332 PT24H PT1439M59.9S
+86399900000000 PT23H59M59.9S PT86399S
+0.0027400356458753537 PT0S P1DT59M59.9S
+0.14371240851630074 PT0S P1DT59M59.9S
+1.0416655092592593 P1D P1DT59M59.9S
+1439.9983333333332 PT24H PT1439M59.9S
+86399900000000 PT23H59M59.9S PT86399.9S
+0.002739722856418062 PT0S PT23H59M59.9S
+0.1428569775132275 PT0S PT23H59M59.9S
+0.9999988425925926 P1D PT23H59M59.9S
+1439.9983333333332 PT24H PT1439M59.9S
+86399900000000 PT23H59M59.9S PT86399S
+RangeError: a starting point is required for durations with calendar units
+RangeError: a starting point is required for durations with calendar units
+0 PT0S PT0S
+0 PT0S PT0S
+0 PT0S PT0S
+0 PT0S PT0S
+0 PT0S PT0S
+0 PT0S PT0S
+0 PT0S PT0S
+0 PT0S PT0S
+0 PT0S PT0S
+0 PT0S PT0S
+0 PT0S PT0S
+0 PT0S PT0S
+0 PT0S PT0S
+0 PT0S PT0S
+0 PT0S PT0S
+0 PT0S PT0S
+0 PT0S PT0S
+0 PT0S PT0S
+RangeError: invalid smallestUnit
+TypeError: roundTo is required
+TypeError: total requires a unit argument
+RangeError: invalid roundingIncrement
+TypeError: invalid relativeTo
+""", true)
+}
+
+test "duration toString" {
+    same("""
+for (var m of [\"trunc\",\"ceil\",\"halfExpand\",\"halfEven\"]) for (var s of [\"-PT2.5S\",\"PT1H59M59.987654321S\",\"P1DT23H59M59.9999S\"]) for (var u of [\"second\",\"millisecond\"]) t(()=>D.from(s).toString({smallestUnit:u,roundingMode:m}));
+for (var i of [-1,0,2,9,10]) t(()=>D.from(\"-PT1H59M59.987654321S\").toString({fractionalSecondDigits:i,roundingMode:\"expand\"}));t(()=>D.from(\"P1D\").toString({smallestUnit:\"minute\"}));
+""", """
+-PT2S
+-PT2.500S
+PT1H59M59S
+PT1H59M59.987S
+P1DT23H59M59S
+P1DT23H59M59.999S
+-PT2S
+-PT2.500S
+PT2H0S
+PT1H59M59.988S
+P2DT0S
+P2DT0.000S
+-PT2S
+-PT2.500S
+PT2H0S
+PT1H59M59.988S
+P2DT0S
+P2DT0.000S
+-PT2S
+-PT2.500S
+PT2H0S
+PT1H59M59.988S
+P2DT0S
+P2DT0.000S
+RangeError: invalid fractionalSecondDigits
+-PT2H0S
+-PT1H59M59.99S
+-PT1H59M59.987654321S
+RangeError: invalid fractionalSecondDigits
+RangeError: invalid smallestUnit
+""", false)
+}
+
+test "ISO strings" {
+    same("""
+for (var s of [\"2020-01-01T10:20:30,123456789\",\"20200101T102030\",\"-000000-01-01\",\"2020-02-30\",\"2020-01-01T10:20Z\",\"2020-01-01T10:20+01:00[Europe/Paris][u-ca=gregory]\",\"2020-01-01[!foo=bar]\",\"2020-01-01[u-ca=iso8601][u-ca=hebrew]\",\"2020-01-01[u-ca=xx]\",\"10:20\",\"1230\",\"01-02\",\"--01-02\",\"2020-01\",\"T10\",\"+275760-09-14\",\"2016-12-31T23:59:60Z\",\"2020-01-01T10:20[+01:00:00]\"])
+  for (var n of [\"Instant\",\"PlainDate\",\"PlainTime\",\"PlainDateTime\",\"PlainYearMonth\",\"PlainMonthDay\"]) t(()=>T[n].from(s));
+""", """
+RangeError: invalid ISO string for Temporal.Instant
+2020-01-01
+10:20:30.123456789
+2020-01-01T10:20:30.123456789
+2020-01
+01-01
+RangeError: invalid ISO string for Temporal.Instant
+2020-01-01
+10:20:30
+2020-01-01T10:20:30
+2020-01
+01-01
+RangeError: invalid ISO string for Temporal.Instant
+RangeError: invalid PlainDate string
+RangeError: invalid PlainTime string
+RangeError: invalid PlainDateTime string
+RangeError: invalid PlainYearMonth string
+RangeError: invalid PlainMonthDay string
+RangeError: invalid ISO string for Temporal.Instant
+RangeError: invalid PlainDate
+RangeError: invalid PlainTime string
+RangeError: invalid PlainDateTime
+2020-02
+02-30
+2020-01-01T10:20:00Z
+RangeError: invalid PlainDate string
+RangeError: invalid PlainTime string
+RangeError: invalid PlainDateTime string
+RangeError: invalid PlainYearMonth string
+RangeError: invalid PlainMonthDay string
+2020-01-01T09:20:00Z
+2020-01-01[u-ca=gregory]
+10:20:00
+2020-01-01T10:20:00[u-ca=gregory]
+2020-01-01[u-ca=gregory]
+1972-01-01[u-ca=gregory]
+RangeError: invalid ISO string for Temporal.Instant
+RangeError: invalid PlainDate string
+RangeError: invalid PlainTime string
+RangeError: invalid PlainDateTime string
+RangeError: invalid PlainYearMonth string
+RangeError: invalid PlainMonthDay string
+RangeError: invalid ISO string for Temporal.Instant
+2020-01-01
+RangeError: invalid PlainTime string
+2020-01-01T00:00:00
+2020-01
+01-01
+RangeError: invalid ISO string for Temporal.Instant
+RangeError: invalid calendar ID
+RangeError: invalid PlainTime string
+RangeError: invalid calendar ID
+RangeError: invalid calendar ID
+RangeError: invalid PlainMonthDay string
+RangeError: invalid ISO string for Temporal.Instant
+RangeError: invalid PlainDate string
+10:20:00
+RangeError: invalid PlainDateTime string
+RangeError: invalid PlainYearMonth string
+RangeError: invalid PlainMonthDay string
+RangeError: invalid ISO string for Temporal.Instant
+RangeError: invalid PlainDate string
+RangeError: invalid PlainTime string
+RangeError: invalid PlainDateTime string
+RangeError: invalid PlainYearMonth string
+12-30
+RangeError: invalid ISO string for Temporal.Instant
+RangeError: invalid PlainDate string
+RangeError: invalid PlainTime string
+RangeError: invalid PlainDateTime string
+RangeError: invalid PlainYearMonth string
+01-02
+RangeError: invalid ISO string for Temporal.Instant
+RangeError: invalid PlainDate string
+RangeError: invalid PlainTime string
+RangeError: invalid PlainDateTime string
+RangeError: invalid PlainYearMonth string
+01-02
+RangeError: invalid ISO string for Temporal.Instant
+RangeError: invalid PlainDate string
+RangeError: invalid PlainTime string
+RangeError: invalid PlainDateTime string
+2020-01
+RangeError: invalid PlainMonthDay string
+RangeError: invalid ISO string for Temporal.Instant
+RangeError: invalid PlainDate string
+10:00:00
+RangeError: invalid PlainDateTime string
+RangeError: invalid PlainYearMonth string
+RangeError: invalid PlainMonthDay string
+RangeError: invalid ISO string for Temporal.Instant
+RangeError: PlainDate out of range
+RangeError: invalid PlainTime string
+RangeError: PlainDateTime outside valid ISO range
++275760-09
+09-14
+2016-12-31T23:59:59Z
+RangeError: invalid PlainDate string
+RangeError: invalid PlainTime string
+RangeError: invalid PlainDateTime string
+RangeError: invalid PlainYearMonth string
+RangeError: invalid PlainMonthDay string
+RangeError: invalid ISO string for Temporal.Instant
+RangeError: invalid PlainDate string
+RangeError: invalid PlainTime string
+RangeError: invalid PlainDateTime string
+RangeError: invalid PlainYearMonth string
+RangeError: invalid PlainMonthDay string
+""", false)
+}
+
+test "time zones" {
+    same("""
+for (var z of [\"utc\",\"Etc/GMT\",\"-0130\",\"+1\",\"+01:00:00\",\"+24:00\",\"america/new_york\",\"US/Eastern\",\"Asia/Calcutta\",\"2020-01-01T00:00+01:00\",\"2020-01-01T00:00+01:00[Asia/Tokyo]\",\"\",\"\\u22120100\",1])
+  for (var ms of [-5e12,1.6e12,1.59e12,4.1e12]) t(()=>T.Instant.fromEpochMilliseconds(ms).toString({timeZone:z}));
+""", """
+1811-07-23T15:06:40+00:00
+2020-09-13T12:26:40+00:00
+2020-05-20T18:40:00+00:00
+2099-12-03T16:53:20+00:00
+1811-07-23T15:06:40+00:00
+2020-09-13T12:26:40+00:00
+2020-05-20T18:40:00+00:00
+2099-12-03T16:53:20+00:00
+1811-07-23T13:36:40-01:30
+2020-09-13T10:56:40-01:30
+2020-05-20T17:10:00-01:30
+2099-12-03T15:23:20-01:30
+RangeError: invalid time zone
+RangeError: invalid time zone
+RangeError: invalid time zone
+RangeError: invalid time zone
+RangeError: invalid time zone
+RangeError: invalid time zone
+RangeError: invalid time zone
+RangeError: invalid time zone
+RangeError: invalid time zone
+RangeError: invalid time zone
+RangeError: invalid time zone
+RangeError: invalid time zone
+1811-07-23T10:10:38-04:56
+2020-09-13T08:26:40-04:00
+2020-05-20T14:40:00-04:00
+2099-12-03T11:53:20-05:00
+1811-07-23T10:10:38-04:56
+2020-09-13T08:26:40-04:00
+2020-05-20T14:40:00-04:00
+2099-12-03T11:53:20-05:00
+1811-07-23T21:00:08+05:53
+2020-09-13T17:56:40+05:30
+2020-05-21T00:10:00+05:30
+2099-12-03T22:23:20+05:30
+1811-07-23T16:06:40+01:00
+2020-09-13T13:26:40+01:00
+2020-05-20T19:40:00+01:00
+2099-12-03T17:53:20+01:00
+1811-07-24T00:25:39+09:19
+2020-09-13T21:26:40+09:00
+2020-05-21T03:40:00+09:00
+2099-12-04T01:53:20+09:00
+RangeError: invalid time zone
+RangeError: invalid time zone
+RangeError: invalid time zone
+RangeError: invalid time zone
+RangeError: invalid time zone
+RangeError: invalid time zone
+RangeError: invalid time zone
+RangeError: invalid time zone
+TypeError: timeZone must be a string
+TypeError: timeZone must be a string
+TypeError: timeZone must be a string
+TypeError: timeZone must be a string
+""", false)
+}
+
+test "calendars" {
+    same("""
+var F=[\"era\",\"eraYear\",\"year\",\"month\",\"monthCode\",\"day\",\"inLeapYear\",\"daysInMonth\",\"daysInYear\",\"monthsInYear\",\"dayOfYear\"],seed=12345,h=0;
+function rnd(n){seed=(seed*1103515245+12345)%2147483648;return seed%n}
+function mix(){for (var s of o) for (var i=0;i<s.length;i++) h=(Math.imul(h,31)+s.charCodeAt(i))|0;o=[]}
+var out=[];for (var c of [\"iso8601\",\"gregory\",\"buddhist\",\"chinese\",\"coptic\",\"dangi\",\"ethioaa\",\"ethiopic\",\"hebrew\",\"indian\",\"islamic-civil\",\"islamic-tbla\",\"islamic-umalqura\",\"japanese\",\"persian\",\"roc\"]) {
+  h=0;for (var i=0;i<60;i++) {
+    var y=i<40?1880+rnd(260):rnd(540000)-270000,m=1+rnd(12),d=1+rnd(28);
+    t(function(){var p=new T.PlainDate(y,m,d,c);return F.map(f=>p[f]).join(\" \")});
+    var a=new T.PlainDate(1900+rnd(200),1+rnd(12),1+rnd(28),c),b=new T.PlainDate(1900+rnd(200),1+rnd(12),1+rnd(28),c);
+    for (var u of [\"year\",\"month\",\"week\"]) t(()=>a.until(b,{largestUnit:u})+\" \"+a.add({months:rnd(40),days:rnd(50)}));mix()
+  }
+  t(()=>T.PlainDate.from({calendar:c,year:5784,monthCode:\"M05L\",day:31}));mix();out.push(c+\" \"+h)
+}
+o=out;
+""", """
+iso8601 1572656471
+gregory 1531396558
+buddhist -1285362766
+chinese 132546999
+coptic -1602863733
+dangi -28435750
+ethioaa 447139279
+ethiopic 723507903
+hebrew 989841839
+indian 2113631023
+islamic-civil 960435416
+islamic-tbla 778917816
+islamic-umalqura -223373753
+japanese -1445608339
+persian 2086033433
+roc 899353591
+""", false)
+}
+
+test "the system's time zone" {
+    assert(system_time_zone("Asia/Tokyo", "/usr/share/zoneinfo/UTC", "", 0) == "Asia/Tokyo")
+    assert(system_time_zone("", "/var/db/timezone/zoneinfo/America/Los_Angeles", "UTC", 0) == "America/Los_Angeles")
+    assert(system_time_zone("", "", "Europe/Paris\n", 0) == "Europe/Paris")
+    assert(system_time_zone("", "", "", 0) == "Etc/GMT+0")
+    assert(system_time_zone("", "", "", -18000) == "Etc/GMT+5")
+    assert(system_time_zone("", "", "", 3600) == "Etc/GMT-1")
+    assert(system_time_zone("", "", "", 19800) == "+05:30")
+    assert(system_time_zone("", "", "", -12600) == "-03:30")
+}

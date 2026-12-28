@@ -1,0 +1,31 @@
+# Known differences from C QuickJS
+
+- Nesting: the parser reports "stack overflow" at 1,200 levels (`cx.max_depth`). C goes to about 700 nested brackets and about 13,000 unary operators. A chain of more than 1,200 `a ? b : c ? d : ..` branches compiles in C and fails here. To do: raise the limit, or count only what uses the native stack.
+- `Math.sin`, `tan`, `exp`, `log`, `cbrt`, `hypot`, `**` and the like can differ from C in the last digit (at most 3 units in the last place in 90,000 random calls): C uses the libm of the system.
+- Temporal strings with a month above 13 (`PlainMonthDay` accepts them): C reads past its table of month lengths, so its result is arbitrary. Ours counts no days for those months, and `ZonedDateTime.from` throws a RangeError.
+- `PlainMonthDay.prototype.with` without `monthCode`, for a date in the 13th month of a Chinese or Dangi leap year: C gives a date with month 14 (`1971-14-30`), ours another invalid one (`1970-13-30`). The right answer is month 12 of that calendar.
+- `Intl.NumberFormat` rounds numbers with more than about 18 digits to drop exactly; in C the arithmetic overflows and the last digit can be wrong.
+- Error messages with a property name that has a lone surrogate show `U+FFFD` for it.
+- `expecting '..'` syntax errors for keyword tokens print a broken byte in C (marked unfinished there) and `U+FFFD` here.
+- Locale callbacks (`JS_SetLocaleCallbacks`) are not ported.
+- A module that cannot be read gives "could not load module filename '..'", the message of the C `qjs` loader; the C engine without a loader says "could not load module '..'".
+- JSON: `JSON.parse` and `JSON.stringify` report "stack overflow" at 3,600 nested levels (3 levels count as one of `cx.max_depth`). C's limit depends on its stack size.
+- Regular expressions: a pattern with more than 1,000 nested groups is a "stack overflow" syntax error. C's limit depends on its stack size.
+- Proxies of proxies: each level counts as a call, so an operation on more than `cx.max_depth` levels is a "stack overflow". C's limit depends on its stack size.
+- WeakRef and FinalizationRegistry: a target dies at the next collection. In C it dies with its last reference, or at the next cycle collection.
+- `os.Worker`: `os.ttyGetWinSize` and `os.ttySetRaw` do nothing in a worker. A worker gets a copy of the environment (`std.setenv`) and of the directory of `os.chdir` when it starts; in C the threads share them. When a worker calls `std.exit` while the main thread runs JavaScript, output that the main thread has not flushed is lost. A growable SharedArrayBuffer can be sent in a message; C gives an InternalError to the receiver.
+- `qjs` and the test262 runner keep every SharedArrayBuffer in memory that threads can share. Reading and writing its elements takes about 1.5 times as long as those of an ArrayBuffer, `fill` more.
+- `os.signal` handlers: SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGUSR1 and SIGUSR2 only. For other signals only `null` and `undefined` work.
+- `os.exec`: the options `uid` and `gid` throw a TypeError. A script without a `#!` line is not run through the shell.
+- `std.setenv`, `std.unsetenv` and `os.chdir` change what the program and its child processes see, not the environment and directory of the process itself.
+- `FILE` objects that are not closed keep their descriptor until the program ends (C closes them when they are collected).
+- Text read by `std` and `os` that is not UTF-8 gets `U+FFFD` for the bad bytes.
+- Native modules (`.so`) cannot be imported.
+- `qjs`: `-T` is accepted without effect, and so are `-s` and `--strip-source`. New: `--time-limit`.
+- Serialization: the bytes of a SharedArrayBuffer are good for one read when the host shares memory between threads. Without that, only the runtime that wrote them can read them, while the original is alive. `JS_READ_OBJ_ROM_DATA` is not ported. Damaged input with an empty UTF-16 string or a BigInt with too many bytes is read into the normal form; C keeps the redundant one.
+- Behaviour of the C code that looks wrong and is kept, so that results are equal: `ZonedDateTime.from({hour: 25, ..})` rolls into the next day; `ZonedDateTime.round` to hours or smaller ignores the offset of a named zone; `PlainDateTime.round` and `toPlainDate` drop the calendar; `Duration.round` with a PlainDate `relativeTo` and a largest unit of milliseconds or smaller drops the smaller fields; `Intl.Locale.prototype.getTimeZones` gives only the first zone; NumberFormat drops digits after 20 groups; PluralRules has real rules for a few languages only.
+- `-2147483648n / -1n` is `2147483648n` here. C gives `-2147483648n`, which is wrong.
+- Compiled bytecode is only checked as far as reading it needs, as in C, and the reader has not been fuzzed: load bytecode only from trusted sources.
+- Memory limit: the count is an estimate. With a 64 MB limit, four scripts of `tools/hostile.txt` reached 203 to 232 MB of process memory.
+- A `--dev` build of `qjs` can overflow the native stack in deep recursion through `Symbol.hasInstance`. Use the release build, which is the default of `blood build`.
+- Tested on macOS (Apple silicon) only.

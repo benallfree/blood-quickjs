@@ -1,0 +1,991 @@
+namespace intl
+
+// Object classes of Intl. The engine keeps class prototypes in a list that grows, so any free
+// number works; Temporal uses 80..99.
+pub const CL_INTL_LOCALE: u16 = 100
+pub const CL_INTL_NUMBERFORMAT: u16 = 101
+pub const CL_INTL_COLLATOR: u16 = 102
+pub const CL_INTL_DATETIMEFORMAT: u16 = 103
+pub const CL_INTL_PLURALRULES: u16 = 104
+pub const CL_INTL_LISTFORMAT: u16 = 105
+pub const CL_INTL_RELATIVETIMEFORMAT: u16 = 106
+pub const CL_INTL_DISPLAYNAMES: u16 = 107
+pub const CL_INTL_SEGMENTER: u16 = 108
+pub const CL_INTL_SEGMENTS: u16 = 109
+pub const CL_INTL_SEGMENT_ITERATOR: u16 = 110
+pub const CL_INTL_DURATIONFORMAT: u16 = 111
+
+/// Values that each realm keeps for native code (JS_SetContextValue). They are stored in the
+/// realm's class prototype list from `CL_INTL_CONTEXT` on, which the collector traces.
+const CL_INTL_CONTEXT: u16 = 112
+pub const JS_INTL_CTOR_NUMBERFORMAT: i32 = 0
+pub const JS_INTL_CTOR_DATETIMEFORMAT: i32 = 1
+pub const JS_INTL_CTOR_COLLATOR: i32 = 2
+pub const JS_INTL_CTOR_LISTFORMAT: i32 = 3
+pub const JS_INTL_CTOR_LOCALE: i32 = 4
+pub const JS_INTL_CTOR_DURATIONFORMAT: i32 = 5
+pub const JS_INTL_FALLBACK_SYMBOL: i32 = 6
+
+// Native function numbers: `MOD_INTL << 16 | file << 8 | index`. `native_call` passes the index
+// to one function per file.
+pub const ID_INTL: u32 = MOD_INTL << 16
+pub const ID_LOCALE: u32 = ID_INTL | 256
+pub const ID_NUMBERFORMAT: u32 = ID_INTL | 512
+pub const ID_COLLATOR: u32 = ID_INTL | 768
+pub const ID_DATETIMEFORMAT: u32 = ID_INTL | 1024
+pub const ID_PLURALRULES: u32 = ID_INTL | 1280
+pub const ID_LISTFORMAT: u32 = ID_INTL | 1536
+pub const ID_RELATIVETIMEFORMAT: u32 = ID_INTL | 1792
+pub const ID_DISPLAYNAMES: u32 = ID_INTL | 2048
+pub const ID_SEGMENTER: u32 = ID_INTL | 2304
+pub const ID_DURATIONFORMAT: u32 = ID_INTL | 2560
+
+pub fn native_call(mut cx: quickjs.Rt, i: u32, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let k = i & 255
+    match i >> 8 {
+        0 => intl_call(mut cx, k, this, args)?,
+        1 => locale_call(mut cx, k, this, args)?,
+        2 => numberformat_call(mut cx, k, this, args)?,
+        3 => collator_call(mut cx, k, this, args)?,
+        4 => datetimeformat_call(mut cx, k, this, args)?,
+        5 => pluralrules_call(mut cx, k, this, args)?,
+        6 => listformat_call(mut cx, k, this, args)?,
+        7 => relativetimeformat_call(mut cx, k, this, args)?,
+        8 => displaynames_call(mut cx, k, this, args)?,
+        9 => segmenter_call(mut cx, k, this, args)?,
+        10 => durationformat_call(mut cx, k, this, args)?,
+        _ => { fail unknown_function(mut cx) },
+    }
+}
+pub fn unknown_function(mut cx: quickjs.Rt) -> quickjs.Throw { cx.internal_error("unknown Intl function") }
+
+/// Class name in messages.
+fn intl_class_name(class: u16) -> str {
+    match class {
+        CL_INTL_LOCALE => "Locale",
+        CL_INTL_NUMBERFORMAT => "NumberFormat",
+        CL_INTL_COLLATOR => "Collator",
+        CL_INTL_DATETIMEFORMAT => "DateTimeFormat",
+        CL_INTL_PLURALRULES => "PluralRules",
+        CL_INTL_LISTFORMAT => "ListFormat",
+        CL_INTL_RELATIVETIMEFORMAT => "RelativeTimeFormat",
+        CL_INTL_DISPLAYNAMES => "DisplayNames",
+        CL_INTL_SEGMENTER => "Segmenter",
+        CL_INTL_SEGMENTS => "Segments",
+        CL_INTL_SEGMENT_ITERATOR => "SegmentIterator",
+        _ => "DurationFormat",
+    }
+}
+/// The handle of `v` when it is an initialized object of `class` (JS_GetOpaque2): throws a
+/// TypeError otherwise. An object without state in `vals` counts as not initialized.
+pub fn js_get_opaque2(mut cx: quickjs.Rt, v: quickjs.Val, class: u16) -> u32 fails { quickjs.Throw } {
+    if js_get_opaque(cx, v, class) is .Some(h) { return h }
+    fail cx.type_error("${intl_class_name(class)} object expected")
+}
+/// The same without an error (JS_GetOpaque).
+pub fn js_get_opaque(cx: quickjs.Rt, v: quickjs.Val, class: u16) -> Option<u32> {
+    if cx.class_of(v) != class { return .None }
+    let h = v.payload()
+    if cx.objs[h].vals.len() == 0 { .None } else { .Some(h) }
+}
+
+// The state of an Intl object is `obj.vals`, a fixed list of values: strings, numbers, booleans,
+// undefined for a C NULL pointer, or any JavaScript value. Each file names its indexes. Write a
+// struct with a function that makes the list and one that reads it when there are many fields.
+
+/// State value `i` of object `h` as an integer.
+pub fn state_int(cx: quickjs.Rt, h: u32, i: u64) -> i32 { cx.objs[h].vals[i].num().to_i32() }
+/// State value `i` of object `h` as text; "" for undefined.
+pub fn state_str(mut cx: quickjs.Rt, h: u32, i: u64) -> str {
+    let v = cx.objs[h].vals[i]
+    if v.is_str() { cx.text(v) } else { "" }
+}
+pub fn state_opt_str(mut cx: quickjs.Rt, h: u32, i: u64) -> Option<str> {
+    let v = cx.objs[h].vals[i]
+    if v.is_str() { .Some(cx.text(v)) } else { .None }
+}
+/// A string value, or undefined for `.None`.
+pub fn opt_str_val(mut cx: quickjs.Rt, s: Option<str>) -> quickjs.Val {
+    match s {
+        .Some(t) => cx.str(t),
+        .None => quickjs.UNDEFINED,
+    }
+}
+
+pub fn js_set_context_value(mut cx: quickjs.Rt, idx: i32, v: quickjs.Val) { quickjs.js_set_class_proto(mut cx, CL_INTL_CONTEXT + idx.to_u16(), v) }
+/// Undefined when it was never set.
+pub fn js_get_context_value(cx: quickjs.Rt, idx: i32) -> quickjs.Val {
+    let v = cx.class_proto(CL_INTL_CONTEXT + idx.to_u16())
+    if v.is_null() { quickjs.UNDEFINED } else { v }
+}
+
+/// A value as a C string: UTF-8 text up to the first zero character (JS_ToCString).
+pub fn js_to_cstring(mut cx: quickjs.Rt, v: quickjs.Val) -> str needs { quickjs.Host } fails { quickjs.Throw } {
+    let s = quickjs.js_to_string(mut cx, v)?
+    let t = cx.text(s)
+    for i in 0..t.len() { if t.byte(i) == 0 { return t[0..i].clone() } }
+    t
+}
+/// The same, with a RangeError for text with a zero character.
+pub fn js_to_cstring_nz(mut cx: quickjs.Rt, v: quickjs.Val) -> str needs { quickjs.Host } fails { quickjs.Throw } {
+    let s = quickjs.js_to_string(mut cx, v)?
+    let t = cx.text(s)
+    for i in 0..t.len() { if t.byte(i) == 0 { fail cx.range_error("string contains embedded null character") } }
+    t
+}
+
+pub const INTL_LOCALEMATCHER_LOOKUP: i32 = 0
+pub const INTL_LOCALEMATCHER_BESTFIT: i32 = 1
+pub const INTL_LOCALEMATCHER_NAMES: [str; 2] = ["lookup", "best fit"]
+
+/// The options argument of a constructor: a new object for undefined; TypeError for a primitive.
+pub fn js_intl_get_options_object(mut cx: quickjs.Rt, options: quickjs.Val) -> quickjs.Val fails { quickjs.Throw } {
+    if options.is_undef() { return quickjs.js_new_object_proto(mut cx, quickjs.NULL) }
+    if !options.is_obj() { fail cx.type_error("options must be an object") }
+    options
+}
+/// Reads a string option: its index in `valid_values`, or `default_index` when it is undefined.
+pub fn js_intl_get_string_option(mut cx: quickjs.Rt, options: quickjs.Val, prop: str, valid_values: [str], default_index: i32) -> i32 needs { quickjs.Host } fails { quickjs.Throw } {
+    let v = quickjs.js_get_property_str(mut cx, options, prop)?
+    if v.is_undef() { return default_index }
+    let s = quickjs.js_to_string(mut cx, v)?
+    let t = cx.text(s)
+    for i in 0..valid_values.len() { if valid_values[i] == t { return i.to_i32() } }
+    fail cx.range_error("invalid $prop")
+}
+/// Reads a numeric option; `.None` when it is undefined.
+pub fn js_intl_get_number_option(mut cx: quickjs.Rt, options: quickjs.Val, prop: str, val_min: i32, val_max: i32) -> Option<i32> needs { quickjs.Host } fails { quickjs.Throw } {
+    let v = quickjs.js_get_property_str(mut cx, options, prop)?
+    if v.is_undef() { return .None }
+    let d = quickjs.js_to_float64(mut cx, v)?
+    if d != d || d < val_min.to_f64() || d > val_max.to_f64() { fail cx.range_error("$prop out of range") }
+    .Some(d.to_i32())
+}
+
+/// Appends the UTF-8 digit `d` of numbering system `ns`.
+pub fn nf_put_digit(mut b: std.bytes.Bytes, ns: i32, d: i32) {
+    let c = nf_get_digit(ns, d)
+    quickjs.put_utf8(mut b, if c != 0 { c } else { '0' + d.to_u32() })
+}
+
+/// Defines `Intl` and the locale-aware methods of other classes in the current realm.
+pub fn add_intrinsic(mut cx: quickjs.Rt) needs { quickjs.Host } fails { quickjs.Throw } {
+    let intl_obj = quickjs.js_new_object(mut cx)
+    quickjs.js_set_property_function_list(mut cx, intl_obj, JS_INTL_FUNCS)
+    for c in CL_INTL_LOCALE..=CL_INTL_DURATIONFORMAT { quickjs.js_set_class_name(mut cx, c, intl_class_name(c)) }
+    js_add_locale(mut cx, intl_obj)
+    js_add_numberformat(mut cx, intl_obj)
+    js_add_collator(mut cx, intl_obj)
+    js_add_datetimeformat(mut cx, intl_obj)
+    js_add_pluralrules(mut cx, intl_obj)
+    js_add_listformat(mut cx, intl_obj)
+    js_add_relativetimeformat(mut cx, intl_obj)
+    js_add_displaynames(mut cx, intl_obj)
+    js_add_segmenter(mut cx, intl_obj)
+    js_add_durationformat(mut cx, intl_obj)
+    let d = cx.str("IntlLegacyConstructedSymbol")
+    let sym = quickjs.mk_symbol(cx.new_symbol(d, quickjs.ATOM_SYMBOL))
+    js_set_context_value(mut cx, JS_INTL_FALLBACK_SYMBOL, sym)
+    let _ = quickjs.js_set_property_str(mut cx, cx.realms[cx.realm].global_obj, "Intl", intl_obj)?
+    js_intl_set_locale_methods(mut cx)?
+}
+const JS_INTL_FUNCS: [quickjs.Def; 3] = [
+    quickjs.Def { name: "getCanonicalLocales", len: 1, id: ID_INTL | 1 },
+    quickjs.Def { name: "supportedValuesOf", len: 1, id: ID_INTL | 2 },
+    quickjs.Def { name: "[Symbol.toStringTag]", kind: quickjs.DEF_STR, flags: 1, s: "Intl" },
+]
+fn intl_call(mut cx: quickjs.Rt, i: u32, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    match i {
+        1 => js_canonicalize_locale_list(mut cx, cx.arg(args, 0))?,
+        2 => js_intl_supported_values_of(mut cx, args)?,
+        3 => js_intl_number_to_locale_string(mut cx, this, args)?,
+        4 => js_intl_bigint_to_locale_string(mut cx, this, args)?,
+        5 => js_intl_date_to_locale_string(mut cx, this, args)?,
+        6 => js_intl_string_locale_compare(mut cx, this, args)?,
+        7 => js_intl_string_to_lower_case(mut cx, this, args)?,
+        _ => { fail unknown_function(mut cx) },
+    }
+}
+
+/// The text without its Unicode extension.
+pub fn js_intl_strip_unicode_extensions(locale: str) -> str {
+    let p = str_find(locale, "-u-") ?? (str_find(locale, "-U-") ?? locale.len())
+    locale[0..p].clone()
+}
+pub fn str_find(s: str, t: str) -> Option<u64> {
+    if t.len() > s.len() { return .None }
+    for i in 0..=s.len() - t.len() {
+        let k: u64 = 0
+        while k < t.len() && s.byte(i + k) == t.byte(k) { k += 1 }
+        if k == t.len() { return .Some(i) }
+    }
+    .None
+}
+/// The parts of `s` between `-` characters.
+pub fn split_subtags(s: str) -> Vec<str> {
+    let v: Vec<str> = []
+    let a: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) == '-' {
+            v.push(s[a..i].clone())
+            a = i + 1
+        }
+    }
+    v.push(s[a..s.len()].clone())
+    v
+}
+/// Offset of the "-u-" of a locale, unless it is private use.
+pub fn js_intl_find_u_extension(locale: str) -> Option<u64> {
+    let .Some(u) = str_find(locale, "-u-") else { return .None }
+    if str_find(locale, "-x-") is .Some(x) { if u > x { return .None } }
+    .Some(u)
+}
+pub fn js_intl_locale_has_key(locale: str, key: str) -> bool {
+    let .Some(u) = js_intl_find_u_extension(locale) else { return false }
+    let v = split_subtags(locale[u + 3..locale.len()])
+    for i in 0..v.len() { if v[i] == key { return true } }
+    false
+}
+fn is_valid_numbering_system(name: str) -> bool {
+    if name == "native" || name == "traditio" || name == "finance" { return false }
+    js_intl_string_to_numbering_system(name) != NS_UNKNOWN
+}
+/// The value of keyword `key` (two letters) in the Unicode extension of a canonical locale.
+pub fn js_intl_locale_get_unicode_key(locale: str, key: str) -> Option<str> {
+    let .Some(u) = js_intl_find_u_extension(locale) else { return .None }
+    let v = split_subtags(locale[u + 3..locale.len()])
+    let i: u64 = 0
+    while i < v.len() && v[i] != key { i += 1 }
+    if i == v.len() { return .None }
+    let r = ""
+    i += 1
+    while i < v.len() && v[i].len() != 1 && v[i].len() != 2 {
+        if r.len() > 0 { r.push("-") }
+        r.push(v[i])
+        i += 1
+    }
+    if r.len() == 0 { return .None }
+    if key == "nu" && !is_valid_numbering_system(r) { return .None }
+    .Some(r)
+}
+pub fn js_intl_locale_get_numbering_system(locale: str) -> Option<str> { js_intl_locale_get_unicode_key(locale, "nu") }
+/// `NS_*`, or `NS_UNKNOWN`.
+pub fn js_intl_string_to_numbering_system(s: str) -> i32 {
+    for i in 0u32..100 { if INTL_ALL_NUMBERING_SYSTEMS[i] == s { return i.to_i32() } }
+    NS_UNKNOWN
+}
+/// "" for `NS_UNKNOWN`.
+pub fn js_intl_numbering_system_to_string(ns: i32) -> str {
+    if ns >= 0 && ns < NS_COUNT { INTL_ALL_NUMBERING_SYSTEMS[ns.to_u32()].clone() } else { "" }
+}
+/// The first locale of a constructor's locales argument without its Unicode extension, or "en-US".
+/// Pass undefined for a missing argument.
+pub fn js_intl_extract_locale(mut cx: quickjs.Rt, locales: quickjs.Val) -> str needs { quickjs.Host } fails { quickjs.Throw } {
+    if js_canonicalize_locale_list_first(mut cx, locales)? is .Some(l) { return js_intl_strip_unicode_extensions(l) }
+    "en-US"
+}
+/// Native function `supportedLocalesOf` of every class: call it from your `match`.
+pub fn js_intl_supported_locales_of(mut cx: quickjs.Rt, _this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let locales = cx.arg(args, 0)
+    if locales.is_null() { fail cx.type_error("null is not a valid locale list") }
+    if locales.is_undef() { return quickjs.js_new_array(mut cx) }
+    let options = cx.arg(args, 1)
+    if !options.is_undef() {
+        let o = quickjs.js_to_object(mut cx, options)?
+        let _ = js_intl_get_string_option(mut cx, o, "localeMatcher", INTL_LOCALEMATCHER_NAMES, INTL_LOCALEMATCHER_BESTFIT)?
+    }
+    let l = js_canonicalize_locale_list_c(mut cx, locales)?
+    let r: Vec<quickjs.Val> = []
+    for i in 0..l.len() {
+        if l[i] != "zxx" && !l[i].starts_with("zxx-") { r.push(cx.str(l[i])) }
+    }
+    quickjs.js_create_array(mut cx, move r)
+}
+
+/// `s[from..from + n]` has only letters.
+fn is_alpha_at(s: str, from: u64, n: u64) -> bool {
+    for i in from..from + n {
+        let c = s.byte(i) | 32
+        if c < 'a' || c > 'z' { return false }
+    }
+    true
+}
+fn is_digit_at(s: str, from: u64, n: u64) -> bool {
+    for i in from..from + n { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }
+    true
+}
+pub fn all_alpha(s: str) -> bool { is_alpha_at(s, 0, s.len()) }
+pub fn all_digit(s: str) -> bool { is_digit_at(s, 0, s.len()) }
+pub fn all_alphanum(s: str) -> bool {
+    for i in 0..s.len() { if !is_alpha_at(s, i, 1) && !is_digit_at(s, i, 1) { return false } }
+    true
+}
+/// Four letters.
+pub fn is_script_subtag(s: str) -> bool { s.len() == 4 && all_alpha(s) }
+/// Two letters or three digits.
+pub fn is_region_subtag(s: str) -> bool { s.len() == 2 && all_alpha(s) || s.len() == 3 && all_digit(s) }
+/// Five to eight letters and digits, or four that start with a digit.
+pub fn is_variant_subtag(s: str) -> bool {
+    (s.len() >= 5 && s.len() <= 8 || s.len() == 4 && is_digit_at(s, 0, 1)) && all_alphanum(s)
+}
+pub fn ascii_lower(s: str) -> str { ascii_case(s, 'A', 'Z') }
+pub fn ascii_upper(s: str) -> str { ascii_case(s, 'a', 'z') }
+/// Flips the case of the letters from `lo` to `hi`.
+fn ascii_case(s: str, lo: u8, hi: u8) -> str {
+    let i: u64 = 0
+    while i < s.len() && (s.byte(i) < lo || s.byte(i) > hi) { i += 1 }
+    if i == s.len() { return s.clone() }
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    for k in 0..s.len() {
+        let c = s.byte(k)
+        b.push_byte(if c >= lo && c <= hi { c ^ 32 } else { c })
+    }
+    b.to_str() ?? ""
+}
+/// `all_alpha(s, 1) && all_digit(s + 1, 1)`, the key of a "t" field.
+fn is_tfield_key(s: str) -> bool { s.len() == 2 && is_alpha_at(s, 0, 1) && is_digit_at(s, 1, 1) }
+
+fn is_grandfathered_irregular(tag: str) -> bool {
+    match ascii_lower(tag) {
+        "en-gb-oed" | "i-ami" | "i-bnn" | "i-default" | "i-enochian" | "i-hak" | "i-klingon" | "i-lux" | "i-mingo" => true,
+        "i-navajo" | "i-pwn" | "i-tao" | "i-tay" | "i-tsu" | "sgn-be-fr" | "sgn-be-nl" | "sgn-ch-de" => true,
+        "no-bok" | "no-nyn" | "zh-min" | "zh-min-nan" => true,
+        _ => false,
+    }
+}
+/// Subtag `i` occurs in `v[from..i]`.
+fn is_repeated(v: Vec<str>, from: u64, i: u64) -> bool {
+    for j in from..i { if v[j] == v[i] { return true } }
+    false
+}
+pub fn is_wellformed_language_tag(tag: str) -> bool {
+    if tag.len() == 0 || tag.len() >= 512 || is_grandfathered_irregular(tag) { return false }
+    let lower = ascii_lower(tag)
+    let subtags = split_subtags(lower)
+    let n = subtags.len()
+    if n >= 64 { return false }
+    let llen = subtags[0].len()
+    if llen < 2 || llen > 8 || llen == 4 || !all_alpha(subtags[0]) { return false }
+    // 0: base, 1: extension, 2: private use
+    let state: u32 = 0
+    let seen_singletons = [0u32; 36]
+    let has_script = false
+    let has_region = false
+    let ext_singleton: u8 = 0
+    let ext_has_subtag = false
+    // 0: not in the language of a "t" extension, 1: in its language, 2: script, 3: region,
+    // 4: variant, 5: after a field key, 6: after a field value
+    let tlang_state: u32 = 0
+    let i: u64 = 1
+    while i < n {
+        let len = subtags[i].len()
+        if len == 0 { return false }
+        let alphanum = all_alphanum(subtags[i])
+        if state == 2 {
+            if len > 8 || !alphanum { return false }
+            i += 1
+            continue
+        }
+        if state == 1 && len == 1 {
+            if !ext_has_subtag || ext_singleton == 't' && tlang_state == 5 { return false }
+            state = 0
+        }
+        if state == 1 {
+            ext_has_subtag = true
+            if !alphanum || len > 8 { return false }
+            if ext_singleton == 't' {
+                let key = is_tfield_key(subtags[i])
+                if tlang_state == 0 {
+                    if (len <= 3 || len >= 5) && all_alpha(subtags[i]) { tlang_state = 1 } else if key { tlang_state = 5 } else { return false }
+                } else if tlang_state <= 4 {
+                    if tlang_state == 1 && is_script_subtag(subtags[i]) {
+                        tlang_state = 2
+                    } else if tlang_state <= 2 && is_region_subtag(subtags[i]) {
+                        tlang_state = 3
+                    } else if is_variant_subtag(subtags[i]) {
+                        if is_repeated(subtags, 2, i) { return false }
+                        tlang_state = 4
+                    } else if key {
+                        tlang_state = 5
+                    } else {
+                        return false
+                    }
+                } else if len >= 3 {
+                    tlang_state = 6
+                } else if tlang_state == 6 && key {
+                    tlang_state = 5
+                } else {
+                    return false
+                }
+            } else if ext_singleton == 'u' {
+                if len == 2 && !is_alpha_at(subtags[i], 1, 1) { return false }
+            }
+            i += 1
+            continue
+        }
+        if len == 1 {
+            if !alphanum || i + 1 >= n { return false }
+            let c = subtags[i].byte(0)
+            if c == 'x' {
+                state = 2
+                i += 1
+                continue
+            }
+            let k: u32 = if c >= 'a' { c.to_u32() - 'a' + 10 } else { c.to_u32() - '0' }
+            if seen_singletons[k] != 0 { return false }
+            seen_singletons[k] = 1
+            ext_singleton = c
+            tlang_state = 0
+            ext_has_subtag = false
+            state = 1
+        } else if !has_script && !has_region && is_script_subtag(subtags[i]) {
+            has_script = true
+        } else if !has_region && is_region_subtag(subtags[i]) {
+            has_region = true
+        } else if is_variant_subtag(subtags[i]) {
+            if is_repeated(subtags, 1, i) { return false }
+        } else {
+            return false
+        }
+        i += 1
+    }
+    !(state == 1 && ext_singleton == 't' && tlang_state == 5)
+}
+
+/// Sorts `v[from..to]`.
+fn sort_range(mut v: Vec<str>, from: u64, to: u64) {
+    for i in from..to {
+        let j = i
+        while j > from && str_less(v[j], v[j - 1]) {
+            v.swap(j, j - 1)
+            j -= 1
+        }
+    }
+}
+/// `strcmp(a, b) < 0`.
+pub fn str_less(a: str, b: str) -> bool {
+    let i: u64 = 0
+    while i < a.len() && i < b.len() {
+        if a.byte(i) != b.byte(i) { return a.byte(i) < b.byte(i) }
+        i += 1
+    }
+    a.len() < b.len()
+}
+/// The replacement of a value in a Unicode extension.
+fn u_value_alias(key: str, v: str) -> Option<str> {
+    let r = match "$key-$v" {
+        "ca-ethiopic-amete-alem" => "ethioaa",
+        "ca-islamicc" => "islamic-civil",
+        "ms-imperial" => "uksystem",
+        "ks-primary" => "level1",
+        "ks-tertiary" => "level3",
+        "tz-cnckg" => "cnsha",
+        "tz-eire" => "iedub",
+        "tz-est" => "papty",
+        "tz-gmt0" => "gmt",
+        "tz-uct" | "tz-zulu" => "utc",
+        "rg-no23" | "sd-no23" => "no50",
+        "rg-cn11" | "sd-cn11" => "cnbj",
+        "rg-cz10a" | "sd-cz10a" => "cz110",
+        "rg-fra" | "sd-fra" | "rg-frg" | "sd-frg" => "frges",
+        "rg-lud" | "sd-lud" => "lucl",
+        _ => "",
+    }
+    if r == "" { .None } else { .Some(r) }
+}
+struct ExtBlock {
+    start: u64
+    len: u64
+    singleton: u8
+}
+struct TField {
+    key: str
+    values: Vec<str>
+}
+
+/// The canonical form of a well-formed tag.
+pub fn canonicalize_locale(locale: str) -> str {
+    let subtags = split_subtags(locale)
+    let n = subtags.len()
+    let first = ascii_lower(subtags[0])
+    // aliases of deprecated tags
+    let alias = match first {
+        "cmn" => "zh",
+        "mo" => "ro",
+        "aar" => "aa",
+        "heb" => "he",
+        "ces" => "cs",
+        _ => "",
+    }
+    if alias != "" {
+        subtags[0] = move alias
+    } else if n == 1 && first == "ji" {
+        subtags[0] = "yi"
+    } else if n == 1 && first == "in" {
+        subtags[0] = "id"
+    } else if n == 2 && first == "de" && ascii_lower(subtags[1]) == "dd" {
+        subtags[1] = "DE"
+    } else if first == "sh" {
+        let found_script = false
+        for i in 1..n { if is_script_subtag(subtags[i]) { found_script = true } }
+        subtags[0] = "sr"
+        if !found_script { let _ = try subtags.insert(1, "Latn") }
+    } else if first == "cnr" {
+        let found_region = false
+        let insert_pos: u64 = 1
+        for i in 1..n {
+            if is_script_subtag(subtags[i]) {
+                insert_pos = i + 1
+            } else if is_region_subtag(subtags[i]) {
+                found_region = true
+                break
+            }
+        }
+        subtags[0] = "sr"
+        if !found_region { let _ = try subtags.insert(insert_pos, "ME") }
+    } else if n == 2 {
+        let r = match "$first-${ascii_lower(subtags[1])}" {
+            "sgn-gr" => "gss",
+            "hy-arevela" => "hy",
+            "hy-arevmda" => "hyw",
+            "art-lojban" => "jbo",
+            "cel-gaulish" => "xtg",
+            "zh-guoyu" => "zh",
+            "zh-hakka" => "hak",
+            "zh-xiang" => "hsn",
+            _ => "",
+        }
+        if r != "" { subtags = [move r] }
+    }
+    n = subtags.len()
+
+    let ext_blocks: Vec<ExtBlock> = []
+    let i: u64 = 1
+    while i < n {
+        if subtags[i].len() == 1 {
+            let c = subtags[i].byte(0)
+            if c >= 'A' && c <= 'Z' { c += 32 }
+            if ext_blocks.len() < 16 {
+                let j = i + 1
+                while j < n && subtags[j].len() != 1 { j += 1 }
+                ext_blocks.push(ExtBlock { start: i, len: j - i, singleton: c })
+                i = j - 1
+            }
+            if c == 'x' {
+                let e = ext_blocks.len() - 1
+                ext_blocks[e].len = n - ext_blocks[e].start
+                break
+            }
+        }
+        i += 1
+    }
+    let base_end = if ext_blocks.len() > 0 { ext_blocks[0].start } else { n }
+    for i in 0..ext_blocks.len() {
+        let j = i
+        while j > 0 && ext_blocks[j].singleton < ext_blocks[j - 1].singleton {
+            ext_blocks.swap(j, j - 1)
+            j -= 1
+        }
+    }
+
+    // the case of each subtag, and aliases of regions and variants
+    let in_extension = false
+    let private_use = false
+    let has_script = false
+    let has_region = false
+    for i in 0..n {
+        let len = subtags[i].len()
+        let low = ascii_lower(subtags[i])
+        if private_use || in_extension && len != 1 {
+            subtags[i] = move low
+            continue
+        }
+        in_extension = false
+        if len == 1 {
+            if low == "x" { private_use = true } else { in_extension = true }
+            subtags[i] = move low
+        } else if i > 0 && !has_script && !has_region && is_script_subtag(low) {
+            let c = low[0..1].clone()
+            subtags[i] = "${ascii_upper(c)}${low[1..4]}"
+            has_script = true
+        } else if i > 0 && !has_region && is_region_subtag(low) {
+            let r = ascii_upper(low)
+            if r == "554" { r = "NZ" }
+            if r == "SU" || r == "810" {
+                let armn = subtags[0] == "hy"
+                if !armn && has_script {
+                    let j = i - 1
+                    while j > 0 {
+                        if is_script_subtag(subtags[j]) {
+                            armn = subtags[j] == "Armn"
+                            break
+                        }
+                        j -= 1
+                    }
+                }
+                r = if armn { "AM" } else { "RU" }
+            } else if r == "CS" {
+                r = "RS"
+            } else if r == "NT" {
+                r = "SA"
+            }
+            subtags[i] = move r
+            has_region = true
+        } else {
+            if i > 0 && low == "heploc" { low = "alalc97" }
+            subtags[i] = move low
+        }
+    }
+    let has_alalc97 = false
+    for i in 0..base_end { if subtags[i] == "alalc97" { has_alalc97 = true } }
+    if has_alalc97 {
+        for i in 0..base_end { if subtags[i] == "hepburn" { subtags[i] = "" } }
+    }
+
+    // the variants, sorted
+    if base_end > 1 {
+        let var_start: u64 = if base_end > 2 && is_script_subtag(subtags[1]) { 2 } else { 1 }
+        if var_start < base_end && is_region_subtag(subtags[var_start]) { var_start += 1 }
+        sort_range(mut subtags, var_start, base_end)
+    }
+    for i in 1..base_end {
+        let r = match "${subtags[0]}-${subtags[i]}" {
+            "art-lojban" => "jbo",
+            "cel-gaulish" => "xtg",
+            "zh-guoyu" => "zh",
+            "zh-hakka" => "hak",
+            "zh-xiang" => "hsn",
+            _ => "",
+        }
+        if r != "" {
+            subtags[0] = move r
+            subtags[i] = ""
+            break
+        }
+    }
+
+    let out = ""
+    for i in 0..base_end { if subtags[i].len() > 0 { put_subtag(mut out, subtags[i]) } }
+    for e in 0..ext_blocks.len() {
+        let start = ext_blocks[e].start
+        let len = ext_blocks[e].len
+        if subtags[start] == "t" {
+            canonicalize_t(mut out, mut subtags, start + 1, start + len)
+            continue
+        }
+        let unicode = subtags[start] == "u"
+        let j: u64 = 0
+        while j < len {
+            let k = start + j
+            put_subtag(mut out, subtags[k])
+            if unicode && subtags[k].len() == 2 && all_alphanum(subtags[k]) && is_alpha_at(subtags[k], 1, 1) && j + 1 < len {
+                let key = subtags[k].clone()
+                let next = subtags[k + 1].clone()
+                let yes = next == "yes" && (key == "kb" || key == "kc" || key == "kh" || key == "kk" || key == "kn")
+                if key == "ca" && next == "ethiopic" && j + 3 < len && subtags[k + 2] == "amete" && subtags[k + 3] == "alem" {
+                    put_subtag(mut out, "ethioaa")
+                    j += 2
+                } else if !yes && next != "true" {
+                    put_subtag(mut out, u_value_alias(key, next) ?? next)
+                }
+                j += 1
+            }
+            j += 1
+        }
+    }
+    out
+}
+fn put_subtag(mut out: str, s: str) {
+    if out.len() > 0 { out.push("-") }
+    out.push(s)
+}
+/// A letter and a digit in any order.
+fn is_t_separator(s: str) -> bool { s.len() == 2 && all_alphanum(s) && is_alpha_at(s, 0, 1) != is_alpha_at(s, 1, 1) }
+/// Appends the transformed extension with subtags `from..to`.
+fn canonicalize_t(mut out: str, mut subtags: Vec<str>, from: u64, to: u64) {
+    let pos = from
+    put_subtag(mut out, "t")
+    if from < to && subtags[from].len() != 1 && subtags[from].len() != 4 && subtags[from].len() <= 8 && all_alpha(subtags[from]) {
+        pos += 1
+        if pos < to && is_script_subtag(subtags[pos]) { pos += 1 }
+        if pos < to && is_region_subtag(subtags[pos]) { pos += 1 }
+        let var_start = pos
+        while pos < to && !is_t_separator(subtags[pos]) { pos += 1 }
+        sort_range(mut subtags, var_start, pos)
+        if subtags[from] == "iw" { subtags[from] = "he" }
+        for i in from..pos { put_subtag(mut out, subtags[i]) }
+    }
+    let fields: Vec<TField> = []
+    while pos < to {
+        let f = TField { key: subtags[pos].clone(), values: [] }
+        pos += 1
+        while pos < to && !is_t_separator(subtags[pos]) {
+            if f.values.len() < 4 { f.values.push(if subtags[pos] == "names" { "prprname" } else { subtags[pos].clone() }) }
+            pos += 1
+        }
+        if fields.len() < 16 { fields.push(move f) }
+    }
+    for a in 0..fields.len() {
+        for b in a + 1..fields.len() { if str_less(fields[b].key, fields[a].key) { fields.swap(a, b) } }
+    }
+    for i in 0..fields.len() {
+        put_subtag(mut out, fields[i].key)
+        for k in 0..fields[i].values.len() { put_subtag(mut out, fields[i].values[k]) }
+    }
+}
+
+/// The canonical locales of a locales argument (js_canonicalizeLocaleList_c).
+pub fn js_canonicalize_locale_list_c(mut cx: quickjs.Rt, locales: quickjs.Val) -> Vec<str> needs { quickjs.Host } fails { quickjs.Throw } {
+    let arr: Vec<str> = []
+    if locales.is_undef() { return arr }
+    let o: quickjs.Val = if locales.is_str() || locales.is_obj() && !js_locale_get_locale_string(mut cx, locales).is_undef() {
+        quickjs.js_create_array(mut cx, [locales])
+    } else {
+        quickjs.js_to_object(mut cx, locales)?
+    }
+    let _ = cx.keep(o)
+    let len_val = quickjs.js_get_property_str(mut cx, o, "length")?
+    let len = quickjs.js_to_int64(mut cx, len_val)?
+    let k: i64 = 0
+    while k < len {
+        // C truncates the index to 32 bits
+        let idx = (k & 0xffffffff).to_u32()
+        k += 1
+        // `arr` is searched for each locale.
+        quickjs.js_poll_work(mut cx, 4 + (arr.len() / 4).to_u32())?
+        quickjs.js_check_memory(mut cx, arr.len() * 48)?
+        let prop = cx.atom_u32(idx)
+        if !quickjs.js_has_property(mut cx, o, prop)? { continue }
+        let val = quickjs.js_get_property_uint32(mut cx, o, idx)?
+        if !val.is_str() && !val.is_obj() { fail cx.type_error("locale must be a string or object") }
+        if val.is_obj() {
+            let loc = js_locale_get_locale_string(mut cx, val)
+            if !loc.is_undef() { val = loc }
+        }
+        let tag = js_to_cstring_nz(mut cx, val)?
+        if !is_wellformed_language_tag(tag) { fail cx.range_error("invalid language tag") }
+        let canonical = canonicalize_locale(tag)
+        if !arr.contains(canonical) { arr.push(move canonical) }
+    }
+    arr
+}
+/// The first of them.
+pub fn js_canonicalize_locale_list_first(mut cx: quickjs.Rt, locales: quickjs.Val) -> Option<str> needs { quickjs.Host } fails { quickjs.Throw } {
+    let l = js_canonicalize_locale_list_c(mut cx, locales)?
+    if l.len() == 0 { .None } else { .Some(l[0].clone()) }
+}
+fn str_array(mut cx: quickjs.Rt, l: [str]) -> quickjs.Val {
+    let r: Vec<quickjs.Val> = []
+    for i in 0..l.len() { r.push(cx.str(l[i])) }
+    quickjs.js_create_array(mut cx, move r)
+}
+/// They as a JavaScript array.
+pub fn js_canonicalize_locale_list(mut cx: quickjs.Rt, locales: quickjs.Val) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let l = js_canonicalize_locale_list_c(mut cx, locales)?
+    str_array(mut cx, l)
+}
+fn js_intl_supported_values_of(mut cx: quickjs.Rt, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let key = js_to_cstring_nz(mut cx, cx.arg(args, 0))?
+    match key {
+        "calendar" => str_array(mut cx, INTL_CALENDARS),
+        "collation" => str_array(mut cx, INTL_SUPPORTED_COLLATIONS),
+        "currency" => {
+            let r: Vec<quickjs.Val> = []
+            for i in 0..intl.data.SUPPORTED_CURRENCIES.len() / 3 { r.push(cx.str(intl.data.SUPPORTED_CURRENCIES[3 * i..3 * i + 3])) }
+            quickjs.js_create_array(mut cx, move r)
+        },
+        "numberingSystem" => str_array(mut cx, INTL_ALL_NUMBERING_SYSTEMS),
+        "timeZone" => {
+            let l = split_list(intl.data.TIME_ZONES)
+            str_array(mut cx, l)
+        },
+        "unit" => str_array(mut cx, SANCTIONED_SIMPLE_UNITS),
+        _ => { fail cx.range_error("invalid key: $key") },
+    }
+}
+/// The words of a space separated list.
+pub fn split_list(s: str) -> Vec<str> {
+    let v: Vec<str> = []
+    let a: u64 = 0
+    for i in 0..=s.len() {
+        if i == s.len() || s.byte(i) == ' ' {
+            if i > a { v.push(s[a..i].clone()) }
+            a = i + 1
+        }
+    }
+    v
+}
+/// The calendars that Temporal knows.
+pub const INTL_CALENDARS: [str; 16] = ["buddhist", "chinese", "coptic", "dangi", "ethioaa", "ethiopic", "gregory", "hebrew", "indian", "islamic-civil", "islamic-tbla", "islamic-umalqura", "iso8601", "japanese", "persian", "roc"]
+pub const SANCTIONED_SIMPLE_UNITS: [str; 45] = [
+    "acre", "bit", "byte", "celsius", "centimeter", "day", "degree", "fahrenheit", "fluid-ounce", "foot", "gallon", "gigabit", "gigabyte",
+    "gram", "hectare", "hour", "inch", "kilobit", "kilobyte", "kilogram", "kilometer", "liter", "megabit", "megabyte", "meter",
+    "microsecond", "mile", "mile-scandinavian", "milliliter", "millimeter", "millisecond", "minute", "month", "nanosecond", "ounce",
+    "percent", "petabyte", "pound", "second", "stone", "terabit", "terabyte", "week", "yard", "year"]
+
+fn has_field(mut cx: quickjs.Rt, options: quickjs.Val, names: [str]) -> bool needs { quickjs.Host } fails { quickjs.Throw } {
+    if options.is_undef() || options.is_null() { return false }
+    for i in 0..names.len() {
+        if !quickjs.js_get_property_str(mut cx, options, names[i])?.is_undef() { return true }
+    }
+    false
+}
+pub fn js_intl_options_has_date_fields(mut cx: quickjs.Rt, options: quickjs.Val) -> bool needs { quickjs.Host } fails { quickjs.Throw } {
+    has_field(mut cx, options, ["weekday", "year", "month", "day", "dateStyle"])?
+}
+pub fn js_intl_options_has_time_fields(mut cx: quickjs.Rt, options: quickjs.Val) -> bool needs { quickjs.Host } fails { quickjs.Throw } {
+    has_field(mut cx, options, ["hour", "minute", "second", "timeStyle"])?
+}
+
+/// Makes the constructor of an Intl class, a property of `intl_obj`. `intl_idx` is the
+/// `JS_INTL_CTOR_*` slot that keeps it, or -1. `id` is the constructor's native function number.
+pub fn js_intl_new_constructor(mut cx: quickjs.Rt, intl_obj: quickjs.Val, intl_idx: i32, class: u16, name: str, id: u32, len: u8, cf: u8, magic: i32, static_funcs: [quickjs.Def], proto_funcs: [quickjs.Def]) {
+    let ctor = quickjs.js_new_cconstructor(mut cx, class, name, id, len, cf, magic, quickjs.UNDEFINED, static_funcs, proto_funcs, quickjs.NEW_CTOR_NO_GLOBAL)
+    if intl_idx >= 0 { js_set_context_value(mut cx, intl_idx, ctor) }
+    let a = cx.atom(name)
+    quickjs.js_init_property(mut cx, intl_obj, a, ctor, quickjs.PF_WRITABLE | quickjs.PF_CONFIGURABLE)
+}
+
+pub const NS_UNKNOWN: i32 = -1
+pub const NS_ADLM: i32 = 0
+pub const NS_AHOM: i32 = 1
+pub const NS_ARAB: i32 = 2
+pub const NS_ARABEXT: i32 = 3
+pub const NS_ARMN: i32 = 4
+pub const NS_ARMNLOW: i32 = 5
+pub const NS_BALI: i32 = 6
+pub const NS_BENG: i32 = 7
+pub const NS_BHKS: i32 = 8
+pub const NS_BRAH: i32 = 9
+pub const NS_CAKM: i32 = 10
+pub const NS_CHAM: i32 = 11
+pub const NS_CYRL: i32 = 12
+pub const NS_DEVA: i32 = 13
+pub const NS_DIAK: i32 = 14
+pub const NS_ETHI: i32 = 15
+pub const NS_FINANCE: i32 = 16
+pub const NS_FULLWIDE: i32 = 17
+pub const NS_GARA: i32 = 18
+pub const NS_GEOR: i32 = 19
+pub const NS_GONG: i32 = 20
+pub const NS_GONM: i32 = 21
+pub const NS_GREK: i32 = 22
+pub const NS_GREKLOW: i32 = 23
+pub const NS_GUJR: i32 = 24
+pub const NS_GUKH: i32 = 25
+pub const NS_GURU: i32 = 26
+pub const NS_HANIDAYS: i32 = 27
+pub const NS_HANIDEC: i32 = 28
+pub const NS_HANS: i32 = 29
+pub const NS_HANSFIN: i32 = 30
+pub const NS_HANT: i32 = 31
+pub const NS_HANTFIN: i32 = 32
+pub const NS_HEBR: i32 = 33
+pub const NS_HMNG: i32 = 34
+pub const NS_HMNP: i32 = 35
+pub const NS_JAVA: i32 = 36
+pub const NS_JPAN: i32 = 37
+pub const NS_JPANFIN: i32 = 38
+pub const NS_JPANYEAR: i32 = 39
+pub const NS_KALI: i32 = 40
+pub const NS_KAWI: i32 = 41
+pub const NS_KHMR: i32 = 42
+pub const NS_KNDA: i32 = 43
+pub const NS_KRAI: i32 = 44
+pub const NS_LANA: i32 = 45
+pub const NS_LANATHAM: i32 = 46
+pub const NS_LAOO: i32 = 47
+pub const NS_LATN: i32 = 48
+pub const NS_LEPC: i32 = 49
+pub const NS_LIMB: i32 = 50
+pub const NS_MATHBOLD: i32 = 51
+pub const NS_MATHDBL: i32 = 52
+pub const NS_MATHMONO: i32 = 53
+pub const NS_MATHSANB: i32 = 54
+pub const NS_MATHSANS: i32 = 55
+pub const NS_MLYM: i32 = 56
+pub const NS_MODI: i32 = 57
+pub const NS_MONG: i32 = 58
+pub const NS_MROO: i32 = 59
+pub const NS_MTEI: i32 = 60
+pub const NS_MYMR: i32 = 61
+pub const NS_MYMREPKA: i32 = 62
+pub const NS_MYMRPAO: i32 = 63
+pub const NS_MYMRSHAN: i32 = 64
+pub const NS_MYMRTLNG: i32 = 65
+pub const NS_NAGM: i32 = 66
+pub const NS_NATIVE: i32 = 67
+pub const NS_NEWA: i32 = 68
+pub const NS_NKOO: i32 = 69
+pub const NS_OLCK: i32 = 70
+pub const NS_ONAO: i32 = 71
+pub const NS_ORYA: i32 = 72
+pub const NS_OSMA: i32 = 73
+pub const NS_OUTLINED: i32 = 74
+pub const NS_ROHG: i32 = 75
+pub const NS_ROMAN: i32 = 76
+pub const NS_ROMANLOW: i32 = 77
+pub const NS_SAUR: i32 = 78
+pub const NS_SEGMENT: i32 = 79
+pub const NS_SHRD: i32 = 80
+pub const NS_SIND: i32 = 81
+pub const NS_SINH: i32 = 82
+pub const NS_SORA: i32 = 83
+pub const NS_SUND: i32 = 84
+pub const NS_SUNU: i32 = 85
+pub const NS_TAKR: i32 = 86
+pub const NS_TALU: i32 = 87
+pub const NS_TAML: i32 = 88
+pub const NS_TAMLDEC: i32 = 89
+pub const NS_TELU: i32 = 90
+pub const NS_THAI: i32 = 91
+pub const NS_TIBT: i32 = 92
+pub const NS_TIRH: i32 = 93
+pub const NS_TNSA: i32 = 94
+pub const NS_TOLS: i32 = 95
+pub const NS_TRADITIO: i32 = 96
+pub const NS_VAII: i32 = 97
+pub const NS_WARA: i32 = 98
+pub const NS_WCHO: i32 = 99
+pub const NS_COUNT: i32 = 100
+
+pub const PLURAL_ZERO: i32 = 0
+pub const PLURAL_ONE: i32 = 1
+pub const PLURAL_TWO: i32 = 2
+pub const PLURAL_FEW: i32 = 3
+pub const PLURAL_MANY: i32 = 4
+pub const PLURAL_OTHER: i32 = 5
+pub const PLURAL_COUNT: i32 = 6
+
+const HANIDEC_CPS: [u32; 10] = [0x3007, 0x4e00, 0x4e8c, 0x4e09, 0x56db, 0x4e94, 0x516d, 0x4e03, 0x516b, 0x4e5d]
+
+/// The code point of digit `d` in numbering system `ns`; 0 when it has no simple digits.
+pub fn nf_get_digit(ns: i32, d: i32) -> u32 {
+    if ns == NS_HANIDEC { return HANIDEC_CPS[d.to_u32()] }
+    if ns >= 0 && ns < NS_COUNT && NF_DIGIT_BASE[ns.to_u32()] != 0 { return NF_DIGIT_BASE[ns.to_u32()] + d.to_u32() }
+    0
+}
+/// The digit zero of each numbering system, by `NS_*`; 0: none.
+const NF_DIGIT_BASE: [u32; 100] = [
+    0x1e950, 0x11730, 0x0660, 0x06f0, 0, 0, 0x1b50, 0x09e6, 0x11c50, 0x11066, 0x11136, 0xaa50,
+    0, 0x0966, 0x11950, 0, 0, 0xff10, 0x10d40, 0, 0x11da0, 0x11d50, 0, 0,
+    0x0ae6, 0x16130, 0x0a66, 0, 0, 0, 0, 0, 0, 0, 0x16b50, 0x1e140,
+    0xa9d0, 0, 0, 0, 0xa900, 0x11f50, 0x17e0, 0x0ce6, 0x16d70, 0x1a80, 0x1a90, 0x0ed0,
+    0x0030, 0x1c40, 0x1946, 0x1d7ce, 0x1d7d8, 0x1d7f6, 0x1d7ec, 0x1d7e2, 0x0d66, 0x11650, 0x1810, 0x16a60,
+    0xabf0, 0x1040, 0x116da, 0x116d0, 0x1090, 0xa9f0, 0x1e4f0, 0, 0x11450, 0x07c0, 0x1c50, 0x1e5f1,
+    0x0b66, 0x104a0, 0x1ccf0, 0x10d30, 0, 0, 0xa8d0, 0x1fbf0, 0x111d0, 0x112f0, 0x0de6, 0x110f0,
+    0x1bb0, 0x11bf0, 0x116c0, 0x19d0, 0, 0x0be6, 0x0c66, 0x0e50, 0x0f20, 0x114d0, 0x16ac0, 0x11de0,
+    0, 0xa620, 0x118e0, 0x1e2f0]
+
+/// By `NS_*`, sorted.
+pub const INTL_ALL_NUMBERING_SYSTEMS: [str; 100] = [
+    "adlm", "ahom", "arab", "arabext", "armn", "armnlow", "bali", "beng", "bhks", "brah", "cakm", "cham",
+    "cyrl", "deva", "diak", "ethi", "finance", "fullwide", "gara", "geor", "gong", "gonm", "grek", "greklow",
+    "gujr", "gukh", "guru", "hanidays", "hanidec", "hans", "hansfin", "hant", "hantfin", "hebr", "hmng", "hmnp",
+    "java", "jpan", "jpanfin", "jpanyear", "kali", "kawi", "khmr", "knda", "krai", "lana", "lanatham", "laoo",
+    "latn", "lepc", "limb", "mathbold", "mathdbl", "mathmono", "mathsanb", "mathsans", "mlym", "modi", "mong", "mroo",
+    "mtei", "mymr", "mymrepka", "mymrpao", "mymrshan", "mymrtlng", "nagm", "native", "newa", "nkoo", "olck", "onao",
+    "orya", "osma", "outlined", "rohg", "roman", "romanlow", "saur", "segment", "shrd", "sind", "sinh", "sora",
+    "sund", "sunu", "takr", "talu", "taml", "tamldec", "telu", "thai", "tibt", "tirh", "tnsa", "tols",
+    "traditio", "vaii", "wara", "wcho"]
+pub const INTL_SUPPORTED_COLLATIONS: [str; 3] = ["emoji", "eor", "phonebk"]

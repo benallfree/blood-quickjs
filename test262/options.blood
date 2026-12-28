@@ -1,0 +1,247 @@
+namespace run262
+
+const CMD_NAME: str = "run-test262"
+/// The most worker processes one run may use.
+const MAX_WORKERS: u64 = 6
+
+struct Cmd {
+    conf: Config
+    ignore: str = ""
+    is_dir_list: bool = true
+    only_check_errors: bool = false
+    update_errors: bool = false
+    show_timings: bool = false
+    dump_memory: bool = false
+    /// -1: when standard error is a terminal.
+    progress: i32 = -1
+    compact: bool = false
+    slow_ms: u64 = 0
+    threads: u64 = 0
+    time_limit_ms: u64 = 20000
+    failures: str = ""
+    worker: bool = false
+    fake: bool = false
+    /// Arguments after the options.
+    rest: Vec<str> = []
+}
+
+fn usage() -> str {
+    """
+    usage: run-test262 [options] {-f file ... | [dir_list] [index range]}
+    -h             help
+    -a             run tests in strict and nostrict modes
+    -m             print memory usage summary
+    -n             use new style harness
+    -s             run tests in strict mode, skip @nostrict tests
+    -E             only run tests from the error file
+    -C             use compact progress indicator
+    -q             no progress indicator
+    -t             show timings
+    -u             update error file
+    -v             verbose: output error messages
+    -D duration    display tests taking more than 'duration' ms
+    -T threads     number of worker processes (at most 6)
+    -c file        read configuration from 'file'
+    -d dir         run all test files in directory tree 'dir'
+    -e file        load the known errors from 'file'
+    -f file        execute single test from 'file'
+    -x file        exclude tests listed in 'file'
+    --time-limit ms    stop a test after 'ms' milliseconds (default 20000)
+    --failures file    write each failed test with its message to 'file'
+    Files are written only in directories named 'logs' or 'out'.
+
+    """
+}
+
+/// May the runner write `path`? Only in a directory named `logs` or `out`, and never in `ref`.
+fn may_write(path: str) -> bool {
+    let parts = path.split("/")
+    let ok = false
+    for i in 0..parts.len() - 1 {
+        if parts[i] == "ref" || parts[i] == ".." { return false }
+        if parts[i] == "logs" || parts[i] == "out" { ok = true }
+    }
+    ok
+}
+
+/// Reads the options in order, as each can override the ones before.
+fn parse_args(args: [str]) -> Cmd needs { std.sys.Fs } fails { ConfError } {
+    let c = Cmd { conf: Config {} }
+    for i in 0..args.len() {
+        if args[i] == "-d" || args[i] == "-f" { c.ignore = "testdir" }
+        if args[i] == "--worker" { c.ignore = "testdir excludefile" }
+    }
+    let i: u64 = 0
+    while i < args.len() && args[i].starts_with("-") {
+        let a = args[i]
+        i += 1
+        if a == "-h" { fail ConfError { message: "", code: 1 } }
+        else if a == "-m" { c.dump_memory = true }
+        else if a == "-n" { c.conf.new_style = true }
+        else if a == "-s" { c.conf.test_mode = .Strict }
+        else if a == "-a" { c.conf.test_mode = .All }
+        else if a == "-t" { c.show_timings = true }
+        else if a == "-u" { c.update_errors = true }
+        else if a == "-v" { c.conf.verbose = true }
+        else if a == "-q" { c.progress = 0 }
+        else if a == "-C" {
+            c.progress = 1
+            c.compact = true
+        }
+        else if a == "-f" { c.is_dir_list = false }
+        else if a == "-E" { c.only_check_errors = true }
+        else if a == "--worker" { c.worker = true }
+        else if a == "--fake-engine" { c.fake = true }
+        else {
+            if i >= args.len() || !takes_argument(a) {
+                fail ConfError { message: if takes_argument(a) { "missing argument for option $a" } else { "unknown option: $a" }, code: if takes_argument(a) { 2 } else { 1 } }
+            }
+            let v = args[i].clone()
+            i += 1
+            if a == "-c" { load_config(mut c.conf, v, c.ignore)? }
+            else if a == "-d" { if !c.worker { enumerate_tests(mut c.conf.tests, v)? } }
+            else if a == "-e" { c.conf.error_filename = v }
+            else if a == "-x" { namelist_load(mut c.conf.exclude, get_basename(v), read_lossy(v)?) }
+            else if a == "-r" { c.conf.report_filename = v }
+            else if a == "-D" { c.slow_ms = std.num.parse_u64(v) ?? 0 }
+            else if a == "-T" { c.threads = std.num.parse_u64(v) ?? 0 }
+            else if a == "--time-limit" { c.time_limit_ms = std.num.parse_u64(v) ?? 20000 }
+            else {
+                if !may_write(v) { fail ConfError { message: "will not write $v: use a directory named logs or out", code: 2 } }
+                c.failures = v
+            }
+        }
+    }
+    while i < args.len() {
+        c.rest.push(args[i].clone())
+        i += 1
+    }
+    c
+}
+priv fn takes_argument(a: str) -> bool {
+    let l: Vec<str> = ["-c", "-d", "-e", "-x", "-r", "-D", "-T", "--time-limit", "--failures"]
+    l.contains(a)
+}
+
+fn run_main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.FsSys, std.sys.Threads, std.tasks.Tasks } {
+    let args = std.os.args()
+    try { run_cmd(args, parse_args(args)?)? } catch {
+        ConfError { message, code } => {
+            if message.is_empty() { write_out(usage()) } else { std.sys.Stdio.eprintln("$CMD_NAME: $message") }
+            code
+        }
+    }
+}
+
+priv fn load_error_file(c: Cmd) -> ErrorFile needs { std.sys.Fs } {
+    if c.conf.error_filename.is_empty() { return ErrorFile {} }
+    let text = read_lossy(c.conf.error_filename) catch { ConfError { .. } => { return ErrorFile {} } }
+    ErrorFile { present: true, text }
+}
+
+priv fn run_cmd(args: [str], move c: Cmd) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.FsSys, std.sys.Threads, std.tasks.Tasks } fails { ConfError } {
+    let error_file = load_error_file(c)
+    if c.update_errors {
+        if !may_write(c.conf.error_filename) { fail ConfError { message: "will not write ${c.conf.error_filename}: use a directory named logs or out (option -e)", code: 2 } }
+    }
+    if c.worker {
+        if c.update_errors { error_file = ErrorFile {} }
+        worker_main(Worker { conf: c.conf.clone(), error_file, show: !c.is_dir_list, fake: c.fake, time_zone: time_zone_name() })
+        return 0
+    }
+    write_out(c.conf.notes)
+    if c.rest.is_empty() && c.conf.tests.is_empty() { fail ConfError { message: "", code: 1 } }
+    let has_errors = error_file.present && !c.update_errors
+    if c.only_check_errors && error_file.present {
+        c.conf.tests = []
+        namelist_add_from_error_file(mut c.conf.tests, error_file.text)
+    }
+    let totals = Totals {}
+    let todo: Vec<u64> = []
+    if c.is_dir_list {
+        let start: u64 = 0
+        let stop: u64 = std.u64.MAX
+        let k: u64 = 0
+        if k < c.rest.len() && !is_digit(at(c.rest[k], 0)) {
+            namelist_load(mut c.conf.tests, get_basename(c.rest[k]), read_lossy(c.rest[k])?)
+            k += 1
+        }
+        if k < c.rest.len() { start = std.num.parse_u64(c.rest[k]) ?? 0 }
+        if k + 1 < c.rest.len() { stop = std.num.parse_u64(c.rest[k + 1]) ?? stop }
+        let excluded = update_exclude_dirs(mut c.conf)
+        namelist_sort(mut c.conf.tests, true)
+        namelist_sort(mut c.conf.exclude, true)
+        for i in 0..c.conf.tests.len() {
+            if namelist_find(c.conf.exclude, c.conf.tests[i]).is_some() { excluded += 1 }
+            else if i < start || i > stop { totals.skipped += 1 }
+            else { todo.push(i) }
+        }
+        totals.excluded = excluded
+    } else {
+        c.conf.tests = c.rest.clone()
+        for i in 0..c.rest.len() { todo.push(i) }
+    }
+
+    let width = if c.threads == 0 { MAX_WORKERS } else { std.num.min(c.threads, MAX_WORKERS) }
+    if !c.is_dir_list { width = 1 }
+    let worker_args: Vec<str> = ["--worker"]
+    for i in 0..args.len() - c.rest.len() { worker_args.push(args[i].clone()) }
+    let program = std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail ConfError { message: "cannot find this program", code: 1 } }
+    let env: Vec<str> = ["TZ=America/Los_Angeles"]
+    for (k, v) in std.sys.Env.vars() { if k != "TZ" { env.push("$k=$v") } }
+    let job = Job {
+        args: worker_args, env, program, tests: c.conf.tests.clone(), todo
+        time_limit_ns: c.time_limit_ms * 1_000_000, slow_ms: c.slow_ms
+        progress: c.is_dir_list && (c.progress == 1 || (c.progress < 0 && std.sys.Stdio.is_tty(2)))
+        compact: c.compact, keep_errors: c.update_errors
+    }
+    let t0 = std.sys.Clock.now()
+    let t = run_pool(job, std.num.min(width, job.todo.len()), totals)
+    let ms = (std.sys.Clock.now() - t0) / 1_000_000
+    if job.progress { show_progress(mut t, job.compact, true) }
+    if !t.broken.is_empty() { fail ConfError { message: t.broken, code: 1 } }
+    finish(c, mut t, ms, width, has_errors)?
+}
+
+/// Prints the totals and writes the files.
+priv fn finish(c: Cmd, mut t: Totals, ms: u64, width: u64, has_errors: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { ConfError } {
+    if c.dump_memory && t.count > 0 {
+        write_out("\nMemory in use after a test, ${t.count} tests: average ${t.memory_sum / t.count} bytes, maximum ${t.memory_max} bytes (${t.memory_max_test})\n\n")
+    }
+    if c.is_dir_list {
+        let l = "Result: ${t.failed}/${t.count} error${if t.count != 1 { "s" } else { "" }}"
+        if t.excluded > 0 { l.push(", ${t.excluded} excluded") }
+        if t.skipped > 0 { l.push(", ${t.skipped} skipped") }
+        if has_errors {
+            if t.new_errors > 0 { l.push(", ${t.new_errors} new") }
+            if t.changed_errors > 0 { l.push(", ${t.changed_errors} changed") }
+            if t.fixed_errors > 0 { l.push(", ${t.fixed_errors} fixed") }
+        }
+        std.sys.Stdio.eprintln(l)
+        if t.crashed + t.timed_out > 0 { std.sys.Stdio.eprintln("Of the errors: ${t.crashed} crashes, ${t.timed_out} timeouts") }
+        if c.show_timings { std.sys.Stdio.eprintln("Total time: ${ms / 1000}.${pad3(ms % 1000)}s (${width} workers)") }
+    }
+    if !c.failures.is_empty() {
+        t.failures.sort_by { a, b => if a.index < b.index { .Less } else { .Greater } }
+        let s = std.text.Builder.new()
+        for i in 0..t.failures.len() { s.push_line(t.failures[i].text) }
+        write_file(c.failures, std.text.Builder.finish(move s))?
+    }
+    if c.update_errors {
+        namelist_sort(mut t.errors, false)
+        write_file(c.conf.error_filename, std.text.join(t.errors, ""))?
+        return 0
+    }
+    if t.new_errors + t.changed_errors + t.fixed_errors > 0 { 1 } else { 0 }
+}
+priv fn pad3(n: u64) -> str { if n < 10 { "00$n" } else if n < 100 { "0$n" } else { "$n" } }
+
+priv fn write_file(path: str, text: str) needs { std.sys.Fs } fails { ConfError } {
+    let dir = get_basename(path)
+    try {
+        if !dir.is_empty() { std.sys.Fs.make_dir_all(dir)? }
+        std.sys.write_text(path, text)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail ConfError { message: "$path: ${io_text(kind)}", code: 1 }
+    }
+}

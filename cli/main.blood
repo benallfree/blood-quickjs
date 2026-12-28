@@ -1,0 +1,187 @@
+namespace qjs
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, std.sys.FsSys, std.sys.Threads.Live, PollSys } { run_main() }
+}
+
+priv fn run_main() -> u8 needs { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys, std.sys.FsSys, std.sys.Threads } {
+    let o = parse_options(std.os.args()) catch {
+        Stop { out, err, status } => {
+            let _ = write_all(2, std.bytes.of_str(err))
+            let _ = write_all(1, std.bytes.of_str(out))
+            return status
+        }
+    }
+    let all: Vec<std.sys.Signal> = [.Int, .Term, .Hup, .Quit, .Usr1, .Usr2]
+    let sig = std.sys.Signals.open(all) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("qjs: cannot watch signals")
+            return 2
+        }
+    }
+    // opening the watcher makes the process ignore the signals: back to the default until
+    // os.signal is called
+    for s in all { let _ = std.sys.ProcSys.signal(s.number(), SIG_DFL) }
+    let p = std.sys.PipePair { read: -1, write: -1 }
+    let _ = try std.sys.ProcSys.pipe(mut p)
+    let requests = std.sync.Channel.unbounded<MainRequest>()
+    let mail = std.sync.Shared.new_mutex(Mail {})
+    let link = ThreadLink { memory: quickjs.SharedMemory.new(), mail: mail.share(), main: .Some(MainLink { requests: requests.sink(), wake: p.write }) }
+    let limit = if o.time_limit != 0 { std.sys.Clock.now() + o.time_limit * 1_000_000 } else { 0 }
+    let ok = false
+    match std.sys.Thread.spawn(ScriptArg { link: move link, o, env: environment(), limit }, std.sys.Thread.Options { name: .Some("script"), stack_bytes: .Some(WORKER_STACK) }, { move a => script_func(move a) }) {
+        .Ok(t) => {
+            serve_main(sig, move requests, p.read, mail)
+            ok = std.sys.Thread.join(move t)
+        }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            let ScriptArg { link, .. } = move arg
+            free_link(move link)
+            requests.close_drain { move r => free_request(move r) }
+            std.sys.Stdio.eprintln("qjs: cannot start a thread")
+        }
+    }
+    std.sync.Shared.release_mutex(move mail)
+    let _ = try std.sys.Signals.close(move sig)
+    if ok { 0 } else { 1 }
+}
+
+/// What the thread of the program's script gets.
+linear struct ScriptArg {
+    link: ThreadLink
+    o: CmdLine
+    env: Vec<EnvVar>
+    limit: u64
+}
+/// The body of that thread. False: the program failed.
+fn script_func(move a: ScriptArg) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, std.sys.FsSys, PollSys } {
+    let ScriptArg { link, o, env, limit } = move a
+    link.open_waker()
+    let h = new_state(move env)
+    h.limit = limit
+    let st = std.sync.Mutex.new(h)
+    let ok = false
+    provide { CliHost(st, link) } { ok = run(o, st, link) }
+    flush_all(st)
+    restore_tty(st, link)
+    // the end of the program ends its workers
+    if st.with({ mut h => h.has_workers }) { std.sys.ProcSys._exit(if ok { 0 } else { 1 }) }
+    let _ = std.sync.Mutex.into_inner(move st)
+    let wake = if link.main is .Some(m) { m.wake } else { -1 }
+    link.close_waker()
+    free_link(move link)
+    // the main thread sees that its requests are closed
+    let _ = try std.os.FdAtSys.write(wake, [0])
+    ok
+}
+
+const DEFAULT_STACK: u64 = 1048576
+
+/// Runs what the command line asks for. False: it failed.
+priv fn run(o: CmdLine, st: std.sync.Mutex<CliState>, link: ThreadLink) -> bool needs { quickjs.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
+    let cx = quickjs.js_new_runtime()
+    cx.mem_limit = o.memory_limit
+    cx.deadline = st.with { mut h => h.limit }
+    if o.stack_size != 0 {
+        // the engine counts values, frames and nested native calls: keep the default proportions
+        let k = std.num.min(o.stack_size.to_f64() / DEFAULT_STACK.to_f64(), 100.0)
+        cx.max_stack = std.num.max((cx.max_stack.to_f64() * k).to_u32(), 1000)
+        cx.max_frames = std.num.max((cx.max_frames.to_f64() * k).to_u32(), 20)
+        // more would overflow the stack of the process
+        cx.max_depth = std.num.max((cx.max_depth.to_f64() * std.num.min(k, 1.0)).to_u32(), 10)
+    }
+    let _ = quickjs.js_new_context(mut cx)
+    if o.experimental {
+        let _ = try temporal.add_intrinsic(mut cx)
+        let _ = try intl.add_intrinsic(mut cx)
+    }
+    cx.ext.rejection.on = o.track_rejections
+    let ok = o.empty_run || run_files(mut cx, o, st, link)
+    if ok && o.dump_memory {
+        quickjs.js_run_gc(mut cx)
+        put(st, 1, std.bytes.of_str("live bytes: ${cx.live_bytes}\nobjects: ${cx.objs.len() - cx.objs_free.len()}\nstrings: ${cx.strs.len() - cx.strs_free.len()}\natoms: ${cx.atoms.len() - cx.atoms_free.len()}\nshapes: ${cx.shapes.len() - cx.shapes_free.len()}\nfunctions: ${cx.funcs.len() - cx.funcs_free.len()}\nbytecode: ${cx.code.len()}\n"))
+    }
+    ok
+}
+
+/// Runs module `name`, named by script `base`, as a worker.
+fn run_worker(base: str, name: str, st: std.sync.Mutex<CliState>, link: ThreadLink) needs { quickjs.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
+    let cx = quickjs.js_new_runtime()
+    quickjs.js_set_can_block(mut cx, true)
+    let _ = quickjs.js_new_context(mut cx)
+    if (try js_init_modules(mut cx)).is_err() { return }
+    js_std_add_helpers(mut cx, [])
+    let r = try load_worker(mut cx, base, name, st, link)
+    if r.is_err() { js_std_dump_error(mut cx, st) }
+    cx.release(0)
+    js_std_loop(mut cx, st, link)
+}
+priv fn load_worker(mut cx: quickjs.Rt, base: str, name: str, st: std.sync.Mutex<CliState>, link: ThreadLink) needs { quickjs.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } fails { quickjs.Throw } {
+    let p = quickjs.js_load_module(mut cx, base, name)?
+    let _ = js_std_await(mut cx, st, link, p)?
+}
+
+const STD_PRELUDE: str = "import * as std from 'std';\nimport * as os from 'os';\nglobalThis.std = std;\nglobalThis.os = os;\n"
+
+priv fn run_files(mut cx: quickjs.Rt, o: CmdLine, st: std.sync.Mutex<CliState>, link: ThreadLink) -> bool needs { quickjs.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
+    let r = try js_init_modules(mut cx)
+    if r.is_err() {
+        js_std_dump_error(mut cx, st)
+        return false
+    }
+    js_std_add_helpers(mut cx, o.rest)
+    cx.release(0)
+    if o.load_std { let _ = eval_buf(mut cx, st, link, std.bytes.of_str(STD_PRELUDE), "<input>", quickjs.EVAL_TYPE_MODULE) }
+    for f in o.includes {
+        if !eval_file(mut cx, st, link, f, .Some(false), o.strict) { return false }
+    }
+    let interactive = o.interactive
+    if o.expr is .Some(e) {
+        let flags = if o.module == .Some(true) { quickjs.EVAL_TYPE_MODULE } else if o.strict { quickjs.EVAL_TYPE_GLOBAL | quickjs.EVAL_STRICT } else { quickjs.EVAL_TYPE_GLOBAL }
+        if !eval_buf(mut cx, st, link, std.bytes.of_str(e), "<cmdline>", flags) { return false }
+    } else if o.rest.is_empty() {
+        interactive = true
+    } else if !eval_file(mut cx, st, link, o.rest[0], o.module, o.strict) {
+        return false
+    }
+    if interactive {
+        cx.ext.rejection.on = false
+        let _ = eval_buf(mut cx, st, link, std.bytes.of_str(REPL_JS), "repl.js", quickjs.EVAL_TYPE_MODULE)
+    }
+    js_std_loop(mut cx, st, link)
+    true
+}
+
+/// Runs source text; a module is awaited. False: it threw, and the error was printed.
+priv fn eval_buf(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink, src: [u8], filename: str, flags: u32) -> bool needs { quickjs.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
+    let r = try eval_wait(mut cx, st, link, src, filename, flags)
+    if r.is_err() { js_std_dump_error(mut cx, st) }
+    cx.release(0)
+    r.is_ok()
+}
+priv fn eval_wait(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink, src: [u8], filename: str, flags: u32) needs { quickjs.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } fails { quickjs.Throw } {
+    if (flags & quickjs.EVAL_TYPE_MASK) != quickjs.EVAL_TYPE_MODULE {
+        let _ = eval_bytes(mut cx, src, filename, flags)?
+        return
+    }
+    let m = eval_bytes(mut cx, src, filename, flags | quickjs.EVAL_COMPILE_ONLY)?
+    quickjs.js_module_set_import_meta(mut cx, m.payload(), true)?
+    let p = quickjs.js_eval_function(mut cx, m)?
+    let _ = js_std_await(mut cx, st, link, p)?
+}
+
+/// Runs a file. `module`: `.None` to decide from the name and the source.
+priv fn eval_file(mut cx: quickjs.Rt, st: std.sync.Mutex<CliState>, link: ThreadLink, filename: str, module: Option<bool>, strict: bool) -> bool needs { quickjs.Host, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, PollSys } {
+    match js_load_file(st, filename) {
+        .Err(code) => {
+            put(st, 2, std.bytes.of_str("$filename: ${std.os.Errno { code }.message()}\n"))
+            false
+        },
+        .Ok(src) => {
+            let is_module = module ?? (filename.ends_with(".mjs") || quickjs.js_detect_module(src))
+            let flags = if is_module { quickjs.EVAL_TYPE_MODULE } else if strict { quickjs.EVAL_TYPE_GLOBAL | quickjs.EVAL_STRICT } else { quickjs.EVAL_TYPE_GLOBAL }
+            eval_buf(mut cx, st, link, src, filename, flags)
+        },
+    }
+}

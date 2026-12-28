@@ -1,0 +1,1 @@
+print((function(){ var n=0; for(var j=0;j<10;j++){ var a=[],x=j+1; for(var i=0;i<50000;i++){ x=(x*1103515245+12345)&0x7fffffff; a.push(x) } a.sort(); n+=a[5]; a.sort((p,q)=>p-q); n+=a[7] } return n })())

@@ -1,0 +1,1172 @@
+namespace intl
+
+pub const NF_STYLE_DECIMAL: i32 = 0
+pub const NF_STYLE_PERCENT: i32 = 1
+pub const NF_STYLE_CURRENCY: i32 = 2
+pub const NF_STYLE_UNIT: i32 = 3
+pub const NF_GROUPING_AUTO: i32 = 0
+pub const NF_GROUPING_MIN2: i32 = 1
+pub const NF_GROUPING_ALWAYS: i32 = 2
+pub const NF_GROUPING_FALSE_BOOL: i32 = 3
+pub const NF_NOTATION_STANDARD: i32 = 0
+pub const NF_NOTATION_SCIENTIFIC: i32 = 1
+pub const NF_NOTATION_ENGINEERING: i32 = 2
+pub const NF_NOTATION_COMPACT: i32 = 3
+pub const NF_CURRENCYDISPLAY_CODE: i32 = 0
+pub const NF_CURRENCYDISPLAY_SYMBOL: i32 = 1
+pub const NF_CURRENCYSIGN_STANDARD: i32 = 0
+pub const NF_CURRENCYSIGN_ACCOUNTING: i32 = 1
+pub const NF_UNITDISPLAY_SHORT: i32 = 0
+pub const NF_UNITDISPLAY_NARROW: i32 = 1
+pub const NF_UNITDISPLAY_LONG: i32 = 2
+pub const NF_SIGNDISPLAY_AUTO: i32 = 0
+pub const NF_SIGNDISPLAY_NEVER: i32 = 1
+pub const NF_SIGNDISPLAY_ALWAYS: i32 = 2
+pub const NF_SIGNDISPLAY_EXCEPTZERO: i32 = 3
+pub const NF_SIGNDISPLAY_NEGATIVE: i32 = 4
+pub const NF_ROUNDINGMODE_CEIL: i32 = 0
+pub const NF_ROUNDINGMODE_FLOOR: i32 = 1
+pub const NF_ROUNDINGMODE_EXPAND: i32 = 2
+pub const NF_ROUNDINGMODE_TRUNC: i32 = 3
+pub const NF_ROUNDINGMODE_HALFCEIL: i32 = 4
+pub const NF_ROUNDINGMODE_HALFFLOOR: i32 = 5
+pub const NF_ROUNDINGMODE_HALFEXPAND: i32 = 6
+pub const NF_ROUNDINGMODE_HALFTRUNC: i32 = 7
+pub const NF_ROUNDINGMODE_HALFEVEN: i32 = 8
+pub const NF_ROUNDINGPRIORITY_AUTO: i32 = 0
+pub const NF_ROUNDINGPRIORITY_MOREPRECISION: i32 = 1
+pub const NF_ROUNDINGPRIORITY_LESSPRECISION: i32 = 2
+pub const NF_TRAILINGZERO_AUTO: i32 = 0
+pub const NF_TRAILINGZERO_STRIPIFINTEGER: i32 = 1
+pub const NF_COMPACT_SHORT: i32 = 0
+pub const NF_COMPACT_LONG: i32 = 1
+pub const NF_COMPACT_UNSET: i32 = 2
+const NF_STYLE_NAMES: [str; 4] = ["decimal", "percent", "currency", "unit"]
+const NF_GROUPING_NAMES: [str; 3] = ["auto", "min2", "always"]
+const NF_NOTATION_NAMES: [str; 4] = ["standard", "scientific", "engineering", "compact"]
+const NF_CURRENCYDISPLAY_NAMES: [str; 4] = ["code", "symbol", "narrowSymbol", "name"]
+const NF_CURRENCYSIGN_NAMES: [str; 2] = ["standard", "accounting"]
+const NF_UNITDISPLAY_NAMES: [str; 3] = ["short", "narrow", "long"]
+const NF_SIGNDISPLAY_NAMES: [str; 5] = ["auto", "never", "always", "exceptZero", "negative"]
+pub const NF_ROUNDINGMODE_NAMES: [str; 9] = ["ceil", "floor", "expand", "trunc", "halfCeil", "halfFloor", "halfExpand", "halfTrunc", "halfEven"]
+pub const NF_ROUNDINGPRIORITY_NAMES: [str; 3] = ["auto", "morePrecision", "lessPrecision"]
+pub const NF_TRAILINGZERO_NAMES: [str; 2] = ["auto", "stripIfInteger"]
+const NF_COMPACT_NAMES: [str; 2] = ["short", "long"]
+
+fn is_sanctioned_simple_unit(s: str) -> bool {
+    for i in 0..SANCTIONED_SIMPLE_UNITS.len() { if SANCTIONED_SIMPLE_UNITS[i] == s { return true } }
+    false
+}
+fn is_well_formed_unit_identifier(s: str) -> bool {
+    if str_find(s, "-per-") is .Some(p) {
+        return p < 64 && is_sanctioned_simple_unit(s[0..p]) && is_sanctioned_simple_unit(s[p + 5..s.len()])
+    }
+    is_sanctioned_simple_unit(s)
+}
+
+const INTL_MV_NORMAL: u8 = 0
+const INTL_MV_INFINITY: u8 = 1
+const INTL_MV_NAN: u8 = 2
+/// A normalized Intl mathematical value: `digits * 10^exponent`.
+pub struct IntlMV {
+    pub kind: u8 = INTL_MV_NORMAL
+    pub negative: bool = false
+    /// Decimal digits as characters: no leading or trailing zeros, "0" for zero.
+    pub digits: Vec<u8> = ['0']
+    pub exponent: i32 = 0
+}
+fn IntlMV.count(mv: IntlMV) -> i32 { mv.digits.len().to_i32() }
+fn IntlMV.is_zero(mv: IntlMV) -> bool { mv.digits.len() == 1 && mv.digits[0] == '0' }
+fn IntlMV.duplicate(mv: IntlMV) -> IntlMV { IntlMV { kind: mv.kind, negative: mv.negative, digits: mv.digits.clone(), exponent: mv.exponent } }
+
+fn is_c_space(c: u8) -> bool { c == ' ' || c >= 9 && c <= 13 }
+/// Parses the text of a number: "123", "1.23e-10". Any other text is NaN.
+fn intl_mv_parse(mut cx: quickjs.Rt, s: str) -> IntlMV fails { quickjs.Throw } {
+    let n = s.len()
+    let p: u64 = 0
+    while p < n && is_c_space(s.byte(p)) { p += 1 }
+    let neg = false
+    if p < n && (s.byte(p) == '-' || s.byte(p) == '+') {
+        neg = s.byte(p) == '-'
+        p += 1
+    }
+    let digits: Vec<u8> = []
+    let exp = 0i32
+    while p < n && s.byte(p) >= '0' && s.byte(p) <= '9' {
+        digits.push(s.byte(p))
+        p += 1
+    }
+    if p < n && s.byte(p) == '.' {
+        p += 1
+        while p < n && s.byte(p) >= '0' && s.byte(p) <= '9' {
+            digits.push(s.byte(p))
+            exp -= 1
+            p += 1
+        }
+    }
+    if p < n && (s.byte(p) | 32) == 'e' {
+        p += 1
+        let exp_neg = false
+        if p < n && (s.byte(p) == '-' || s.byte(p) == '+') {
+            exp_neg = s.byte(p) == '-'
+            p += 1
+        }
+        let v = 0i32
+        while p < n && s.byte(p) >= '0' && s.byte(p) <= '9' {
+            v = v * 10 + (s.byte(p) - '0').to_i32()
+            if v >= 1000000 { fail cx.range_error("exponent is too large") }
+            p += 1
+        }
+        exp += if exp_neg { -v } else { v }
+    }
+    while p < n && is_c_space(s.byte(p)) { p += 1 }
+    if p < n { return IntlMV { kind: INTL_MV_NAN } }
+    digits = strip_leading_zeros(move digits)
+    if digits.len() == 0 { return IntlMV { negative: neg } }
+    while digits.len() > 1 && digits[digits.len() - 1] == '0' {
+        digits.truncate(digits.len() - 1)
+        exp += 1
+    }
+    IntlMV { negative: neg, digits: move digits, exponent: exp }
+}
+fn strip_leading_zeros(move d: Vec<u8>) -> Vec<u8> {
+    let i: u64 = 0
+    while i < d.len() && d[i] == '0' { i += 1 }
+    if i == 0 { d } else { d.slice(i, d.len()) }
+}
+/// ToIntlMathematicalValue.
+pub fn intl_mv_init_from_value(mut cx: quickjs.Rt, val: quickjs.Val) -> IntlMV needs { quickjs.Host } fails { quickjs.Throw } {
+    let prim = quickjs.js_to_primitive(mut cx, val, quickjs.HINT_NUMBER)?
+    if prim.is_bigint() {
+        let s = js_to_cstring(mut cx, prim)?
+        return intl_mv_parse(mut cx, s)?
+    }
+    if prim.is_str() {
+        let s = js_to_cstring(mut cx, prim)?
+        if s == "NaN" { return IntlMV { kind: INTL_MV_NAN } }
+        if s == "Infinity" { return IntlMV { kind: INTL_MV_INFINITY } }
+        if s == "-Infinity" { return IntlMV { kind: INTL_MV_INFINITY, negative: true } }
+        return intl_mv_parse(mut cx, s)?
+    }
+    intl_mv_from_f64(mut cx, quickjs.js_to_float64(mut cx, prim)?)?
+}
+pub fn intl_mv_from_f64(mut cx: quickjs.Rt, d: f64) -> IntlMV fails { quickjs.Throw } {
+    if d != d { return IntlMV { kind: INTL_MV_NAN } }
+    if d == std.f64.INFINITY || d == -std.f64.INFINITY { return IntlMV { kind: INTL_MV_INFINITY, negative: d < 0.0 } }
+    if d == 0.0 { return IntlMV { negative: d.to_bits() != 0 } }
+    let s = quickjs.js_dtoa(d, 10, 0, quickjs.JS_DTOA_FORMAT_FREE).to_str() ?? ""
+    intl_mv_parse(mut cx, s)?
+}
+
+/// Quotient and remainder of `rem * 10 + digit` by `m`, for `rem < m`. The product can be too large
+/// for an i64.
+fn next_digit(rem: i64, digit: u8, m: i64) -> (i64, i64) {
+    if m < std.i64.MAX / 20 {
+        let x = rem * 10 + (digit - '0').to_i64()
+        return (x / m, x % m)
+    }
+    let q: i64 = 0
+    let r: u64 = 0
+    for i in 0..11 {
+        r += if i < 10 { rem.to_u64() } else { (digit - '0').to_u64() }
+        if r >= m.to_u64() {
+            r -= m.to_u64()
+            q += 1
+        }
+    }
+    (q, r.to_i64())
+}
+/// The digits modulo `m`.
+fn intl_mv_mod_string(d: [u8], m: i64) -> i64 {
+    let rem: i64 = 0
+    for i in 0..d.len() { rem = next_digit(rem, d[i], m).1 }
+    rem
+}
+/// Adds `v1` to the digits. False when they need one more digit.
+fn intl_mv_add_small_inplace(mut d: Vec<u8>, v1: i64) -> bool {
+    let v = v1
+    let i = d.len()
+    while i > 0 && v > 0 {
+        i -= 1
+        let digit = d[i].to_i64() - '0' + v % 10
+        v /= 10
+        if digit >= 10 {
+            digit -= 10
+            if i == 0 { return false }
+            d[i - 1] += 1
+        }
+        d[i] = (digit + '0').to_u8()
+    }
+    i = d.len()
+    while i > 0 {
+        i -= 1
+        if d[i] > '9' {
+            if i == 0 { return false }
+            d[i] -= 10
+            d[i - 1] += 1
+        }
+    }
+    true
+}
+/// Subtracts `v1`, which is not more than the digits.
+fn intl_mv_sub_small_inplace(mut d: Vec<u8>, v1: i64) {
+    let v = v1
+    let i = d.len()
+    while i > 0 && v > 0 {
+        i -= 1
+        let digit = d[i].to_i64() - '0' - v % 10
+        v /= 10
+        if digit < 0 {
+            digit += 10
+            if i == 0 { return }
+            d[i - 1] -= 1
+        }
+        d[i] = (digit + '0').to_u8()
+    }
+    i = d.len()
+    while i > 0 {
+        i -= 1
+        if d[i] < '0' {
+            if i == 0 { return }
+            d[i] += 10
+            d[i - 1] -= 1
+        }
+    }
+}
+/// Parity of the last quotient digit of the digits divided by `divisor`.
+fn string_quotient_parity(d: [u8], divisor: i64) -> bool {
+    let rem: i64 = 0
+    let odd = false
+    for i in 0..d.len() {
+        let r = next_digit(rem, d[i], divisor)
+        odd = r.0 % 2 == 1
+        rem = r.1
+    }
+    odd
+}
+/// Whether a value with a nonzero remainder is rounded away from zero. `cmp`: the remainder is
+/// below (-1), at (0) or above (1) the middle; `odd`: parity of the quotient.
+fn nf_round_up(mode: i32, positive: bool, cmp: i32, odd: bool) -> bool {
+    if mode == NF_ROUNDINGMODE_CEIL { return positive }
+    if mode == NF_ROUNDINGMODE_FLOOR { return !positive }
+    if mode == NF_ROUNDINGMODE_EXPAND { return true }
+    if mode == NF_ROUNDINGMODE_TRUNC { return false }
+    if cmp != 0 { return cmp > 0 }
+    if mode == NF_ROUNDINGMODE_HALFCEIL { return positive }
+    if mode == NF_ROUNDINGMODE_HALFFLOOR { return !positive }
+    if mode == NF_ROUNDINGMODE_HALFTRUNC { return false }
+    if mode == NF_ROUNDINGMODE_HALFEVEN { return odd }
+    true
+}
+fn is_all_zero(d: [u8], from: u64) -> bool {
+    for i in from..d.len() { if d[i] != '0' { return false } }
+    true
+}
+/// The first `n` digits of `d`, rounded.
+fn round_to_prefix(d: Vec<u8>, n: u64, mode: i32, positive: bool) -> Vec<u8> {
+    let r = d.slice(0, n)
+    let up = false
+    if !is_all_zero(d, n) {
+        let cmp = if d[n] > '5' { 1i32 } else if d[n] < '5' { -1 } else if is_all_zero(d, n + 1) { 0 } else { 1 }
+        up = nf_round_up(mode, positive, cmp, n > 0 && d[n - 1] % 2 == 1)
+    }
+    if !up { return if n == 0 { ['0'] } else { r } }
+    let j = n
+    while j > 0 {
+        j -= 1
+        if r[j] != '9' {
+            r[j] += 1
+            return r
+        }
+        r[j] = '0'
+    }
+    let t: Vec<u8> = ['1']
+    for k in 0..n { t.push(r[k]) }
+    t
+}
+/// Rounds the digits to a multiple of `m`.
+fn round_to_multiple(mut d: Vec<u8>, m: i64, mode: i32, positive: bool) {
+    let rem = intl_mv_mod_string(d, m)
+    if rem == 0 { return }
+    let cmp = if rem > m / 2 { 1i32 } else if rem == m / 2 && m % 2 == 0 { 0 } else { -1 }
+    if nf_round_up(mode, positive, cmp, string_quotient_parity(d, m)) {
+        if !intl_mv_add_small_inplace(mut d, m - rem) {
+            let n = d.len()
+            d = ['1']
+            for _ in 0..n { d.push('0') }
+        }
+    } else {
+        intl_mv_sub_small_inplace(mut d, rem)
+    }
+}
+
+/// Rounds to fraction digits.
+pub fn intl_mv_round_fraction(mut mv: IntlMV, max_fd: i32, min_fd: i32, rounding_increment: i32, rounding_mode: i32) {
+    if mv.kind != INTL_MV_NORMAL { return }
+    if mv.is_zero() {
+        mv.exponent = -max_fd
+        return
+    }
+    let positive = !mv.negative
+    let scale = mv.exponent + max_fd
+    let k = 0i32
+    let d = mv.digits.clone()
+    if scale >= 0 {
+        for _ in 0..scale { d.push('0') }
+    } else {
+        k = -scale
+    }
+    let m = rounding_increment.to_i64()
+    for _ in 0..k {
+        if m > std.i64.MAX / 10 {
+            if rounding_increment > 1 || d.len().to_i32() < k {
+                mv.digits = ['0']
+                mv.exponent = -max_fd
+                return
+            }
+            let up_or_down = round_to_prefix(d, d.len() - k.to_u64(), rounding_mode, positive)
+            mv.digits = move up_or_down
+            mv.exponent = if mv.is_zero() { 0 } else { -max_fd }
+            return
+        }
+        m *= 10
+    }
+    round_to_multiple(mut d, m, rounding_mode, positive)
+    d = strip_leading_zeros(move d)
+    mv.exponent = -max_fd
+    if d.len() == 0 {
+        mv.digits = ['0']
+        return
+    }
+    d.truncate(if d.len().to_i32() > k { d.len() - k.to_u64() } else { 0 })
+    if max_fd < min_fd {
+        for _ in 0..min_fd - max_fd { d.push('0') }
+        mv.exponent = -min_fd
+    }
+    mv.digits = move d
+}
+/// Rounds to significant digits.
+pub fn intl_mv_round_significant(mut mv: IntlMV, max_sd: i32, min_sd: i32, rounding_mode: i32) {
+    if mv.kind != INTL_MV_NORMAL { return }
+    if mv.is_zero() && min_sd > 1 { mv.exponent = 0 }
+    let drop = mv.count() - max_sd
+    if !mv.is_zero() && drop > 0 {
+        let positive = !mv.negative
+        let m: i64 = 1
+        let big_drop = false
+        for _ in 0..drop {
+            if m > std.i64.MAX / 10 {
+                big_drop = true
+                break
+            }
+            m *= 10
+        }
+        if big_drop {
+            let r = round_to_prefix(mv.digits, max_sd.to_u64(), rounding_mode, positive)
+            mv.digits = move r
+        } else {
+            let d = mv.digits.clone()
+            round_to_multiple(mut d, m, rounding_mode, positive)
+            d = strip_leading_zeros(move d)
+            if d.len() == 0 {
+                mv.digits = ['0']
+                mv.exponent = 0
+                return
+            }
+            d.truncate(if d.len().to_i32() > drop { d.len() - drop.to_u64() } else { 0 })
+            mv.digits = move d
+        }
+        mv.exponent += drop
+        // a carry can add one digit
+        while mv.count() > max_sd && mv.digits[mv.digits.len() - 1] == '0' {
+            mv.digits.truncate(mv.digits.len() - 1)
+            mv.exponent += 1
+        }
+    }
+    while mv.count() < min_sd {
+        mv.digits.push('0')
+        mv.exponent -= 1
+    }
+}
+
+/// The state of a NumberFormat. In `obj.vals`: the locale, currency and unit, then the integers
+/// in this order.
+pub struct NumberFormatData {
+    pub locale: str = "en-US"
+    pub currency: Option<str> = .None
+    pub unit: Option<str> = .None
+    pub numbering_system: i32 = NS_LATN
+    pub style: i32 = NF_STYLE_DECIMAL
+    pub currency_display: i32 = NF_CURRENCYDISPLAY_SYMBOL
+    pub currency_sign: i32 = NF_CURRENCYSIGN_STANDARD
+    pub unit_display: i32 = NF_UNITDISPLAY_SHORT
+    pub minimum_integer_digits: i32 = 1
+    pub minimum_fraction_digits: i32 = 0
+    pub maximum_fraction_digits: i32 = 3
+    pub minimum_significant_digits: i32 = 1
+    pub maximum_significant_digits: i32 = 21
+    pub has_significant_digits: i32 = 0
+    pub use_grouping: i32 = NF_GROUPING_AUTO
+    pub notation: i32 = NF_NOTATION_STANDARD
+    pub compact_display: i32 = NF_COMPACT_UNSET
+    pub sign_display: i32 = NF_SIGNDISPLAY_AUTO
+    pub rounding_mode: i32 = NF_ROUNDINGMODE_HALFEXPAND
+    pub rounding_priority: i32 = NF_ROUNDINGPRIORITY_AUTO
+    pub rounding_increment: i32 = 1
+    pub trailing_zero_display: i32 = NF_TRAILINGZERO_AUTO
+}
+fn NumberFormatData.duplicate(s: NumberFormatData) -> NumberFormatData {
+    NumberFormatData {
+        locale: s.locale.clone(),
+        currency: s.currency.clone(),
+        unit: s.unit.clone(),
+        numbering_system: s.numbering_system,
+        style: s.style,
+        currency_display: s.currency_display,
+        currency_sign: s.currency_sign,
+        unit_display: s.unit_display,
+        minimum_integer_digits: s.minimum_integer_digits,
+        minimum_fraction_digits: s.minimum_fraction_digits,
+        maximum_fraction_digits: s.maximum_fraction_digits,
+        minimum_significant_digits: s.minimum_significant_digits,
+        maximum_significant_digits: s.maximum_significant_digits,
+        has_significant_digits: s.has_significant_digits,
+        use_grouping: s.use_grouping,
+        notation: s.notation,
+        compact_display: s.compact_display,
+        sign_display: s.sign_display,
+        rounding_mode: s.rounding_mode,
+        rounding_priority: s.rounding_priority,
+        rounding_increment: s.rounding_increment,
+        trailing_zero_display: s.trailing_zero_display,
+    }
+}
+pub fn nf_load(mut cx: quickjs.Rt, h: u32) -> NumberFormatData {
+    NumberFormatData {
+        locale: state_str(mut cx, h, 0),
+        currency: state_opt_str(mut cx, h, 1),
+        unit: state_opt_str(mut cx, h, 2),
+        numbering_system: state_int(cx, h, 3),
+        style: state_int(cx, h, 4),
+        currency_display: state_int(cx, h, 5),
+        currency_sign: state_int(cx, h, 6),
+        unit_display: state_int(cx, h, 7),
+        minimum_integer_digits: state_int(cx, h, 8),
+        minimum_fraction_digits: state_int(cx, h, 9),
+        maximum_fraction_digits: state_int(cx, h, 10),
+        minimum_significant_digits: state_int(cx, h, 11),
+        maximum_significant_digits: state_int(cx, h, 12),
+        has_significant_digits: state_int(cx, h, 13),
+        use_grouping: state_int(cx, h, 14),
+        notation: state_int(cx, h, 15),
+        compact_display: state_int(cx, h, 16),
+        sign_display: state_int(cx, h, 17),
+        rounding_mode: state_int(cx, h, 18),
+        rounding_priority: state_int(cx, h, 19),
+        rounding_increment: state_int(cx, h, 20),
+        trailing_zero_display: state_int(cx, h, 21),
+    }
+}
+pub fn nf_store(mut cx: quickjs.Rt, h: u32, s: NumberFormatData) {
+    let l = cx.str(s.locale)
+    cx.objs[h].vals = [l]
+    let c = opt_str_val(mut cx, s.currency)
+    cx.objs[h].vals.push(c)
+    let u = opt_str_val(mut cx, s.unit)
+    cx.objs[h].vals.push(u)
+    for v in [s.numbering_system, s.style, s.currency_display, s.currency_sign, s.unit_display, s.minimum_integer_digits, s.minimum_fraction_digits, s.maximum_fraction_digits, s.minimum_significant_digits, s.maximum_significant_digits, s.has_significant_digits, s.use_grouping, s.notation, s.compact_display, s.sign_display, s.rounding_mode, s.rounding_priority, s.rounding_increment, s.trailing_zero_display] { cx.objs[h].vals.push(quickjs.mk_int(v)) }
+}
+
+/// UnwrapNumberFormat: the object, or the one its fallback symbol refers to.
+fn js_numberformat_unwrap(mut cx: quickjs.Rt, this: quickjs.Val) -> u32 needs { quickjs.Host } fails { quickjs.Throw } {
+    if !this.is_obj() { fail cx.type_error("NumberFormat object expected") }
+    if js_get_opaque(cx, this, CL_INTL_NUMBERFORMAT) is .Some(h) { return h }
+    if !quickjs.js_ordinary_is_instance_of(mut cx, this, js_get_context_value(cx, JS_INTL_CTOR_NUMBERFORMAT))? {
+        fail cx.type_error("NumberFormat object expected")
+    }
+    let atom = quickjs.js_value_to_atom(mut cx, js_get_context_value(cx, JS_INTL_FALLBACK_SYMBOL))?
+    let v = quickjs.js_get_property(mut cx, this, atom)?
+    let _ = cx.keep(v)
+    js_get_opaque2(mut cx, v, CL_INTL_NUMBERFORMAT)?
+}
+
+fn js_numberformat_constructor(mut cx: quickjs.Rt, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let is_new = !args.nt.is_undef()
+    let new_target = if is_new { args.nt } else { args.func }
+    let s = NumberFormatData {}
+    let has_numbering_system_option = false
+    let canonical = js_canonicalize_locale_list_first(mut cx, cx.arg(args, 0))?
+    if canonical is .Some(c) {
+        if js_intl_locale_get_numbering_system(c) is .Some(n) { s.numbering_system = js_intl_string_to_numbering_system(n) }
+        s.locale = js_intl_strip_unicode_extensions(c)
+    }
+    if !cx.arg(args, 1).is_undef() {
+        let options = quickjs.js_to_object(mut cx, cx.arg(args, 1))?
+        let _ = cx.keep(options)
+        let _ = js_intl_get_string_option(mut cx, options, "localeMatcher", INTL_LOCALEMATCHER_NAMES, INTL_LOCALEMATCHER_BESTFIT)?
+        let ns_val = quickjs.js_get_property_str(mut cx, options, "numberingSystem")?
+        if !ns_val.is_undef() {
+            let ns = js_to_cstring(mut cx, ns_val)?
+            if !is_valid_type(ns) { fail cx.range_error("invalid numberingSystem option") }
+            let n = js_intl_string_to_numbering_system(ns)
+            if n != NS_UNKNOWN {
+                has_numbering_system_option = true
+                s.numbering_system = n
+            }
+        }
+        s.style = js_intl_get_string_option(mut cx, options, "style", NF_STYLE_NAMES, NF_STYLE_DECIMAL)?
+        let currency_val = quickjs.js_get_property_str(mut cx, options, "currency")?
+        if !currency_val.is_undef() {
+            let v = quickjs.js_to_string(mut cx, currency_val)?
+            let c = cx.text(v)
+            if c.len() != 3 || !all_alpha(c) { fail cx.range_error("invalid currency code") }
+            s.currency = .Some(ascii_upper(c))
+        }
+        s.currency_display = js_intl_get_string_option(mut cx, options, "currencyDisplay", NF_CURRENCYDISPLAY_NAMES, NF_CURRENCYDISPLAY_SYMBOL)?
+        s.currency_sign = js_intl_get_string_option(mut cx, options, "currencySign", NF_CURRENCYSIGN_NAMES, NF_CURRENCYSIGN_STANDARD)?
+        if s.style == NF_STYLE_CURRENCY && s.currency.is_none() { fail cx.type_error("currency option is required when style is currency") }
+        if s.style != NF_STYLE_CURRENCY { s.currency = .None }
+        let unit_val = quickjs.js_get_property_str(mut cx, options, "unit")?
+        if !unit_val.is_undef() { s.unit = .Some(js_to_cstring(mut cx, unit_val)?) }
+        if s.style == NF_STYLE_UNIT && s.unit.is_none() { fail cx.type_error("unit option is required when style is unit") }
+        if s.unit is .Some(u) { if !is_well_formed_unit_identifier(u) { fail cx.range_error("invalid unit identifier") } }
+        s.unit_display = js_intl_get_string_option(mut cx, options, "unitDisplay", NF_UNITDISPLAY_NAMES, NF_UNITDISPLAY_SHORT)?
+        s.notation = js_intl_get_string_option(mut cx, options, "notation", NF_NOTATION_NAMES, NF_NOTATION_STANDARD)?
+        if s.style == NF_STYLE_CURRENCY {
+            if s.notation == NF_NOTATION_STANDARD {
+                let digits = js_intl_get_currency_digits(s.currency ?? "")
+                s.minimum_fraction_digits = digits
+                s.maximum_fraction_digits = digits
+            } else if s.notation == NF_NOTATION_COMPACT {
+                s.maximum_fraction_digits = 0
+            }
+        } else if s.style == NF_STYLE_PERCENT {
+            s.maximum_fraction_digits = 0
+        }
+        nf_read_digit_options(mut cx, mut s, options)?
+        s.compact_display = js_intl_get_string_option(mut cx, options, "compactDisplay", NF_COMPACT_NAMES, NF_COMPACT_UNSET)?
+        let fallback = if s.notation == NF_NOTATION_COMPACT { NF_GROUPING_MIN2 } else { NF_GROUPING_AUTO }
+        let v = quickjs.js_get_property_str(mut cx, options, "useGrouping")?
+        if v.is_undef() {
+            s.use_grouping = fallback
+        } else if v.is_bool() && quickjs.js_to_bool(cx, v) {
+            s.use_grouping = NF_GROUPING_ALWAYS
+        } else if !quickjs.js_to_bool(cx, v) {
+            s.use_grouping = NF_GROUPING_FALSE_BOOL
+        } else {
+            s.use_grouping = match js_to_cstring(mut cx, v)? {
+                "true" | "false" => fallback,
+                "min2" => NF_GROUPING_MIN2,
+                "auto" => NF_GROUPING_AUTO,
+                "always" => NF_GROUPING_ALWAYS,
+                _ => { fail cx.range_error("invalid useGrouping option") },
+            }
+        }
+        s.sign_display = js_intl_get_string_option(mut cx, options, "signDisplay", NF_SIGNDISPLAY_NAMES, NF_SIGNDISPLAY_AUTO)?
+    }
+    if s.notation == NF_NOTATION_COMPACT && s.compact_display == NF_COMPACT_UNSET { s.compact_display = NF_COMPACT_SHORT }
+    s.locale = locale_with_nu(s.locale, canonical, has_numbering_system_option, s.numbering_system)
+    let obj = quickjs.js_create_from_constructor(mut cx, new_target, CL_INTL_NUMBERFORMAT)?
+    let _ = cx.keep(obj)
+    nf_store(mut cx, obj.payload(), s)
+    if !is_new && quickjs.js_ordinary_is_instance_of(mut cx, this, js_get_context_value(cx, JS_INTL_CTOR_NUMBERFORMAT))? {
+        let atom = quickjs.js_value_to_atom(mut cx, js_get_context_value(cx, JS_INTL_FALLBACK_SYMBOL))?
+        if (try quickjs.js_define_property_value(mut cx, this, atom, obj, 0)).is_err() { let _ = cx.take_exc() }
+        return this
+    }
+    obj
+}
+/// SetNumberFormatDigitOptions; the fraction digits of `s` are the defaults.
+fn nf_read_digit_options(mut cx: quickjs.Rt, mut s: NumberFormatData, options: quickjs.Val) needs { quickjs.Host } fails { quickjs.Throw } {
+    let default_mnfd = s.minimum_fraction_digits
+    let default_mxfd = s.maximum_fraction_digits
+    if js_intl_get_number_option(mut cx, options, "minimumIntegerDigits", 1, 21)? is .Some(v) { s.minimum_integer_digits = v }
+    let mnfd = js_intl_get_number_option(mut cx, options, "minimumFractionDigits", 0, 100)?
+    let mxfd = js_intl_get_number_option(mut cx, options, "maximumFractionDigits", 0, 100)?
+    if mnfd is .Some(v) { s.minimum_fraction_digits = v }
+    if mxfd is .Some(v) { s.maximum_fraction_digits = v }
+    if mnfd.is_none() && mxfd is .Some(v) { s.minimum_fraction_digits = std.num.min(v, default_mnfd) }
+    if mxfd.is_none() && mnfd is .Some(v) { s.maximum_fraction_digits = std.num.max(v, default_mxfd) }
+    let mnsd = js_intl_get_number_option(mut cx, options, "minimumSignificantDigits", 1, 21)?
+    let mxsd = js_intl_get_number_option(mut cx, options, "maximumSignificantDigits", 1, 21)?
+    if mnsd.is_some() || mxsd.is_some() {
+        s.has_significant_digits = 1
+        s.minimum_significant_digits = mnsd ?? 1
+        s.maximum_significant_digits = mxsd ?? 21
+        if s.maximum_significant_digits < s.minimum_significant_digits { fail cx.range_error("maximumSignificantDigits must be >= minimumSignificantDigits") }
+    }
+    if js_intl_get_number_option(mut cx, options, "roundingIncrement", 1, 5000)? is .Some(v) {
+        let valid = false
+        for x in [1i32, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000] { if x == v { valid = true } }
+        if !valid { fail cx.range_error("roundingIncrement out of range") }
+        s.rounding_increment = v
+    }
+    s.rounding_mode = js_intl_get_string_option(mut cx, options, "roundingMode", NF_ROUNDINGMODE_NAMES, NF_ROUNDINGMODE_HALFEXPAND)?
+    s.rounding_priority = js_intl_get_string_option(mut cx, options, "roundingPriority", NF_ROUNDINGPRIORITY_NAMES, NF_ROUNDINGPRIORITY_AUTO)?
+    if s.rounding_increment > 1 {
+        if s.rounding_priority != NF_ROUNDINGPRIORITY_AUTO { fail cx.type_error("roundingIncrement cannot be used with morePrecision or lessPrecision") }
+        if s.has_significant_digits != 0 { fail cx.type_error("roundingIncrement cannot be used with significant digits") }
+        if s.maximum_fraction_digits != s.minimum_fraction_digits { fail cx.range_error("maximumFractionDigits must equal minimumFractionDigits when roundingIncrement is used") }
+    }
+    s.trailing_zero_display = js_intl_get_string_option(mut cx, options, "trailingZeroDisplay", NF_TRAILINGZERO_NAMES, NF_TRAILINGZERO_AUTO)?
+    if s.notation == NF_NOTATION_COMPACT && s.rounding_priority == NF_ROUNDINGPRIORITY_AUTO && s.has_significant_digits == 0 && mnfd.is_none() && mxfd.is_none() {
+        s.minimum_fraction_digits = 0
+        s.maximum_fraction_digits = 0
+        s.minimum_significant_digits = 1
+        s.maximum_significant_digits = 2
+        s.rounding_priority = NF_ROUNDINGPRIORITY_MOREPRECISION
+    }
+}
+
+struct UnitPatternEntry {
+    locale: str
+    unit: str
+    /// Short, short singular, narrow, narrow singular, long, long singular; "": none.
+    patterns: [str; 6]
+}
+const UNIT_PATTERNS: [UnitPatternEntry; 28] = [
+    UnitPatternEntry { locale: "en", unit: "percent", patterns: ["{number}%", "", "{number}%", "", "{number} percent", ""] },
+    UnitPatternEntry { locale: "en", unit: "kilometer-per-hour", patterns: ["{number} km/h", "", "{number}km/h", "", "{number} kilometers per hour", ""] },
+    UnitPatternEntry { locale: "en", unit: "day", patterns: ["{number} days", "{number} day", "{number}d", "", "{number} days", "{number} day"] },
+    UnitPatternEntry { locale: "en", unit: "hour", patterns: ["{number} hr", "", "{number}h", "", "{number} hours", "{number} hour"] },
+    UnitPatternEntry { locale: "en", unit: "minute", patterns: ["{number} min", "", "{number}m", "", "{number} minutes", "{number} minute"] },
+    UnitPatternEntry { locale: "en", unit: "second", patterns: ["{number} sec", "", "{number}s", "", "{number} seconds", "{number} second"] },
+    UnitPatternEntry { locale: "en", unit: "week", patterns: ["{number} wks", "{number} wk", "{number}w", "", "{number} weeks", "{number} week"] },
+    UnitPatternEntry { locale: "en", unit: "month", patterns: ["{number} mths", "{number} mth", "{number}m", "", "{number} months", "{number} month"] },
+    UnitPatternEntry { locale: "en", unit: "year", patterns: ["{number} yrs", "{number} yr", "{number}y", "", "{number} years", "{number} year"] },
+    UnitPatternEntry { locale: "en-GB", unit: "hour", patterns: ["{number} hr", "", "{number}h", "", "{number} hours", "{number} hour"] },
+    UnitPatternEntry { locale: "en-GB", unit: "minute", patterns: ["{number} mins", "{number} min", "{number}m", "", "{number} minutes", "{number} minute"] },
+    UnitPatternEntry { locale: "en-GB", unit: "second", patterns: ["{number} secs", "{number} sec", "{number}s", "", "{number} seconds", "{number} second"] },
+    UnitPatternEntry { locale: "de", unit: "kilometer-per-hour", patterns: ["{number} km/h", "", "{number} km/h", "", "{number} Kilometer pro Stunde", ""] },
+    UnitPatternEntry { locale: "de", unit: "hour", patterns: ["{number} Std.", "", "{number}h", "", "{number} Stunden", "{number} Stunde"] },
+    UnitPatternEntry { locale: "de", unit: "minute", patterns: ["{number} Min.", "", "{number} Min.", "", "{number} Minuten", "{number} Minute"] },
+    UnitPatternEntry { locale: "de", unit: "second", patterns: ["{number} Sek.", "", "{number} Sek.", "", "{number} Sekunden", "{number} Sekunde"] },
+    UnitPatternEntry { locale: "ja", unit: "kilometer-per-hour", patterns: ["{number} km/h", "", "{number}km/h", "", "時速 {number} キロメートル", ""] },
+    UnitPatternEntry { locale: "ja", unit: "hour", patterns: ["{number} 時間", "", "{number}h", "", "{number} 時間", ""] },
+    UnitPatternEntry { locale: "ja", unit: "minute", patterns: ["{number} 分", "", "{number}m", "", "{number} 分", ""] },
+    UnitPatternEntry { locale: "ja", unit: "second", patterns: ["{number} 秒", "", "{number}s", "", "{number} 秒", ""] },
+    UnitPatternEntry { locale: "ko", unit: "kilometer-per-hour", patterns: ["{number}km/h", "", "{number}km/h", "", "시속 {number}킬로미터", ""] },
+    UnitPatternEntry { locale: "zh", unit: "kilometer-per-hour", patterns: ["{number} 公里/小時", "", "{number}公里/小時", "", "每小時 {number} 公里", ""] },
+    UnitPatternEntry { locale: "zh", unit: "hour", patterns: ["{number}小时", "", "{number}h", "", "{number}小时", ""] },
+    UnitPatternEntry { locale: "zh", unit: "minute", patterns: ["{number}分钟", "", "{number}m", "", "{number}分钟", ""] },
+    UnitPatternEntry { locale: "zh", unit: "second", patterns: ["{number}秒", "", "{number}s", "", "{number}秒", ""] },
+    UnitPatternEntry { locale: "zh-Hant", unit: "hour", patterns: ["{number} 小時", "", "{number}h", "", "{number} 小時", ""] },
+    UnitPatternEntry { locale: "zh-Hant", unit: "minute", patterns: ["{number} 分鐘", "", "{number}m", "", "{number} 分鐘", ""] },
+    UnitPatternEntry { locale: "zh-Hant", unit: "second", patterns: ["{number} 秒", "", "{number}s", "", "{number} 秒", ""] },
+]
+/// The value is 1, with any number of fraction zeros.
+fn unit_value_is_one(mv: IntlMV) -> bool {
+    mv.digits.len() > 0 && mv.digits[0] == '1' && is_all_zero(mv.digits, 1) && mv.exponent + mv.count() == 1
+}
+fn find_unit_pattern(locale: str, unit: str) -> Option<u64> {
+    for i in 0..UNIT_PATTERNS.len() { if UNIT_PATTERNS[i].locale == locale && UNIT_PATTERNS[i].unit == unit { return .Some(i) } }
+    for i in 0..UNIT_PATTERNS.len() {
+        let n = UNIT_PATTERNS[i].locale.len()
+        if UNIT_PATTERNS[i].unit == unit && locale.starts_with(UNIT_PATTERNS[i].locale) && (locale.len() == n || locale.byte(n) == '-') { return .Some(i) }
+    }
+    .None
+}
+fn get_unit_pattern(i: u64, unit_display: i32, is_one: bool) -> str {
+    let k: u64 = if unit_display == NF_UNITDISPLAY_NARROW { 2 } else if unit_display == NF_UNITDISPLAY_LONG { 4 } else { 0 }
+    if is_one && UNIT_PATTERNS[i].patterns[k + 1] != "" { k += 1 }
+    UNIT_PATTERNS[i].patterns[k].clone()
+}
+
+/// The text with its ASCII digits in numbering system `ns`.
+pub fn nf_finish_with_digits(s: str, ns: i32) -> str {
+    if ns == NS_LATN { return s.clone() }
+    let b = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= '0' && c <= '9' { nf_put_digit(mut b, ns, (c - '0').to_i32()) } else { b.push_byte(c) }
+    }
+    b.to_str() ?? ""
+}
+/// Formatted text, and its parts when they are wanted.
+struct NfOut {
+    s: str = ""
+    want: bool = false
+    types: Vec<str> = []
+    values: Vec<str> = []
+}
+fn nf_add_part(mut out: NfOut, type: str, value: view str) {
+    if !out.want { return }
+    out.types.push(type.clone())
+    out.values.push(value.to_owned())
+}
+/// Appends text that is a part.
+fn nf_put(mut out: NfOut, type: str, value: view str) {
+    out.s.push(value)
+    nf_add_part(mut out, type, value)
+}
+/// Appends the digits in groups. C has room for 20 groups and drops the last digits of a longer number.
+fn add_grouping(mut out: NfOut, digits: str, group_sep: str, min2: bool, group_size1: i32, group_size2: i32) {
+    let gs1: u64 = if group_size1 > 0 { group_size1.to_u64() } else { 3 }
+    let gs2: u64 = if group_size2 > 0 { group_size2.to_u64() } else { gs1 }
+    let remaining = digits.len()
+    let groups: Vec<u64> = []
+    while remaining > 0 && groups.len() < 20 {
+        let g = std.num.min(remaining, if groups.len() == 0 { gs1 } else { gs2 })
+        groups.push(g)
+        remaining -= g
+    }
+    let n = groups.len()
+    if n == 0 || min2 && n == 2 && groups[1] < 2 {
+        nf_put(mut out, "integer", digits)
+        return
+    }
+    let i: u64 = 0
+    let gi = n
+    while gi > 0 {
+        gi -= 1
+        if gi < n - 1 { nf_put(mut out, "group", group_sep) }
+        nf_put(mut out, "integer", digits[i..i + groups[gi]])
+        i += groups[gi]
+    }
+}
+fn digits_str(d: [u8]) -> str { std.text.from_utf8_slice(d) ?? "" }
+fn put_zeros(mut b: std.bytes.Bytes, n: i32) { for _ in 0..n { b.push_byte('0') } }
+
+fn intl_mv_format_standard(mut out: NfOut, mv: IntlMV, s: NumberFormatData, ld: u32, strip_trailing_zeros: bool) {
+    let is_negative = mv.negative
+    let is_zero = mv.is_zero()
+    let int = std.bytes.Bytes.new()
+    let frac: Vec<u8> = []
+    let int_part = mv.count() + mv.exponent
+    let int_len = if mv.exponent >= 0 || int_part > 0 { int_part } else { 1 }
+    put_zeros(mut int, s.minimum_integer_digits - int_len)
+    if mv.exponent >= 0 {
+        int.push_bytes(mv.digits)
+        put_zeros(mut int, mv.exponent)
+    } else if int_part > 0 {
+        let n = int_part.to_u64()
+        int.push_bytes(mv.digits.view_of()[0..n])
+        frac = mv.digits.slice(n, mv.digits.len())
+    } else {
+        int.push_byte('0')
+        for _ in 0..-int_part { frac.push('0') }
+        for c in mv.digits { frac.push(c) }
+    }
+    // the fraction zeros that minimumSignificantDigits does not need
+    if s.rounding_priority == NF_ROUNDINGPRIORITY_AUTO && s.has_significant_digits != 0 {
+        let allowed = mv.count() - s.minimum_significant_digits
+        while allowed > 0 && frac.len() > 0 && frac[frac.len() - 1] == '0' {
+            frac.truncate(frac.len() - 1)
+            allowed -= 1
+        }
+    }
+    if strip_trailing_zeros {
+        while frac.len().to_i32() > s.minimum_fraction_digits && frac[frac.len() - 1] == '0' { frac.truncate(frac.len() - 1) }
+    }
+
+    let neg = is_negative
+    let plus = false
+    if s.sign_display == NF_SIGNDISPLAY_NEVER {
+        neg = false
+    } else if s.sign_display == NF_SIGNDISPLAY_NEGATIVE {
+        neg = is_negative && !is_zero
+    } else if s.sign_display == NF_SIGNDISPLAY_EXCEPTZERO {
+        neg = is_negative && !is_zero
+        plus = !is_negative && !is_zero
+    } else if s.sign_display == NF_SIGNDISPLAY_ALWAYS {
+        plus = !is_negative
+    }
+    if plus { nf_put(mut out, "plusSign", ld_plus(ld)) }
+    let pattern = if s.style == NF_STYLE_PERCENT {
+        if neg { ld_pct_neg(ld) } else { ld_pct_pos(ld) }
+    } else if s.style == NF_STYLE_CURRENCY && s.currency_sign == NF_CURRENCYSIGN_ACCOUNTING {
+        if neg { ld_acc_neg(ld) } else { ld_acc_pos(ld) }
+    } else if s.style == NF_STYLE_CURRENCY {
+        if neg { ld_cur_neg(ld) } else { ld_cur_pos(ld) }
+    } else if neg {
+        ld_dec_neg(ld)
+    } else {
+        ld_dec_pos(ld)
+    }
+    let int_str = digits_str(int.view_of())
+    let p: u64 = 0
+    while p < pattern.len() {
+        let q = p
+        while q < pattern.len() && pattern.byte(q) != '{' { q += 1 }
+        if q > p {
+            nf_put(mut out, "literal", pattern[p..q])
+            p = q
+            continue
+        }
+        while pattern.byte(q) != '}' { q += 1 }
+        q += 1
+        match pattern[p..q] {
+            "{number}" => {
+                if s.use_grouping != NF_GROUPING_FALSE_BOOL {
+                    add_grouping(mut out, int_str, ld_group(ld), s.use_grouping == NF_GROUPING_MIN2, ld_group_size1(ld), ld_group_size2(ld))
+                } else {
+                    nf_put(mut out, "integer", int_str)
+                }
+                if frac.len() > 0 {
+                    nf_put(mut out, "decimal", ld_decimal(ld))
+                    nf_put(mut out, "fraction", digits_str(frac))
+                }
+            },
+            "{plusSign}" => { if plus { nf_put(mut out, "plusSign", ld_plus(ld)) } },
+            "{minusSign}" => { if neg { nf_put(mut out, "minusSign", ld_minus(ld)) } },
+            "{percentSign}" => nf_put(mut out, "percentSign", ld_percent(ld)),
+            "{currency}" => {
+                if s.currency is .Some(c) {
+                    nf_put(mut out, "currency", if s.currency_display == NF_CURRENCYDISPLAY_CODE { c.clone() } else { js_intl_get_currency_symbol(c, s.locale) })
+                }
+            },
+            _ => {},
+        }
+        p = q
+    }
+    out.s = nf_finish_with_digits(out.s, s.numbering_system)
+}
+
+/// The sign of a value in scientific notation, or of NaN and infinity: 1 plus, -1 minus.
+fn nf_sign(s: NumberFormatData, is_negative: bool, is_zero: bool) -> i32 {
+    let sign = if is_negative { -1i32 } else { 1 }
+    if s.sign_display == NF_SIGNDISPLAY_NEVER { return 0 }
+    if s.sign_display == NF_SIGNDISPLAY_ALWAYS { return sign }
+    if s.sign_display == NF_SIGNDISPLAY_EXCEPTZERO { return if is_zero { 0 } else { sign } }
+    if s.sign_display == NF_SIGNDISPLAY_NEGATIVE && is_zero { return 0 }
+    if is_negative { -1 } else { 0 }
+}
+fn nf_put_sign(mut out: NfOut, sign: i32, ld: u32) {
+    if sign < 0 { nf_put(mut out, "minusSign", ld_minus(ld)) }
+    if sign > 0 { nf_put(mut out, "plusSign", ld_plus(ld)) }
+}
+/// The exponent of the notation, for a value with exponent `total_exp`.
+fn nf_shown_exponent(total_exp: i32, is_engineering: bool) -> i32 {
+    if !is_engineering { return total_exp }
+    if total_exp >= 0 { total_exp / 3 * 3 } else { (total_exp - 2) / 3 * 3 }
+}
+fn intl_mv_format_scientific(mut out: NfOut, mv: IntlMV, s: NumberFormatData, ld: u32, is_engineering: bool) {
+    let total_exp = mv.exponent + mv.count() - 1
+    let exp = nf_shown_exponent(total_exp, is_engineering)
+    let digits_before = (total_exp - exp + 1).to_u64()
+    nf_put_sign(mut out, nf_sign(s, mv.negative, mv.is_zero()), ld)
+    let int = mv.digits.clone()
+    while int.len() < digits_before { int.push('0') }
+    let frac = int.slice(digits_before, int.len())
+    int.truncate(digits_before)
+    nf_put(mut out, "integer", digits_str(int))
+    while frac.len().to_i32() > s.minimum_fraction_digits && frac[frac.len() - 1] == '0' { frac.truncate(frac.len() - 1) }
+    if frac.len() > 0 {
+        nf_put(mut out, "decimal", ld_decimal(ld))
+        nf_put(mut out, "fraction", digits_str(frac))
+    }
+    nf_put(mut out, "exponentSeparator", "E")
+    if exp < 0 {
+        nf_put(mut out, "exponentMinusSign", "-")
+        exp = -exp
+    }
+    nf_put(mut out, "exponentInteger", "$exp")
+    out.s = nf_finish_with_digits(out.s, s.numbering_system)
+}
+
+fn intl_mv_is_at_least_scale(mv: IntlMV, scale_exp: i32) -> bool {
+    let exp_diff = mv.exponent - scale_exp
+    exp_diff >= 0 || mv.count() >= 1 - exp_diff
+}
+fn intl_mv_format_compact(mut out: NfOut, mv: IntlMV, s: NumberFormatData, ld: u32) {
+    let pat = ""
+    let scale_exp = 0i32
+    let i = ld_num_compact(ld)
+    while i > 0 && pat == "" {
+        i -= 1
+        let e = ld_compact_exp(ld, i)
+        if intl_mv_is_at_least_scale(mv, e) {
+            scale_exp = e
+            pat = if s.compact_display == NF_COMPACT_LONG { ld_compact_long(ld, i) } else { ld_compact_short(ld, i) }
+        }
+    }
+    let scaled = mv.duplicate()
+    let s2 = s.duplicate()
+    if pat != "" {
+        scaled.exponent -= scale_exp
+        s2.style = NF_STYLE_DECIMAL
+        s2.currency = .None
+        s2.unit = .None
+        s2.maximum_fraction_digits = if scaled.count() + scaled.exponent == 1 { 1 } else { 0 }
+        s2.minimum_fraction_digits = 0
+        intl_mv_round_fraction(mut scaled, s2.maximum_fraction_digits, 0, 1, s.rounding_mode)
+    }
+    if pat == "" || scaled.is_zero() {
+        intl_mv_format_standard(mut out, mv, s, ld, true)
+        return
+    }
+    intl_mv_format_standard(mut out, scaled, s2, ld, true)
+    let p = str_find(pat, "{0}") ?? pat.len()
+    if p == pat.len() {
+        out.s = nf_finish_with_digits("$pat${out.s}", s.numbering_system)
+        return
+    }
+    let suffix = pat[p + 3..pat.len()].clone()
+    out.s = nf_finish_with_digits("${pat[0..p]}${out.s}$suffix", s.numbering_system)
+    let k: u64 = 0
+    while k < suffix.len() {
+        if suffix.byte(k) == ' ' {
+            nf_add_part(mut out, "literal", " ")
+            k += 1
+        } else if suffix.byte(k) == 0xc2 && suffix.byte(k + 1) == 0xa0 {
+            nf_add_part(mut out, "literal", "\u{a0}")
+            k += 2
+        } else {
+            break
+        }
+    }
+    if k < suffix.len() { nf_add_part(mut out, "compact", suffix[k..suffix.len()]) }
+}
+
+fn intl_mv_format_unit(mut out: NfOut, mv: IntlMV, s: NumberFormatData, ld: u32) {
+    let unit = s.unit ?? ""
+    let s2 = s.duplicate()
+    s2.style = NF_STYLE_DECIMAL
+    let .Some(e) = find_unit_pattern(s.locale, unit) else {
+        intl_mv_format_standard(mut out, mv, s2, ld, true)
+        nf_put(mut out, "literal", " ")
+        nf_put(mut out, "unit", unit)
+        return
+    }
+    let pattern = get_unit_pattern(e, s.unit_display, unit_value_is_one(mv))
+    let num_pos = str_find(pattern, "{number}") ?? 0
+    let prefix = pattern[0..num_pos].clone()
+    let suffix = pattern[num_pos + 8..pattern.len()].clone()
+    let n = prefix.len()
+    while n > 0 && prefix.byte(n - 1) == ' ' { n -= 1 }
+    if n > 0 { nf_add_part(mut out, "unit", prefix[0..n]) }
+    if n < prefix.len() { nf_add_part(mut out, "literal", prefix[n..prefix.len()]) }
+    intl_mv_format_standard(mut out, mv, s2, ld, true)
+    out.s = "$prefix${out.s}"
+    n = 0
+    while n < suffix.len() && suffix.byte(n) == ' ' { n += 1 }
+    if n > 0 { nf_put(mut out, "literal", suffix[0..n]) }
+    if n < suffix.len() { nf_put(mut out, "unit", suffix[n..suffix.len()]) }
+}
+
+/// Formats a value.
+fn nf_format_mv(mut out: NfOut, move mv: IntlMV, s: NumberFormatData) {
+    let ld = js_intl_find_locale_data(s.locale)
+    if mv.kind != INTL_MV_NORMAL {
+        nf_put_sign(mut out, nf_sign(s, mv.negative, mv.kind == INTL_MV_NAN && s.sign_display == NF_SIGNDISPLAY_EXCEPTZERO), ld)
+        if mv.kind == INTL_MV_NAN { nf_put(mut out, "nan", ld_nan(ld)) } else { nf_put(mut out, "infinity", ld_infinity(ld)) }
+        out.s = nf_finish_with_digits(out.s, s.numbering_system)
+        return
+    }
+    if s.style == NF_STYLE_PERCENT && !mv.is_zero() { mv.exponent += 2 }
+    let is_scientific = s.notation == NF_NOTATION_SCIENTIFIC || s.notation == NF_NOTATION_ENGINEERING
+    let strip_trailing_zeros = true
+    if s.rounding_priority == NF_ROUNDINGPRIORITY_AUTO && s.has_significant_digits != 0 {
+        strip_trailing_zeros = false
+        intl_mv_round_significant(mut mv, s.maximum_significant_digits, s.minimum_significant_digits, s.rounding_mode)
+    } else if s.rounding_priority != NF_ROUNDINGPRIORITY_AUTO {
+        let sig = mv.duplicate()
+        intl_mv_round_significant(mut sig, s.maximum_significant_digits, s.minimum_significant_digits, s.rounding_mode)
+        let rm_sig = sig.exponent + sig.count() - s.maximum_significant_digits
+        let fixed_is_more_precise = -s.maximum_fraction_digits < rm_sig
+        if fixed_is_more_precise == (s.rounding_priority == NF_ROUNDINGPRIORITY_MOREPRECISION) {
+            intl_mv_round_fraction(mut mv, s.maximum_fraction_digits, s.minimum_fraction_digits, s.rounding_increment, s.rounding_mode)
+        } else {
+            mv = move sig
+            strip_trailing_zeros = false
+        }
+    } else if !is_scientific {
+        intl_mv_round_fraction(mut mv, s.maximum_fraction_digits, s.minimum_fraction_digits, s.rounding_increment, s.rounding_mode)
+    }
+    if is_scientific {
+        let is_engineering = s.notation == NF_NOTATION_ENGINEERING
+        let total_exp = mv.exponent + mv.count() - 1
+        let digits_before = total_exp - nf_shown_exponent(total_exp, is_engineering) + 1
+        let desired = if s.has_significant_digits != 0 { s.maximum_significant_digits } else { digits_before + s.maximum_fraction_digits }
+        if desired > 0 && desired < 100 { intl_mv_round_significant(mut mv, desired, s.minimum_significant_digits, s.rounding_mode) }
+        intl_mv_format_scientific(mut out, mv, s, ld, is_engineering)
+    } else if s.notation == NF_NOTATION_COMPACT {
+        intl_mv_format_compact(mut out, mv, s, ld)
+    } else if s.style == NF_STYLE_UNIT && s.unit.is_some() {
+        intl_mv_format_unit(mut out, mv, s, ld)
+    } else {
+        intl_mv_format_standard(mut out, mv, s, ld, strip_trailing_zeros)
+    }
+}
+/// Converts and formats a JavaScript value.
+fn js_numberformat_format_internal(mut cx: quickjs.Rt, s: NumberFormatData, v: quickjs.Val, parts: bool) -> NfOut needs { quickjs.Host } fails { quickjs.Throw } {
+    let out = NfOut { want: parts }
+    nf_format_mv(mut out, intl_mv_init_from_value(mut cx, v)?, s)
+    out
+}
+/// The formatted text of a value.
+pub fn nf_format_str(mut cx: quickjs.Rt, s: NumberFormatData, v: quickjs.Val) -> str needs { quickjs.Host } fails { quickjs.Throw } {
+    js_numberformat_format_internal(mut cx, s, v, false)?.s
+}
+fn js_numberformat_bound_format(mut cx: quickjs.Rt, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let h = js_get_opaque2(mut cx, cx.func_data(args, 0), CL_INTL_NUMBERFORMAT)?
+    let s = nf_load(mut cx, h)
+    let r = nf_format_str(mut cx, s, cx.arg(args, 0))?
+    cx.str(r)
+}
+fn js_numberformat_get_format(mut cx: quickjs.Rt, this: quickjs.Val) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let nf = quickjs.mk_obj(js_numberformat_unwrap(mut cx, this)?)
+    let _ = cx.keep(nf)
+    // C keeps the function in a visible property
+    if (try quickjs.js_get_property_str(mut cx, nf, "__boundFormat__")) is .Ok(f) { if quickjs.js_is_function(cx, f) { return f } } else { let _ = cx.take_exc() }
+    let bound = quickjs.js_new_cfunction_data(mut cx, ID_NUMBERFORMAT | 7, 1, 0, [nf])
+    let _ = cx.keep(bound)
+    if (try quickjs.js_set_property_str(mut cx, nf, "__boundFormat__", bound)).is_err() { let _ = cx.take_exc() }
+    bound
+}
+/// Appends an object with properties `type` and `value`, and `source` unless it is "".
+fn nf_part_object(mut cx: quickjs.Rt, mut list: Vec<quickjs.Val>, type: str, value: str, source: str) needs { quickjs.Host } fails { quickjs.Throw } {
+    let o = quickjs.js_new_object(mut cx)
+    list.push(cx.keep(o))
+    let t = cx.str(type)
+    let _ = quickjs.js_define_property_value_str(mut cx, o, "type", t, quickjs.PF_C_W_E)?
+    let v = cx.str(value)
+    let _ = quickjs.js_define_property_value_str(mut cx, o, "value", v, quickjs.PF_C_W_E)?
+    if source != "" {
+        let s = cx.str(source)
+        let _ = quickjs.js_define_property_value_str(mut cx, o, "source", s, quickjs.PF_C_W_E)?
+    }
+}
+fn js_numberformat_format_to_parts(mut cx: quickjs.Rt, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let h = js_numberformat_unwrap(mut cx, this)?
+    let s = nf_load(mut cx, h)
+    let r = js_numberformat_format_internal(mut cx, s, cx.arg(args, 0), true)?
+    let list: Vec<quickjs.Val> = []
+    for i in 0..r.types.len() { nf_part_object(mut cx, mut list, r.types[i], r.values[i], "")? }
+    quickjs.js_create_array(mut cx, move list)
+}
+fn js_numberformat_format_range_validate(mut cx: quickjs.Rt, args: quickjs.Args) needs { quickjs.Host } fails { quickjs.Throw } {
+    if cx.arg(args, 0).is_undef() || cx.arg(args, 1).is_undef() { fail cx.type_error("start and end must be defined") }
+    for i in 0u32..2 {
+        if quickjs.js_to_primitive(mut cx, cx.arg(args, i), quickjs.HINT_NUMBER)?.is_symbol() { fail cx.type_error("cannot convert symbol to number") }
+    }
+    for i in 0u32..2 {
+        if intl_mv_init_from_value(mut cx, cx.arg(args, i))?.kind == INTL_MV_NAN { fail cx.range_error("cannot format range with NaN") }
+    }
+}
+fn nf_same_part(a: NfOut, i: u64, b: NfOut, j: u64) -> bool { a.types[i] == b.types[j] && a.values[i] == b.values[j] }
+fn js_numberformat_format_range(mut cx: quickjs.Rt, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let h = js_numberformat_unwrap(mut cx, this)?
+    let s = nf_load(mut cx, h)
+    js_numberformat_format_range_validate(mut cx, args)?
+    let a = js_numberformat_format_internal(mut cx, s, cx.arg(args, 0), true)?
+    let b = js_numberformat_format_internal(mut cx, s, cx.arg(args, 1), true)?
+    if a.s == b.s { return cx.str("~${a.s}") }
+    let na = a.types.len()
+    let nb = b.types.len()
+    let prefix_len: u64 = 0
+    while prefix_len < na && prefix_len < nb && nf_same_part(a, prefix_len, b, prefix_len) { prefix_len += 1 }
+    let suffix_len: u64 = 0
+    while suffix_len < na - prefix_len && suffix_len < nb - prefix_len && nf_same_part(a, na - 1 - suffix_len, b, nb - 1 - suffix_len) { suffix_len += 1 }
+    let share_prefix = false
+    for i in 0..prefix_len { if a.types[i] == "plusSign" || a.types[i] == "minusSign" { share_prefix = true } }
+    let share_suffix = false
+    for i in na - suffix_len..na { if a.types[i] == "currency" || a.types[i] == "percentSign" || a.types[i] == "unit" { share_suffix = true } }
+    if !share_prefix { prefix_len = 0 }
+    if !share_suffix { suffix_len = 0 }
+    let r = ""
+    for i in 0..na - suffix_len { r.push(a.values[i]) }
+    r.push(if s.locale.starts_with("pt") { " - " } else if !share_prefix && !share_suffix && s.style != NF_STYLE_DECIMAL { " – " } else { "–" })
+    for i in prefix_len..nb { r.push(b.values[i]) }
+    cx.str(r)
+}
+fn js_numberformat_format_range_to_parts(mut cx: quickjs.Rt, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let h = js_numberformat_unwrap(mut cx, this)?
+    let s = nf_load(mut cx, h)
+    js_numberformat_format_range_validate(mut cx, args)?
+    let a = js_numberformat_format_internal(mut cx, s, cx.arg(args, 0), true)?
+    let b = js_numberformat_format_internal(mut cx, s, cx.arg(args, 1), true)?
+    let list: Vec<quickjs.Val> = []
+    if a.types.len() > 0 && a.types == b.types && a.values == b.values {
+        nf_part_object(mut cx, mut list, "approximatelySign", "~", "shared")?
+        for i in 0..a.types.len() { nf_part_object(mut cx, mut list, a.types[i], a.values[i], "shared")? }
+    } else {
+        for i in 0..a.types.len() { nf_part_object(mut cx, mut list, a.types[i], a.values[i], "startRange")? }
+        nf_part_object(mut cx, mut list, "literal", if s.locale.starts_with("pt") { " - " } else { " – " }, "shared")?
+        for i in 0..b.types.len() { nf_part_object(mut cx, mut list, b.types[i], b.values[i], "endRange")? }
+    }
+    quickjs.js_create_array(mut cx, move list)
+}
+
+/// Defines an ordinary property of a result object.
+pub fn def_val(mut cx: quickjs.Rt, obj: quickjs.Val, name: str, v: quickjs.Val) needs { quickjs.Host } fails { quickjs.Throw } {
+    let _ = quickjs.js_define_property_value_str(mut cx, obj, name, v, quickjs.PF_C_W_E)?
+}
+pub fn def_str(mut cx: quickjs.Rt, obj: quickjs.Val, name: str, s: str) needs { quickjs.Host } fails { quickjs.Throw } {
+    let v = cx.str(s)
+    def_val(mut cx, obj, name, v)?
+}
+fn js_numberformat_resolved_options(mut cx: quickjs.Rt, this: quickjs.Val) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let h = js_numberformat_unwrap(mut cx, this)?
+    let s = nf_load(mut cx, h)
+    let o = quickjs.js_new_object(mut cx)
+    let _ = cx.keep(o)
+    def_str(mut cx, o, "locale", s.locale)?
+    def_str(mut cx, o, "numberingSystem", js_intl_numbering_system_to_string(s.numbering_system))?
+    def_str(mut cx, o, "style", NF_STYLE_NAMES[s.style.to_u32()])?
+    if s.style == NF_STYLE_CURRENCY && s.currency is .Some(c) {
+        def_str(mut cx, o, "currency", c)?
+        def_str(mut cx, o, "currencyDisplay", NF_CURRENCYDISPLAY_NAMES[s.currency_display.to_u32()])?
+        def_str(mut cx, o, "currencySign", NF_CURRENCYSIGN_NAMES[s.currency_sign.to_u32()])?
+    }
+    if s.style == NF_STYLE_UNIT && s.unit is .Some(u) {
+        def_str(mut cx, o, "unit", u)?
+        def_str(mut cx, o, "unitDisplay", NF_UNITDISPLAY_NAMES[s.unit_display.to_u32()])?
+    }
+    def_val(mut cx, o, "minimumIntegerDigits", quickjs.mk_int(s.minimum_integer_digits))?
+    def_val(mut cx, o, "minimumFractionDigits", quickjs.mk_int(s.minimum_fraction_digits))?
+    def_val(mut cx, o, "maximumFractionDigits", quickjs.mk_int(s.maximum_fraction_digits))?
+    if s.has_significant_digits != 0 {
+        def_val(mut cx, o, "minimumSignificantDigits", quickjs.mk_int(s.minimum_significant_digits))?
+        def_val(mut cx, o, "maximumSignificantDigits", quickjs.mk_int(s.maximum_significant_digits))?
+    }
+    if s.use_grouping == NF_GROUPING_FALSE_BOOL {
+        def_val(mut cx, o, "useGrouping", quickjs.mk_bool(false))?
+    } else {
+        def_str(mut cx, o, "useGrouping", NF_GROUPING_NAMES[s.use_grouping.to_u32()])?
+    }
+    def_str(mut cx, o, "notation", NF_NOTATION_NAMES[s.notation.to_u32()])?
+    if s.notation == NF_NOTATION_COMPACT { def_str(mut cx, o, "compactDisplay", NF_COMPACT_NAMES[s.compact_display.to_u32()])? }
+    def_str(mut cx, o, "signDisplay", NF_SIGNDISPLAY_NAMES[s.sign_display.to_u32()])?
+    def_val(mut cx, o, "roundingIncrement", quickjs.mk_int(s.rounding_increment))?
+    def_str(mut cx, o, "roundingMode", NF_ROUNDINGMODE_NAMES[s.rounding_mode.to_u32()])?
+    def_str(mut cx, o, "roundingPriority", NF_ROUNDINGPRIORITY_NAMES[s.rounding_priority.to_u32()])?
+    def_str(mut cx, o, "trailingZeroDisplay", NF_TRAILINGZERO_NAMES[s.trailing_zero_display.to_u32()])?
+    o
+}
+
+/// Formats a number with a new NumberFormat made from `args` (locales and options).
+pub fn js_numberformat_format_number(mut cx: quickjs.Rt, d: f64, args: [quickjs.Val]) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let obj = quickjs.js_call_constructor(mut cx, js_get_context_value(cx, JS_INTL_CTOR_NUMBERFORMAT), args)?
+    let s = nf_load(mut cx, obj.payload())
+    let r = nf_format_str(mut cx, s, quickjs.mk_f64(d))?
+    cx.str(r)
+}
+
+pub fn numberformat_call(mut cx: quickjs.Rt, i: u32, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    match i {
+        0 => js_numberformat_constructor(mut cx, this, args)?,
+        1 => js_numberformat_get_format(mut cx, this)?,
+        2 => js_numberformat_format_to_parts(mut cx, this, args)?,
+        3 => js_numberformat_format_range(mut cx, this, args)?,
+        4 => js_numberformat_format_range_to_parts(mut cx, this, args)?,
+        5 => js_numberformat_resolved_options(mut cx, this)?,
+        6 => js_intl_supported_locales_of(mut cx, this, args)?,
+        7 => js_numberformat_bound_format(mut cx, args)?,
+        _ => { fail unknown_function(mut cx) },
+    }
+}
+const JS_NUMBERFORMAT_PROTO_FUNCS: [quickjs.Def; 6] = [
+    quickjs.Def { name: "[Symbol.toStringTag]", kind: quickjs.DEF_STR, flags: 1, s: "Intl.NumberFormat" },
+    quickjs.Def { name: "format", kind: quickjs.DEF_GETSET, flags: 1, id: ID_NUMBERFORMAT | 1 },
+    quickjs.Def { name: "formatToParts", len: 1, id: ID_NUMBERFORMAT | 2 },
+    quickjs.Def { name: "formatRange", len: 2, id: ID_NUMBERFORMAT | 3 },
+    quickjs.Def { name: "formatRangeToParts", len: 2, id: ID_NUMBERFORMAT | 4 },
+    quickjs.Def { name: "resolvedOptions", id: ID_NUMBERFORMAT | 5 },
+]
+const JS_NUMBERFORMAT_STATIC_FUNCS: [quickjs.Def; 1] = [
+    quickjs.Def { name: "supportedLocalesOf", len: 1, id: ID_NUMBERFORMAT | 6 },
+]
+pub fn js_add_numberformat(mut cx: quickjs.Rt, intl_obj: quickjs.Val) {
+    js_intl_new_constructor(mut cx, intl_obj, JS_INTL_CTOR_NUMBERFORMAT, CL_INTL_NUMBERFORMAT, "NumberFormat", ID_NUMBERFORMAT, 0, quickjs.CF_CTOR_OR_FUNC_THIS, 0, JS_NUMBERFORMAT_STATIC_FUNCS, JS_NUMBERFORMAT_PROTO_FUNCS)
+}

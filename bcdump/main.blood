@@ -1,0 +1,53 @@
+namespace bcdump
+
+/// The argument is a file with one line for each source file: "g FILE" (script), "m FILE"
+/// (module) or "x FILE" (script that is also run, for eval and Function).
+pub fn main() fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        for l in std.sys.Fs.read_text(std.os.args()[0])?.lines() {
+            if l.len() < 3 { continue }
+            let name = l[2..l.len()].clone()
+            std.sys.Stdio.write_out("#### $name\n")?
+            let src = std.text.from_utf8_lossy(std.sys.Fs.read(name)?)
+            let out = std.bytes.Bytes.new()
+            provide { NoModules } { dump(mut out, src, name, if l.starts_with("m") { quickjs.EVAL_TYPE_MODULE | quickjs.EVAL_COMPILE_ONLY } else if l.starts_with("x") { quickjs.EVAL_TYPE_GLOBAL } else { quickjs.EVAL_TYPE_GLOBAL | quickjs.EVAL_COMPILE_ONLY }) }
+            std.sys.Stdio.write_out(out.view_of())?
+        }
+    }
+}
+
+fn dump(mut out: std.bytes.Bytes, src: str, name: str, flags: u32) needs { quickjs.Host } {
+    let cx = quickjs.js_new_runtime()
+    let _ = quickjs.js_new_context(mut cx)
+    let first = cx.funcs.len()
+    let failed = false
+    try { let _ = quickjs.js_eval(mut cx, src, name, flags)? } catch { quickjs.Throw {} => { failed = true } }
+    let e = if failed { cx.take_exc() } else { quickjs.UNDEFINED }
+    for b in first..cx.funcs.len() { quickjs.js_dump_function_bytecode(mut cx, b.to_u32(), mut out) }
+    if failed {
+        let m = if e.is_obj() { quickjs.get_prop_string(mut cx, e.payload(), quickjs.A_message) } else { Option.None<str> }
+        out.push_str("!!!! ${m ?? "?"}\n")
+        let k = cx.atom("stack")
+        let st = quickjs.js_get_property(mut cx, e, k) catch { quickjs.Throw {} => quickjs.UNDEFINED }
+        if st.is_str() { out.push_str("!!!! ${cx.text(st)}\n") }
+    }
+}
+
+/// Finds no module, under the name that the C loader looks for.
+layer NoModules: quickjs.Host {
+    fn write(_s: [u8]) {}
+    fn now_ms() -> f64 { 0.0 }
+    fn now_ns() -> u64 { 0 }
+    fn tz_offset(_ms: f64) -> i32 { 0 }
+    fn random_seed() -> u64 { 1 }
+    fn extension(mut cx: quickjs.Rt, _id: u32, _this: quickjs.Val, _args: quickjs.Args) -> quickjs.Val fails { quickjs.Throw } {
+        fail cx.type_error("no such extension")
+    }
+    fn call(mut cx: quickjs.Rt, _id: u32, _this: quickjs.Val, _args: quickjs.Args) -> quickjs.Val fails { quickjs.Throw } { fail cx.type_error("no such host function") }
+    fn module_name(base: str, name: str) -> str fails { quickjs.NoModule } {
+        if !name.starts_with(".") { return name.clone() }
+        std.path.normalize("${base[0..base.rfind("/") catch { NotFound => 0 }]}/$name")
+    }
+    fn module_source(_name: str) -> str fails { quickjs.NoModule } { fail quickjs.NoModule {} }
+    fn sleep_ns(_ns: u64) {}
+}

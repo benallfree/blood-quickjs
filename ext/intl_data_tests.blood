@@ -1,0 +1,18 @@
+namespace intl
+
+test "locale rows, likely subtags and display names" {
+    assert ld_locale(js_intl_find_locale_data("en-US")) == "en"
+    assert ld_locale(js_intl_find_locale_data("de-AT-u-nu-latn")) == "de"
+    assert ld_locale(js_intl_find_locale_data("tlh")) == "aa"
+    let fr = js_intl_find_locale_data("fr")
+    assert ld_month_long(fr, 7) == "août"
+    assert ld_weekday_short(fr, 0) == "dim."
+    assert js_intl_get_currency_symbol("USD", "en") == "$$"
+    assert js_intl_get_currency_symbol("ZZZ", "en") == "ZZZ"
+    assert (likely_subtags_lookup("en") ?? "") == "en-Latn-US"
+    assert (likely_subtags_lookup("und-Arab") ?? "") == "ar-Arab-EG"
+    assert likely_subtags_lookup("nope").is_none()
+    let .Some(dn) = dn_find_locale_data("fr-CA") else { assert false }
+    assert (js_intl_find_display_name(dn, DN_REGIONS, "DE") ?? "") == "Allemagne"
+    assert js_intl_find_display_name(dn, DN_CURRENCIES, "nope").is_none()
+}

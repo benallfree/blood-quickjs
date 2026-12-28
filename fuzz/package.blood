@@ -1,0 +1,8 @@
+/// Runs the programs of `tools/fuzz` with a collection at every step, with small limits, or many
+/// times in one runtime.
+Package {
+    name: "fuzz"
+    version: "0.1.0"
+    entry: "fuzz.main"
+    deps: [Dep { name: "quickjs" }, Dep { name: "quickjs_ext" }]
+}

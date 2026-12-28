@@ -1,0 +1,134 @@
+namespace run262
+
+/// The byte at `i`, or 0 past the end, as in a C string.
+@inline
+fn at(s: str, i: u64) -> u8 {
+    if i < s.len() { s.byte(i) } else { 0 }
+}
+fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+fn is_space(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
+
+fn sub(s: str, from: u64, to: u64) -> str { s[from..to].clone() }
+
+/// The first position at or after `from` where `needle` starts.
+fn index_from(s: str, needle: str, from: u64) -> Option<u64> {
+    if from > s.len() { return .None }
+    try { .Some(std.text.find_from(s, needle, from)?) } catch { NotFound {} => .None }
+}
+
+/// How many bytes from `from` on are not in `stop`; the end of the string stops too.
+fn span_until(s: str, from: u64, stop: str) -> u64 {
+    let i = from
+    while i < s.len() {
+        let c = s.byte(i)
+        for k in 0..stop.len() {
+            if stop.byte(k) == c { return i - from }
+        }
+        i += 1
+    }
+    i - from
+}
+
+fn str_strip(s: str) -> str { std.text.trim_bytes(s, { c => is_space(c) }) }
+
+/// The directory of `filename`, or "" when it has none.
+fn get_basename(filename: str) -> str {
+    let i = std.text.rfind(filename, "/") catch { NotFound {} => { return "" } }
+    sub(filename, 0, i)
+}
+
+fn compose_path(path: str, name: str) -> str {
+    if path.is_empty() || name.starts_with("/") { return name.clone() }
+    if path.ends_with("/") { "$path$name" } else { "$path/$name" }
+}
+
+@overflow(wrap)
+priv fn read_number(s: str, mut i: u64) -> i32 {
+    let n: i32 = 0
+    while is_digit(at(s, i)) {
+        n = n * 10 + (at(s, i) - '0').to_i32()
+        i += 1
+    }
+    n
+}
+
+/// Compares names byte by byte, and runs of digits as numbers.
+fn namelist_cmp(a: str, b: str) -> i32 {
+    let i: u64 = 0
+    let k: u64 = 0
+    loop {
+        if is_digit(at(a, i)) && is_digit(at(b, k)) {
+            let na = read_number(a, mut i)
+            let nb = read_number(b, mut k)
+            if na < nb { return -1 }
+            if na > nb { return 1 }
+        }
+        let ca = at(a, i)
+        let cb = at(b, k)
+        if ca < cb { return -1 }
+        if ca > cb { return 1 }
+        if ca == 0 { return 0 }
+        i += 1
+        k += 1
+    }
+}
+
+fn namelist_sort(mut l: Vec<str>, remove_duplicates: bool) {
+    l.sort_by { a, b =>
+        let c = namelist_cmp(a, b)
+        if c < 0 { .Less } else if c > 0 { .Greater } else { .Equal }
+    }
+    if !remove_duplicates || l.len() < 2 { return }
+    let out: Vec<str> = []
+    for i in 0..l.len() {
+        if out.len() > 0 && namelist_cmp(out[out.len() - 1], l[i]) == 0 { continue }
+        out.push(l[i].clone())
+    }
+    l = move out
+}
+
+/// The position of `name` in a sorted list.
+fn namelist_find(l: [str], name: str) -> Option<u64> {
+    let a: u64 = 0
+    let b = l.len()
+    while a < b {
+        let m = a + (b - a) / 2
+        let c = namelist_cmp(l[m], name)
+        if c < 0 { a = m + 1 } else if c > 0 { b = m } else { return .Some(m) }
+    }
+    .None
+}
+
+/// Adds the names in the text of a list file, relative to `base`.
+fn namelist_load(mut l: Vec<str>, base: str, text: str) {
+    for line in text.lines() {
+        let p = str_strip(line)
+        if p.is_empty() || p.starts_with("#") || p.starts_with(";") { continue }
+        l.push(compose_path(base, p))
+    }
+}
+
+/// Adds the test names that an error file mentions.
+fn namelist_add_from_error_file(mut l: Vec<str>, text: str) {
+    let p: u64 = 0
+    while index_from(text, ".js:", p) is .Some(q) {
+        let p0 = q
+        while p0 > 0 && text.byte(p0 - 1) != '\n' { p0 -= 1 }
+        l.push(sub(text, p0, q + 3))
+        p = q + 1
+    }
+}
+
+/// Is `c` a separator in a list of features or harness files?
+priv fn is_word_sep(c: u8) -> bool { c == 0 || is_space(c) || c == ',' }
+
+/// The position of `word` as a whole word in `s`.
+fn find_word(s: str, word: str) -> Option<u64> {
+    if word.is_empty() { return .None }
+    let p: u64 = 0
+    while index_from(s, word, p) is .Some(q) {
+        if (q == 0 || is_word_sep(s.byte(q - 1))) && is_word_sep(at(s, q + word.len())) { return .Some(q) }
+        p = q + word.len()
+    }
+    .None
+}

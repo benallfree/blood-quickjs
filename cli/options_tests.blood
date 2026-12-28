@@ -1,0 +1,26 @@
+namespace qjs
+
+priv fn opts(line: str) -> CmdLine fails { Stop } { parse_options(line.split(" "))? }
+priv fn status(line: str) -> u8 { try { let _ = opts(line)?; 0 } catch { Stop { status, .. } => status } }
+
+test "options" {
+    let o = opts("-m --std -I a.js x.js -e 1")?
+    assert o.module == .Some(true)
+    assert o.load_std
+    assert o.includes == ["a.js"]
+    assert o.rest == ["x.js", "-e", "1"]
+    assert opts("-e 1+1 a")?.expr == .Some("1+1")
+    assert opts("-ie1+1")?.expr == .Some("1+1")
+    assert opts("-ie1+1")?.interactive
+    assert opts("-- -m")?.rest == ["-m"]
+    assert opts("- x")?.rest == ["-", "x"]
+    assert opts("--memory-limit 10k --stack-size 1.5M --time-limit 20")?.memory_limit == 10240
+    assert opts("--stack-size 1.5M")?.stack_size == 1572864
+    assert opts("--time-limit 20")?.time_limit == 20
+    assert status("-e") == 2
+    assert status("-I") == 1
+    assert status("-z") == 1
+    assert status("--memory-limit 1x") == 1
+    assert status("--time-limit soon") == 1
+    assert status("--script a") == 0
+}

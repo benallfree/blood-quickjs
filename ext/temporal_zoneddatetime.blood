@@ -1,0 +1,867 @@
+namespace temporal
+
+fn js_create_zoneddatetime2(mut cx: quickjs.Rt, new_target: quickjs.Val, ts: TimeSpec, time_zone: str, calendar: i32) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    if !is_valid_epoch_timespec(ts) { fail cx.range_error("epoch nanoseconds outside valid limits") }
+    new_zoneddatetime(mut cx, new_target, ZonedDateTimeData { ts: ts, time_zone: time_zone.clone(), calendar: calendar })?
+}
+pub fn js_create_zoneddatetime(mut cx: quickjs.Rt, ts: TimeSpec, time_zone: str, calendar: i32) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    js_create_zoneddatetime2(mut cx, quickjs.UNDEFINED, ts, time_zone, calendar)?
+}
+/// `ts` minus an offset in nanoseconds.
+@overflow(wrap)
+fn subtract_offset(ts: TimeSpec, offset_ns: i64) -> TimeSpec {
+    let secs = ts.secs - offset_ns / 1000000000
+    let nsec = ts.nsecs.to_i32() - (offset_ns % 1000000000).to_i32()
+    if nsec < 0 {
+        nsec += 1000000000
+        secs -= 1
+    } else if nsec >= 1000000000 {
+        nsec -= 1000000000
+        secs += 1
+    }
+    TimeSpec { secs: secs, nsecs: nsec.to_u32() }
+}
+fn seconds_to_ns(sec: i32) -> i64 { sec.to_i64() * 1000000000 }
+
+/// The result of `from` for a property bag of a calendar whose months are those of ISO.
+/// `options` is only read for `offset`.
+pub fn ti_create_zoneddatetime_from_fields(mut cx: quickjs.Rt, mut fields: TIPreparedFields, overflow_constrain: bool, options: quickjs.Val) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let cal = fields.calendar
+    let has_month = (fields.present_mask & TI_FIELD_MONTH) != 0
+    let has_month_code = (fields.present_mask & TI_FIELD_MONTH_CODE) != 0
+    if is_iso_like(cal) {
+        if (fields.present_mask & TI_FIELD_YEAR) == 0 || (fields.present_mask & TI_FIELD_DAY) == 0 || !(has_month || has_month_code) { fail cx.type_error("missing required property") }
+    }
+    let year = fields.year.to_i32()
+    let month = if has_month { fields.month } else { 0 }
+    let day = fields.day
+    if has_month_code {
+        let code = fields.month_from_code
+        if cal == CAL_ISO8601 {
+            if code < 1 || code > 12 || fields.month_code_has_l { fail cx.range_error("monthCode is not valid for ISO 8601 calendar") }
+            month = code
+        } else {
+            if !ti_calendar_validate_month_code(cal, code, fields.month_code_has_l) { fail cx.range_error("monthCode is not valid for this calendar") }
+            if !has_month { month = code }
+        }
+        if is_iso_like(cal) && has_month && fields.month != code { fail cx.range_error("month and monthCode must agree") }
+    }
+    if month <= 0 { fail cx.range_error("month must be positive") }
+    if day <= 0 { fail cx.range_error("day must be positive") }
+    let t = time_from_fields(mut cx, fields, overflow_constrain)?
+    if !pd_is_valid_date(year, month, day) {
+        if !overflow_constrain { fail cx.range_error("invalid ZonedDateTime") }
+        month = clamp32(month, 1, 12)
+        day = clamp32(day, 1, pd_days_in_month(year, month))
+    }
+    let time_zone = if (fields.present_mask & TI_FIELD_TIMEZONE) != 0 && !fields.time_zone.is_empty() { fields.time_zone.clone() } else { "UTC" }
+    let local = local_timespec(PlainDateData { year: year, month: month, day: day, calendar: cal }, t)
+    let .Some(tz_offset_ns) = ti_parse_temporal_timezone_string(time_zone) else { fail cx.range_error("invalid timeZone") }
+    let tz_id = ti_tz_find_id(time_zone)
+    if tz_id >= 0 {
+        let sec = local.secs
+        for _i in 0..4 {
+            let new_sec = local.secs - ti_tz_offset_at_sec(tz_id, sec).to_i64()
+            if new_sec == sec { break }
+            sec = new_sec
+        }
+        tz_offset_ns = seconds_to_ns(ti_tz_offset_at_sec(tz_id, sec))
+    }
+    if (fields.present_mask & TI_FIELD_OFFSET) != 0 {
+        let use_offset = false
+        if !options.is_nullish() {
+            let v = get_prop(mut cx, options, "offset")?
+            if !v.is_undef() {
+                let s = quickjs.js_to_string(mut cx, v)?
+                use_offset = c_text(mut cx, s) == "use"
+            }
+        }
+        if use_offset { tz_offset_ns = fields.offset_ns } else if fields.offset_ns != tz_offset_ns { fail cx.range_error("offset does not match time zone") }
+    }
+    js_create_zoneddatetime(mut cx, subtract_offset(local, tz_offset_ns), time_zone, cal)?
+}
+
+/// The offset of a zone at an instant, in seconds. None for a zone that is not known and not an offset.
+fn zone_offset_at(time_zone: str, epoch_sec: i64) -> Option<i64> {
+    let tz_id = ti_tz_find_id(time_zone)
+    if tz_id >= 0 { return .Some(ti_tz_offset_at_sec(tz_id, epoch_sec).to_i64()) }
+    let .Some(ns) = ti_parse_temporal_timezone_string(time_zone) else { return .None }
+    .Some(ns / 1000000000)
+}
+/// The local date and time in a zone; the calendar is ISO.
+pub fn ti_zoneddatetime_to_local(time_zone: str, epoch_sec: i64, epoch_nsec: i32) -> PlainDateTimeData {
+    let d = ti_epoch_sec_to_date(epoch_sec + (zone_offset_at(time_zone, epoch_sec) ?? 0))
+    set_subsecond(mut d, epoch_nsec)
+    d
+}
+/// The local date and time in the calendar of `z`.
+fn zoned_local(z: ZonedDateTimeData) -> PlainDateTimeData {
+    let d = ti_zoneddatetime_to_local(z.time_zone, z.ts.secs, z.ts.nsecs.to_i32())
+    d.calendar = z.calendar
+    d
+}
+/// The instant of a local time, with "compatible" disambiguation. None if the zone is not known.
+fn local_to_utc_compatible(time_zone: str, local: TimeSpec) -> Option<TimeSpec> {
+    let tz_id = ti_tz_find_id(time_zone)
+    if tz_id >= 0 {
+        let .Some((utc_sec, _)) = ti_tz_local_to_utc(tz_id, local.secs, 2) else { return .None }
+        return .Some(TimeSpec { secs: utc_sec, nsecs: local.nsecs })
+    }
+    let .Some(offset_ns) = ti_parse_temporal_timezone_string(time_zone) else { return .None }
+    .Some(subtract_offset(local, offset_ns))
+}
+
+fn js_zoneddatetime_constructor(mut cx: quickjs.Rt, new_target: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let ts = ti_bigint_to_timespec(mut cx, cx.arg(args, 0))?
+    if !is_valid_epoch_timespec(ts) { fail cx.range_error("epochNanoseconds out of range") }
+    let time_zone = ti_validate_timezone_identifier(mut cx, cx.arg(args, 1))?
+    let calendar = if args.n > 2 { ti_validate_constructor_calendar(mut cx, cx.arg(args, 2))? } else { CAL_ISO8601 }
+    js_create_zoneddatetime2(mut cx, new_target, ts, time_zone, calendar)?
+}
+fn this_zoneddatetime(mut cx: quickjs.Rt, this: quickjs.Val) -> ZonedDateTimeData fails { quickjs.Throw } {
+    let .Some(s) = get_zoneddatetime(mut cx, this) else { fail not_a(mut cx, "ZonedDateTime") }
+    s
+}
+pub fn js_zoneddatetime_get_timespec(mut cx: quickjs.Rt, val: quickjs.Val) -> Option<TimeSpec> {
+    if get_zoneddatetime(mut cx, val) is .Some(z) { .Some(z.ts) } else { .None }
+}
+
+// Magic of the getters that are not `DG_*` or `TG_*`.
+const ZG_EPOCH_NANOSECONDS: i32 = 30
+const ZG_EPOCH_MILLISECONDS: i32 = 31
+const ZG_TIME_ZONE_ID: i32 = 32
+const ZG_OFFSET: i32 = 33
+const ZG_OFFSET_NANOSECONDS: i32 = 34
+const ZG_HOURS_IN_DAY: i32 = 35
+fn js_zoneddatetime_get_field(mut cx: quickjs.Rt, this: quickjs.Val, magic: i32) -> quickjs.Val fails { quickjs.Throw } {
+    let s = this_zoneddatetime(mut cx, this)?
+    match magic {
+        ZG_EPOCH_NANOSECONDS => ti_timespec_to_bigint(mut cx, s.ts)?
+        ZG_EPOCH_MILLISECONDS => quickjs.mk_num((s.ts.secs * 1000 + (s.ts.nsecs / 1000000).to_i64()).to_f64())
+        ZG_TIME_ZONE_ID => cx.str(s.time_zone)
+        ZG_OFFSET => {
+            let sec = zone_offset_at(s.time_zone, s.ts.secs) ?? 0
+            let out = ""
+            push_offset(mut out, sec)
+            if sec % 60 != 0 {
+                out.push(":")
+                push_pad(mut out, (if sec < 0 { -sec } else { sec }) % 60, 2)
+            }
+            cx.str(out)
+        }
+        ZG_OFFSET_NANOSECONDS => quickjs.mk_num(((zone_offset_at(s.time_zone, s.ts.secs) ?? 0) * 1000000000).to_f64())
+        ZG_HOURS_IN_DAY => zoned_hours_in_day(mut cx, s)?
+        _ => {
+            let d = zoned_local(s)
+            if magic >= TG_HOUR { return time_field(time_of(d), magic - TG_HOUR) }
+            if (magic == DG_WEEK_OF_YEAR || magic == DG_YEAR_OF_WEEK) && (d.year < 1 || d.year > 9999) { return quickjs.UNDEFINED }
+            date_getter(mut cx, date_of(d), pdt_day_of_week(d.year, d.month, d.day), magic)
+        }
+    }
+}
+/// The UTC seconds of the start of a local day, given as a number of days from 1970; `std.i64.MIN` if there is none.
+fn zone_start_of_day(time_zone: str, day: i64, offset_sec: i64) -> i64 {
+    let tz_id = ti_tz_find_id(time_zone)
+    if tz_id >= 0 { ti_get_start_of_day_sec(tz_id, day * 86400) } else { day * 86400 - offset_sec }
+}
+fn is_valid_epoch_sec(sec: i64) -> bool { is_valid_epoch_timespec(TimeSpec { secs: sec }) }
+fn zoned_hours_in_day(mut cx: quickjs.Rt, s: ZonedDateTimeData) -> quickjs.Val fails { quickjs.Throw } {
+    let .Some(offset_sec) = zone_offset_at(s.time_zone, s.ts.secs) else { fail cx.range_error("invalid time zone") }
+    let day = floor_div64(s.ts.secs + offset_sec, 86400)
+    let today = zone_start_of_day(s.time_zone, day, offset_sec)
+    let tomorrow = zone_start_of_day(s.time_zone, day + 1, offset_sec)
+    if today == std.i64.MIN || tomorrow == std.i64.MIN { fail cx.range_error("multiple instants found") }
+    if !is_valid_epoch_sec(today) || !is_valid_epoch_sec(tomorrow) { fail cx.range_error("hoursInDay out of range") }
+    quickjs.mk_num((tomorrow - today).to_f64() / 3600.0)
+}
+
+/// `js_zoneddatetime_from` without options.
+fn to_zoneddatetime(mut cx: quickjs.Rt, v: quickjs.Val) -> ZonedDateTimeData needs { quickjs.Host } fails { quickjs.Throw } {
+    let o = js_zoneddatetime_from(mut cx, quickjs.UNDEFINED, [v])?
+    get_zoneddatetime(mut cx, o) ?? ZonedDateTimeData {}
+}
+fn js_zoneddatetime_compare(mut cx: quickjs.Rt, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let a = to_zoneddatetime(mut cx, cx.arg(args, 0))?
+    let b = to_zoneddatetime(mut cx, cx.arg(args, 1))?
+    quickjs.mk_int(ti_timespec_to_ns(a.ts).sub(ti_timespec_to_ns(b.ts)).sign())
+}
+fn js_zoneddatetime_with_calendar(mut cx: quickjs.Rt, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let s = this_zoneddatetime(mut cx, this)?
+    s.calendar = ti_resolve_calendar_value(mut cx, cx.arg(args, 0))?
+    new_zoneddatetime(mut cx, quickjs.UNDEFINED, s)?
+}
+fn js_zoneddatetime_start_of_day(mut cx: quickjs.Rt, this: quickjs.Val) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let s = this_zoneddatetime(mut cx, this)?
+    let offset_sec = zone_offset_at(s.time_zone, s.ts.secs) ?? 0
+    let sec = zone_start_of_day(s.time_zone, floor_div64(s.ts.secs + offset_sec, 86400), offset_sec)
+    if sec == std.i64.MIN { fail cx.range_error("multiple instants found") }
+    js_create_zoneddatetime(mut cx, TimeSpec { secs: sec }, s.time_zone, s.calendar)?
+}
+fn js_zoneddatetime_get_time_zone_transition(mut cx: quickjs.Rt, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let s = this_zoneddatetime(mut cx, this)?
+    let direction = cx.arg(args, 0)
+    if direction.is_undef() { fail cx.type_error("getTimeZoneTransition requires a direction argument") }
+    if direction.is_obj() {
+        let v = get_prop(mut cx, direction, "direction")?
+        if v.is_undef() { fail cx.range_error("invalid direction") }
+        direction = quickjs.js_to_string(mut cx, v)?
+    } else if !direction.is_str() {
+        fail cx.type_error("options must be an object")
+    }
+    let d = cx.text(direction)
+    if d != "next" && d != "previous" { fail cx.range_error("invalid direction") }
+    let tz_id = ti_tz_find_id(s.time_zone)
+    if tz_id < 0 { return quickjs.NULL }
+    let nsec = s.ts.nsecs.to_i32()
+    let sec = if d == "next" { ti_tz_next_transition_at(tz_id, s.ts.secs, nsec) } else { ti_tz_prev_transition_at(tz_id, s.ts.secs, nsec) }
+    if sec == std.i64.MIN { return quickjs.NULL }
+    js_create_zoneddatetime(mut cx, TimeSpec { secs: sec }, s.time_zone, s.calendar)?
+}
+
+/// `ns` as an instant. None outside the valid range.
+fn instant_in_range(ns: I128) -> Option<TimeSpec> {
+    let limit = i128(INSTANT_MAX_SECS).muli(1000000000)
+    if ns.lt(limit.neg()) || ns.gt(limit) { .None } else { .Some(ti_ns_to_timespec(ns)) }
+}
+/// Adds a duration to an instant in a zone, for a calendar whose months are those of ISO. None if the result is out of range.
+pub fn ti_zoneddatetime_add_duration_iso(time_zone: str, _calendar: i32, origin: TimeSpec, duration: DurationData, _overflow_constrain: bool) -> Option<TimeSpec> {
+    let time_ns = ti_duration_time_fields_to_ns(duration)
+    if duration.years == 0 && duration.months == 0 && duration.weeks == 0 && duration.days == 0 {
+        return instant_in_range(ti_timespec_to_ns(origin).add(time_ns))
+    }
+    let d = ti_zoneddatetime_to_local(time_zone, origin.secs, origin.nsecs.to_i32())
+    let .Some((year, month, day)) = ti_iso_calendar_date_add(d.year, d.month, d.day, duration.years, duration.months, duration.weeks, duration.days) else { return .None }
+    if !ti_is_date_within_iso_limits(year, month, day) { return .None }
+    let .Some(ts) = local_to_utc_compatible(time_zone, local_timespec(PlainDateData { year: year, month: month, day: day }, time_of(d))) else { return .None }
+    instant_in_range(ti_timespec_to_ns(ts).add(time_ns))
+}
+/// The difference of two instants in a zone, for a calendar whose months are those of ISO. None if the zone is not known.
+pub fn ti_zoneddatetime_difference_iso(time_zone: str, _calendar: i32, start: TimeSpec, end: TimeSpec, largest_unit: i32) -> Option<DurationData> {
+    let end_ns = ti_timespec_to_ns(end)
+    let diff = end_ns.sub(ti_timespec_to_ns(start))
+    if largest_unit > TI_UNIT_DAY {
+        let d = DurationData { nanoseconds: diff }
+        ti_balance_time_duration(mut d, largest_unit)
+        return .Some(d)
+    }
+    if diff.is_zero() { return .Some(DurationData {}) }
+    let a = ti_zoneddatetime_to_local(time_zone, start.secs, start.nsecs.to_i32())
+    let b = ti_zoneddatetime_to_local(time_zone, end.secs, end.nsecs.to_i32())
+    if date_of(a) == date_of(b) { return .Some(ti_ns_to_duration(i128(diff.i64()), TI_UNIT_HOUR)) }
+    // Steps back from the end until the rest does not point the other way.
+    let sign = if diff.sign() < 0 { 1 } else { -1 }
+    let correction = if cmp64(pt_to_nanoseconds(time_of(b)), pt_to_nanoseconds(time_of(a))) == sign { 1 } else { 0 }
+    let max_correction = if sign == -1 { 2 } else { 1 }
+    let end_day = pdt_to_ordinal_days(b.year, b.month, b.day) - EPOCH_ORDINAL
+    let date = b
+    let rest: i64 = 0
+    while correction <= max_correction {
+        date = ti_epoch_sec_to_date((end_day + (correction * sign).to_i64()) * 86400)
+        let .Some(ts) = local_to_utc_compatible(time_zone, local_timespec(date_of(date), time_of(a))) else { return .None }
+        rest = end_ns.sub(ti_timespec_to_ns(ts)).i64()
+        if cmp64(rest, 0) != sign { break }
+        correction += 1
+    }
+    let (years, months, weeks, days) = ti_iso_calendar_date_until(a.year, a.month, a.day, date.year, date.month, date.day, largest_unit)
+    let d = ti_ns_to_duration(i128(rest), TI_UNIT_HOUR)
+    d.years = years
+    d.months = months
+    d.weeks = weeks
+    d.days = days
+    .Some(d)
+}
+
+fn js_zoneddatetime_difference(mut cx: quickjs.Rt, this: quickjs.Val, args: quickjs.Args, is_until: bool) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let s = this_zoneddatetime(mut cx, this)?
+    let other = to_zoneddatetime(mut cx, cx.arg(args, 0))?
+    if s.calendar != other.calendar { fail cx.range_error("calendars must be the same") }
+    let o = difference_options(mut cx, cx.arg(args, 1))?
+    let smallest_unit = if o.smallest_unit == TI_UNIT_INVALID { TI_UNIT_NANOSECOND } else { o.smallest_unit }
+    let largest_unit = o.largest_unit
+    if largest_unit == TI_UNIT_INVALID || largest_unit == TI_UNIT_AUTO { largest_unit = if smallest_unit < TI_UNIT_HOUR { smallest_unit } else { TI_UNIT_HOUR } }
+    if largest_unit > smallest_unit { fail cx.range_error("invalid unit combination") }
+    if largest_unit <= TI_UNIT_DAY && s.ts != other.ts && !ti_timezones_are_equal(s.time_zone, other.time_zone) { fail cx.range_error("cannot compute difference between different time zones") }
+    let maximum = unit_maximum(smallest_unit)
+    if maximum > 0 { check_increment(mut cx, o.increment, maximum, maximum - 1)? }
+    let mode = if is_until { o.mode } else { ti_negate_rounding_mode(o.mode) }
+    let rounds = smallest_unit != TI_UNIT_NANOSECOND || o.increment != 1
+
+    let d = DurationData {}
+    if largest_unit <= TI_UNIT_DAY {
+        let a = zoned_local(s)
+        let iso_months = has_iso_months(s.calendar)
+        if iso_months {
+            let .Some(r) = ti_zoneddatetime_difference_iso(s.time_zone, s.calendar, s.ts, other.ts, largest_unit) else { fail cx.range_error("unsupported time zone for difference") }
+            d = r
+        } else {
+            let b = zoned_local(other)
+            d = if largest_unit == TI_UNIT_YEAR || largest_unit == TI_UNIT_MONTH {
+                ti_calendar_datetime_difference(s.calendar, in_calendar(a), in_calendar(b), largest_unit)
+            } else { ti_iso_datetime_difference(a, b, largest_unit) }
+        }
+        if s.ts != other.ts && rounds {
+            d = ti_round_relative_duration_iso(mut cx, a, d, largest_unit, smallest_unit, o.increment, mode, .Some(s.time_zone))?
+        }
+        if !iso_months { ti_balance_time_duration(mut d, largest_unit) }
+    } else {
+        let diff = ti_timespec_to_ns(other.ts).sub(ti_timespec_to_ns(s.ts))
+        if rounds { diff = ti_round_to_increment128(diff, i128(ti_unit_to_ns(smallest_unit) * o.increment), mode) }
+        d.nanoseconds = diff
+        ti_balance_time_duration(mut d, largest_unit)
+    }
+    js_create_duration(mut cx, if is_until { d } else { negate_duration(d) })?
+}
+
+fn js_zoneddatetime_round(mut cx: quickjs.Rt, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let s = this_zoneddatetime(mut cx, this)?
+    let arg = cx.arg(args, 0)
+    let increment: i64 = 1
+    let mode = ROUND_HALF_EXPAND
+    let unit = TI_UNIT_INVALID
+    if arg.is_str() {
+        unit = ti_string_to_unit(cx.text(arg))
+    } else if arg.is_obj() {
+        increment = ti_get_rounding_increment_option(mut cx, arg)?
+        mode = ti_get_rounding_mode_option(mut cx, arg)?
+        unit = ti_parse_unit_option(mut cx, arg, "smallestUnit", 0, 0)?
+    } else {
+        fail cx.type_error("round requires an options object")
+    }
+    let unit_ns = ti_unit_to_ns(unit)
+    if unit_ns == 0 { fail cx.range_error("invalid smallestUnit") }
+    let ns = ti_timespec_to_ns(s.ts)
+    let rounded = ns
+    if unit == TI_UNIT_DAY {
+        check_increment(mut cx, increment, 1, 1)?
+        let .Some(offset_sec) = zone_offset_at(s.time_zone, s.ts.secs) else { fail cx.range_error("unsupported time zone") }
+        let day = floor_div64(s.ts.secs + offset_sec, 86400)
+        let today = zone_start_of_day(s.time_zone, day, offset_sec)
+        let tomorrow = zone_start_of_day(s.time_zone, day + 1, offset_sec)
+        if !is_valid_epoch_sec(today) || !is_valid_epoch_sec(tomorrow) { fail cx.range_error("outside representable range") }
+        // After a transition from just after midnight to before it, the instant can lie past the end of its day.
+        let end_ns = i128(tomorrow).muli(1000000000)
+        if ns.ge(end_ns) { ns = end_ns.subi(1) }
+        let start_ns = i128(today).muli(1000000000)
+        if tomorrow > today { rounded = start_ns.addi(ti_round_to_increment_as_if_positive(ns.sub(start_ns).i64(), (tomorrow - today) * 1000000000, mode)) }
+    } else {
+        let maximum = unit_maximum(unit)
+        check_increment(mut cx, increment, maximum, maximum - 1)?
+        // Of a named zone the offset is not taken into account.
+        let offset_ns = ti_parse_temporal_timezone_string(s.time_zone) ?? 0
+        rounded = ti_round_to_increment_as_if_positive128(ns.addi(offset_ns), i128(unit_ns * increment), mode).subi(offset_ns)
+    }
+    js_create_zoneddatetime(mut cx, ti_ns_to_timespec(rounded), s.time_zone, s.calendar)?
+}
+
+/// The name between the brackets when a string ends with an annotation. None when there is no bracket, and
+/// an empty string when there is no usable name.
+fn annotation_name(s: str) -> Option<str> {
+    if find_byte(s, '[', 0).is_none() { return .None }
+    let name = bracket_name(s) ?? ""
+    .Some(if name.len() < TI_TIMEZONE_BUF_SIZE { name } else { "" })
+}
+fn js_zoneddatetime_with_time_zone(mut cx: quickjs.Rt, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let z = this_zoneddatetime(mut cx, this)?
+    if !cx.arg(args, 0).is_str() { fail cx.type_error("timeZone must be a string") }
+    let s = c_text(mut cx, cx.arg(args, 0))
+    let .Some(offset_ns) = ti_parse_temporal_timezone_string(s) else { fail cx.range_error("unsupported time zone") }
+    if annotation_name(s) is .Some(name) {
+        if !name.is_empty() { z.time_zone = name }
+    } else {
+        let is_utc = is_utc_name(s)
+        let is_iso = find_byte(s, ':', 0).is_some()
+        for i in 1..s.len() {
+            if s.byte(i) == 'T' && digit_at(s, i - 1, '9') && digit_at(s, i + 1, '9') { is_iso = true }
+        }
+        if is_iso && s.len() > 1 && s.byte(s.len() - 1) == 'Z' { is_utc = true }
+        z.time_zone = if !is_utc && !is_iso && at(s, 0) != '+' && at(s, 0) != '-' { cut_time_zone(s) } else { ti_format_canonical_timezone(offset_ns, is_utc) }
+    }
+    if is_utc_name(z.time_zone) { z.time_zone = "UTC" }
+    new_zoneddatetime(mut cx, quickjs.UNDEFINED, z)?
+}
+
+const OFFSET_OPTION: [str; 4] = ["use", "ignore", "prefer", "reject"]
+const OFFSET_USE: i32 = 0
+const OFFSET_IGNORE: i32 = 1
+const OFFSET_PREFER: i32 = 2
+const OFFSET_REJECT: i32 = 3
+struct ZonedOptions {
+    disambiguation: i32 = 2
+    offset: i32 = 3
+    overflow_constrain: bool = true
+}
+fn zoned_options(mut cx: quickjs.Rt, options: quickjs.Val) -> ZonedOptions needs { quickjs.Host } fails { quickjs.Throw } {
+    ti_validate_options_object(mut cx, options)?
+    if options.is_undef() { return ZonedOptions {} }
+    let disambiguation = ti_get_string_option(mut cx, options, "disambiguation", DISAMBIGUATION, 2)?
+    let offset = ti_get_string_option(mut cx, options, "offset", OFFSET_OPTION, 3)?
+    let overflow_constrain = ti_get_overflow_option(mut cx, options)?
+    ZonedOptions { disambiguation: disambiguation, offset: offset, overflow_constrain: overflow_constrain }
+}
+/// UTC seconds and the offset in nanoseconds of a local time in a named zone.
+fn named_local_to_utc(mut cx: quickjs.Rt, tz_id: i32, local_sec: i64, disambiguation: i32) -> (i64, i64) fails { quickjs.Throw } {
+    let .Some((utc_sec, offset_sec)) = ti_tz_local_to_utc(tz_id, local_sec, disambiguation) else { fail cx.range_error("multiple instants found") }
+    (utc_sec, seconds_to_ns(offset_sec))
+}
+/// `named_local_to_utc` that takes the candidate with the offset `offset_ns` if there is one. The last result
+/// says whether there is.
+fn named_local_to_utc_offset(mut cx: quickjs.Rt, tz_id: i32, local_sec: i64, offset_ns: i64) -> Option<(i64, i64)> fails { quickjs.Throw } {
+    let earlier = named_local_to_utc(mut cx, tz_id, local_sec, 0)?
+    let later = named_local_to_utc(mut cx, tz_id, local_sec, 1)?
+    if earlier.1 == offset_ns { .Some(earlier) } else if later.1 == offset_ns { .Some(later) } else { .None }
+}
+
+fn js_zoneddatetime_with(mut cx: quickjs.Rt, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let s = this_zoneddatetime(mut cx, this)?
+    let cal = s.calendar
+    let .Some(original_offset) = zone_offset_at(s.time_zone, s.ts.secs) else { fail cx.range_error("invalid timeZone") }
+    let local = zoned_local(s)
+    let val = cx.arg(args, 0)
+    let _ = ti_is_partial_temporal_object(mut cx, val)?
+    let f = ti_prepare_calendar_fields(mut cx, val, TI_FIELDS_DATE | TI_FIELDS_TIME | TI_FIELD_OFFSET, 0, true, cal)?
+    let has_month = (f.present_mask & TI_FIELD_MONTH) != 0
+    let has_month_code = (f.present_mask & TI_FIELD_MONTH_CODE) != 0
+    let (orig_year, orig_month, day) = calendar_date(date_of(local))
+    let year = if (f.present_mask & TI_FIELD_YEAR) != 0 { f.year.to_i32() } else { orig_year }
+    let month = if has_month { f.month } else { orig_month }
+    if (f.present_mask & TI_FIELD_DAY) != 0 { day = f.day }
+    let t = time_of(local)
+    merge_time_fields(mut t, f)
+    let offset_ns = if (f.present_mask & TI_FIELD_OFFSET) != 0 { f.offset_ns } else { original_offset * 1000000000 }
+    year = with_era_year(mut cx, cal, f, year)?
+    let o = zoned_options(mut cx, cx.arg(args, 1))?
+    if has_month_code {
+        if is_iso_like(cal) {
+            if f.month_from_code < 1 || f.month_from_code > 12 || f.month_code_has_l { fail cx.range_error("monthCode is not valid for ISO 8601 calendar") }
+        } else if !ti_calendar_validate_month_code(cal, f.month_from_code, f.month_code_has_l) {
+            fail cx.range_error("monthCode is not valid for this calendar")
+        }
+        let resolved = ti_calendar_month_code_to_month(cal, year, f.month_from_code, f.month_code_has_l)
+        if has_month && resolved >= 0 && month != resolved { fail cx.range_error("month and monthCode must agree") }
+        month = resolved
+    } else if !has_month && year != orig_year {
+        let .Some(m) = month_in_year(cal, orig_year, orig_month, year, o.overflow_constrain) else { fail cx.range_error("invalid ZonedDateTime date") }
+        month = m
+    }
+    if !o.overflow_constrain {
+        if month < 1 || month > ti_calendar_months_in_year(cal, year) { fail cx.range_error("invalid month") }
+        if day < 1 || day > ti_calendar_days_in_month(cal, year, month) { fail cx.range_error("invalid day") }
+    }
+    let (m, d) = constrain_month_day(cal, year, month, day)
+    let time = check_time(mut cx, t, o.overflow_constrain)?
+    let local_ts = local_timespec(iso_date(cal, year, m, d), time)
+    let ts = local_ts
+    let tz_id = ti_tz_find_id(s.time_zone)
+    if o.offset == OFFSET_USE {
+        ts = subtract_offset(local_ts, offset_ns)
+    } else if tz_id < 0 {
+        let .Some(zone_ns) = ti_parse_temporal_timezone_string(s.time_zone) else { fail cx.range_error("invalid timeZone") }
+        ts = subtract_offset(local_ts, zone_ns)
+    } else {
+        let found: Option<(i64, i64)> = .None
+        if o.offset != OFFSET_IGNORE {
+            found = named_local_to_utc_offset(mut cx, tz_id, local_ts.secs, offset_ns)?
+            if found.is_none() && o.offset == OFFSET_REJECT { fail cx.range_error("offset does not match time zone") }
+        }
+        ts.secs = if found is .Some(c) { c.0 } else { named_local_to_utc(mut cx, tz_id, local_ts.secs, o.disambiguation)?.0 }
+    }
+    js_create_zoneddatetime(mut cx, ts, s.time_zone, cal)?
+}
+
+fn js_zoneddatetime_with_plain_time(mut cx: quickjs.Rt, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let s = this_zoneddatetime(mut cx, this)?
+    let .Some(offset_sec) = zone_offset_at(s.time_zone, s.ts.secs) else { fail cx.range_error("invalid timeZone") }
+    let has_time = !cx.arg(args, 0).is_undef()
+    let t = if has_time { to_plaintime(mut cx, cx.arg(args, 0))? } else { PlainTimeData {} }
+    if !has_time {
+        let sec = zone_start_of_day(s.time_zone, floor_div64(s.ts.secs + offset_sec, 86400), offset_sec)
+        return js_create_zoneddatetime(mut cx, TimeSpec { secs: sec }, s.time_zone, s.calendar)?
+    }
+    let .Some(ts) = local_to_utc_compatible(s.time_zone, local_timespec(date_of(zoned_local(s)), t)) else { fail cx.range_error("multiple instants found") }
+    js_create_zoneddatetime(mut cx, ts, s.time_zone, s.calendar)?
+}
+
+fn js_zoneddatetime_equals(mut cx: quickjs.Rt, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let s = this_zoneddatetime(mut cx, this)?
+    let other = to_zoneddatetime(mut cx, cx.arg(args, 0))?
+    quickjs.mk_bool(s.ts == other.ts && ti_timezones_are_equal(s.time_zone, other.time_zone) && s.calendar == other.calendar)
+}
+
+fn js_zoneddatetime_to_string(mut cx: quickjs.Rt, this: quickjs.Val, options: quickjs.Val) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    ti_validate_options_object(mut cx, options)?
+    let s = this_zoneddatetime(mut cx, this)?
+    let calendar_name = 0
+    let offset_option = 0
+    let time_zone_name = 0
+    let po = PrecisionOptions {}
+    if options.is_obj() {
+        calendar_name = ti_get_calendar_name_option(mut cx, options)?
+        po.precision = ti_get_fractional_second_digits_option(mut cx, options)?
+        offset_option = ti_get_string_option(mut cx, options, "offset", ["auto", "never"], 0)?
+        po.mode = ti_get_rounding_mode_option_default(mut cx, options, ROUND_TRUNC)?
+        let unit = ti_parse_unit_option(mut cx, options, "smallestUnit", TI_UNIT_OPT_ALLOW_UNDEFINED, TI_UNIT_INVALID)?
+        time_zone_name = ti_get_string_option(mut cx, options, "timeZoneName", ["auto", "never", "critical"], 0)?
+        if unit != TI_UNIT_INVALID {
+            if unit < TI_UNIT_MINUTE || unit > TI_UNIT_NANOSECOND { fail cx.range_error("invalid smallestUnit") }
+            po.precision = ti_precision_from_smallest_unit(unit)
+        }
+    }
+    let ts = ti_ns_to_timespec(ti_round_to_increment_as_if_positive128(ti_timespec_to_ns(s.ts), i128(precision_increment(po.precision)), po.mode))
+    let .Some(offset_sec) = zone_offset_at(s.time_zone, ts.secs) else { fail cx.range_error("unsupported time zone") }
+    let d = ti_epoch_sec_to_date(ts.secs + offset_sec)
+    let out = ""
+    push_date(mut out, d.year, d.month, d.day)
+    out.push("T")
+    push_time(mut out, d.hour, d.minute, d.second, ts.nsecs.to_i64(), po.precision)
+    if offset_option == 0 {
+        // Rounded to the minute, half away from zero.
+        push_offset(mut out, (offset_sec + (if offset_sec >= 0 { 30 } else { -30 })) / 60 * 60)
+    }
+    if time_zone_name != 1 {
+        out.push(if time_zone_name == 2 { "[!" } else { "[" })
+        out.push(s.time_zone)
+        out.push("]")
+    }
+    ti_append_calendar_annotation(mut out, s.calendar, calendar_name)
+    cx.str(out)
+}
+
+/// Whether a DateTimeFormat has another calendar than `this`, and neither is ISO.
+fn zoned_calendar_mismatch(mut cx: quickjs.Rt, dtf: quickjs.Val, this: quickjs.Val) -> bool needs { quickjs.Host } fails { quickjs.Throw } {
+    let resolved = get_prop(mut cx, dtf, "resolvedOptions")?
+    let opts = quickjs.js_call(mut cx, resolved, dtf, [])?
+    let dtf_val = get_prop(mut cx, opts, "calendar")?
+    let obj_val = get_prop(mut cx, this, "calendarId")?
+    let dtf_str = quickjs.js_to_string(mut cx, dtf_val)?
+    let obj_str = quickjs.js_to_string(mut cx, obj_val)?
+    let dtf_cal = c_text(mut cx, dtf_str)
+    let obj_cal = c_text(mut cx, obj_str)
+    obj_cal != "iso8601" && dtf_cal != "iso8601" && obj_cal != dtf_cal
+}
+fn js_zoneddatetime_to_locale_string(mut cx: quickjs.Rt, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let s = this_zoneddatetime(mut cx, this)?
+    let options = cx.arg(args, 1)
+    if options.is_obj() && quickjs.js_has_property(mut cx, options, cx.atom("timeZone"))? { fail cx.type_error("timeZone option disallowed") }
+    let ctor = intl.js_get_context_value(cx, intl.JS_INTL_CTOR_DATETIMEFORMAT)
+    if ctor.is_nullish() { return js_zoneddatetime_to_string(mut cx, this, quickjs.UNDEFINED)? }
+    let _ = cx.keep(ctor)
+    if options.is_undef() { options = quickjs.js_new_object(mut cx) }
+    if options.is_obj() {
+        let tz = cx.str(ti_canonicalize_timezone_alias(s.time_zone))
+        let _ = quickjs.js_set_property_str(mut cx, options, "timeZone", tz) ?? false
+        let has_ds = !get_prop(mut cx, options, "dateStyle")?.is_undef()
+        let has_ts = !get_prop(mut cx, options, "timeStyle")?.is_undef()
+        let has_date = intl.js_intl_options_has_date_fields(mut cx, options)?
+        let has_time = intl.js_intl_options_has_time_fields(mut cx, options)?
+        if !has_ds && !has_ts {
+            if !has_date && !has_time { define_numeric(mut cx, options, "year month day hour minute second")? }
+            if !(quickjs.js_has_property(mut cx, options, cx.atom("timeZoneName")) ?? false) {
+                let v = cx.str("short")
+                let _ = quickjs.js_define_property_value_str(mut cx, options, "timeZoneName", v, quickjs.PF_C_W_E)?
+            }
+        }
+    }
+    let dtf = quickjs.js_call_constructor(mut cx, ctor, [cx.arg(args, 0), options])?
+    if zoned_calendar_mismatch(mut cx, dtf, this) ?? false { fail cx.range_error("calendar mismatch") }
+    let method = get_prop(mut cx, dtf, "format")?
+    quickjs.js_call(mut cx, method, dtf, [quickjs.mk_num(timespec_to_ms(s.ts))])?
+}
+
+fn js_zoneddatetime_to_instant(mut cx: quickjs.Rt, this: quickjs.Val) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let s = this_zoneddatetime(mut cx, this)?
+    js_create_instant(mut cx, s.ts)?
+}
+fn js_zoneddatetime_add_subtract(mut cx: quickjs.Rt, this: quickjs.Val, val: quickjs.Val, options: quickjs.Val, is_add: bool) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let s = this_zoneddatetime(mut cx, this)?
+    let d = js_to_temporal_duration(mut cx, val)?
+    let overflow_constrain = overflow_option(mut cx, options)?
+    for v in [d.years, d.months, d.weeks, d.days] {
+        if v.to_i32().to_i64() != v { fail cx.range_error("duration out of range") }
+    }
+    let time_ns = ti_duration_time_fields_to_ns(d)
+    if !is_add { time_ns = time_ns.neg() }
+    let ts = s.ts
+    if d.years != 0 || d.months != 0 || d.weeks != 0 || d.days != 0 {
+        let local = zoned_local(s)
+        let .Some(date) = add_to_calendar_date(mut cx, date_of(local), d, if is_add { 1 } else { -1 }, 0, overflow_constrain)? else { fail cx.range_error("invalid ZonedDateTime") }
+        // A zone that is not known counts as UTC here.
+        let local_ts = local_timespec(date, time_of(local))
+        ts = local_to_utc_compatible(s.time_zone, local_ts) ?? local_ts
+    }
+    js_create_zoneddatetime(mut cx, ti_ns_to_timespec(ti_timespec_to_ns(ts).add(time_ns)), s.time_zone, s.calendar)?
+}
+pub fn js_zoneddatetime_add(mut cx: quickjs.Rt, this: quickjs.Val, args: [quickjs.Val]) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    js_zoneddatetime_add_subtract(mut cx, this, if args.len() > 0 { args[0] } else { quickjs.UNDEFINED }, if args.len() > 1 { args[1] } else { quickjs.UNDEFINED }, true)?
+}
+fn js_zoneddatetime_to_plain_date_time(mut cx: quickjs.Rt, this: quickjs.Val) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let s = this_zoneddatetime(mut cx, this)?
+    js_create_plaindatetime_with_calendar(mut cx, zoned_local(s))?
+}
+fn js_zoneddatetime_to_plain_date(mut cx: quickjs.Rt, this: quickjs.Val) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let s = this_zoneddatetime(mut cx, this)?
+    let d = zoned_local(s)
+    js_create_plaindate_with_calendar(mut cx, d.year, d.month, d.day, d.calendar)?
+}
+fn js_zoneddatetime_to_plain_time(mut cx: quickjs.Rt, this: quickjs.Val) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let s = this_zoneddatetime(mut cx, this)?
+    js_create_plaintime(mut cx, time_of(zoned_local(s)))?
+}
+
+/// The time zone of a property bag.
+fn zone_from_fields(mut cx: quickjs.Rt, val: quickjs.Val, f: TIPreparedFields) -> str needs { quickjs.Host } fails { quickjs.Throw } {
+    if (f.present_mask & TI_FIELD_TIMEZONE) == 0 { return "" }
+    let s = f.time_zone.clone()
+    if s.is_empty() {
+        let v = get_prop(mut cx, val, "timeZone")?
+        return if get_zoneddatetime(mut cx, v) is .Some(z) { z.time_zone } else { "" }
+    }
+    let r = "UTC"
+    if annotation_name(s) is .Some(name) {
+        if !name.is_empty() { r = name }
+    } else if ti_parse_temporal_timezone_string(s) is .Some(offset_ns) {
+        r = if ti_tz_find_id(s) >= 0 { s.clone() } else { ti_format_canonical_timezone(offset_ns, is_utc_name(s) || s.byte(s.len() - 1) == 'Z') }
+    }
+    if is_utc_name(r) { "UTC" } else { r }
+}
+fn zoneddatetime_from_bag(mut cx: quickjs.Rt, val: quickjs.Val, options: quickjs.Val) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let cal = ti_resolve_calendar_from_object(mut cx, val)?
+    let f = ti_prepare_calendar_fields(mut cx, val, TI_FIELDS_DATE | TI_FIELDS_TIME | TI_FIELD_OFFSET | TI_FIELD_TIMEZONE, 0, false, cal)?
+    let has_year = (f.present_mask & TI_FIELD_YEAR) != 0
+    let has_month = (f.present_mask & TI_FIELD_MONTH) != 0
+    let has_month_code = (f.present_mask & TI_FIELD_MONTH_CODE) != 0
+    let has_offset = (f.present_mask & TI_FIELD_OFFSET) != 0
+    let year = if has_year { f.year.to_i32() } else { 0 }
+    let month = if has_month { f.month } else { 0 }
+    let day = if (f.present_mask & TI_FIELD_DAY) != 0 { f.day } else { 0 }
+    let t = PlainTimeData {}
+    merge_time_fields(mut t, f)
+    let time_zone = zone_from_fields(mut cx, val, f)?
+    if ti_calendar_requires_era(cal) && (f.present_mask & (TI_FIELD_ERA | TI_FIELD_ERA_YEAR)) != 0 {
+        year = with_era_year(mut cx, cal, f, year)?
+        has_year = true
+    }
+    if time_zone.is_empty() { fail cx.type_error("missing timeZone") }
+    let o = zoned_options(mut cx, options)?
+    if !has_year || (f.present_mask & TI_FIELD_DAY) == 0 || !(has_month || has_month_code) { fail cx.type_error("missing required property") }
+    if has_month_code {
+        let resolved = ti_calendar_month_code_to_month(cal, year, f.month_from_code, f.month_code_has_l)
+        if has_month && month != resolved { fail cx.range_error("monthCode and month conflict") }
+        month = resolved
+        let valid = if is_iso_like(cal) { month >= 1 && month <= 12 && !f.month_code_has_l } else { ti_calendar_validate_month_code(cal, f.month_from_code, f.month_code_has_l) }
+        if !valid { fail cx.range_error("invalid monthCode") }
+    }
+    if day < 1 { fail cx.range_error("invalid day") }
+    if month < 1 { fail cx.range_error("invalid month") }
+    if t.hour < 0 || t.minute < 0 || t.second < 0 || t.millisecond < 0 || t.microsecond < 0 || t.nanosecond < 0 { fail cx.range_error("invalid time") }
+    let date = PlainDateData {}
+    if is_iso_like(cal) {
+        let m = clamp32(month, 1, 12)
+        date = PlainDateData { year: year, month: m, day: clamp32(day, 1, pd_days_in_month(year, m)), calendar: cal }
+        if !o.overflow_constrain && (m != month || date.day != day) { fail cx.range_error("invalid ZonedDateTime") }
+    } else {
+        let (m, d) = constrain_month_day(cal, year, month, day)
+        if !o.overflow_constrain && (m != month || d != day) { fail cx.range_error("invalid ZonedDateTime") }
+        date = iso_date(cal, year, m, d)
+    }
+    // The time is not constrained: hour 25 is 1:00 of the next day.
+    let local = local_timespec(date, t)
+    let ts = local
+    let zone_ns: i64 = 0
+    let tz_id = ti_tz_find_id(time_zone)
+    if tz_id >= 0 {
+        let found: Option<(i64, i64)> = .None
+        if o.offset == OFFSET_PREFER && has_offset { found = named_local_to_utc_offset(mut cx, tz_id, local.secs, f.offset_ns)? }
+        let (utc_sec, offset_ns) = if found is .Some(c) { c } else { named_local_to_utc(mut cx, tz_id, local.secs, o.disambiguation)? }
+        ts.secs = utc_sec
+        zone_ns = offset_ns
+    } else if ti_parse_temporal_timezone_string(time_zone) is .Some(offset_ns) {
+        ts = subtract_offset(local, offset_ns)
+        zone_ns = offset_ns
+    }
+    if has_offset {
+        if o.offset == OFFSET_USE { ts = subtract_offset(local, f.offset_ns) }
+        if o.offset == OFFSET_REJECT && zone_ns != f.offset_ns { fail cx.range_error("offset does not match time zone") }
+    }
+    js_create_zoneddatetime(mut cx, ts, time_zone, cal)?
+}
+
+/// The offset in nanoseconds of a zone written as ±HH, ±HHMM or ±HH:MM.
+fn fixed_zone_offset(s: str) -> Option<i64> {
+    let n = s.len()
+    if (at(s, 0) != '+' && at(s, 0) != '-') || !(n == 3 || n == 5 || (n == 6 && s.byte(3) == ':')) { return .None }
+    let sec = two_digits(s, 1) * 3600 + (if n == 3 { 0 } else { two_digits(s, n - 2) * 60 })
+    .Some((if s.byte(0) == '-' { -sec } else { sec }) * 1000000000)
+}
+fn two_digits(s: str, i: u64) -> i64 { (at(s, i).to_i64() - 48) * 10 + at(s, i + 1).to_i64() - 48 }
+/// The offset of a named zone that a local time with the written offset `prefix_ns` has. Near a transition
+/// it is the one before the transition when that is within a minute of the written one.
+fn named_offset_near(tz_id: i32, local_sec: i64, prefix_ns: i64, has_seconds: bool) -> i64 {
+    let guess_sec = local_sec - prefix_ns / 1000000000
+    let offset = ti_tz_offset_at_sec(tz_id, guess_sec)
+    if has_seconds { return seconds_to_ns(offset) }
+    let prev = ti_tz_prev_offset_at_sec(tz_id, guess_sec)
+    let diff = prefix_ns - seconds_to_ns(prev)
+    if diff > -60000000000 && diff < 60000000000 {
+        let cand1 = local_sec - offset.to_i64()
+        let cand2 = local_sec - prev.to_i64()
+        if cand2 < cand1 && ti_tz_offset_at_sec(tz_id, cand2) == prev && ti_tz_offset_at_sec(tz_id, cand1) == offset { return seconds_to_ns(prev) }
+    }
+    seconds_to_ns(offset)
+}
+fn zoneddatetime_from_string(mut cx: quickjs.Rt, val: quickjs.Val, options: quickjs.Val) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let .Some(r) = ti_parse_iso_datetime_string(c_text(mut cx, val), TI_PARSE_DEFAULT) else { fail cx.range_error("invalid ZonedDateTime string") }
+    if !r.has_tz_annotation || !r.has_date || ((r.has_utc || r.has_tz_offset) && !r.has_time) { fail cx.range_error("invalid ZonedDateTime string") }
+    // C reads past its table of months here, which ends in this error.
+    if r.month > 13 { fail cx.range_error("invalid ZonedDateTime string") }
+    let time_zone = if is_utc_name(r.tz_annotation) { "UTC" } else { r.tz_annotation.clone() }
+    let o = zoned_options(mut cx, options)?
+    let t = PlainTimeData { hour: r.hour, minute: r.minute, second: r.second, millisecond: r.millisecond, microsecond: r.microsecond, nanosecond: r.nanosecond }
+    let local = local_timespec(PlainDateData { year: r.year, month: r.month, day: r.day }, t)
+    if r.has_utc || o.offset == OFFSET_PREFER || o.offset == OFFSET_REJECT {
+        let day = pdt_to_ordinal_days(r.year, r.month, r.day) - EPOCH_ORDINAL
+        if day < -100000000 || day > 100000000 { fail cx.range_error("invalid ZonedDateTime string") }
+    }
+    let prefix_ns = r.tz_offset_seconds.to_i64() * 1000000000 + r.tz_offset_nanoseconds.to_i64()
+    let fixed = fixed_zone_offset(time_zone)
+    let fixed_ns = fixed ?? 0
+    let tz_id = ti_tz_find_id(time_zone)
+    // What to subtract, unless `utc_sec` is known.
+    let offset_ns: i64 = 0
+    let utc_sec: Option<i64> = .None
+    if r.has_utc {
+        offset_ns = 0
+    } else if r.has_tz_offset {
+        if tz_id >= 0 {
+            let zone_ns = named_offset_near(tz_id, local.secs, prefix_ns, r.tz_offset_has_seconds)
+            if o.offset == OFFSET_REJECT {
+                let diff = prefix_ns - zone_ns
+                let matches = if r.tz_offset_has_seconds { diff == 0 } else { diff > -60000000000 && diff < 60000000000 }
+                if !matches { fail cx.range_error("offset does not match time zone") }
+                offset_ns = zone_ns
+            } else if o.offset == OFFSET_USE || (o.offset == OFFSET_PREFER && prefix_ns == zone_ns) {
+                offset_ns = prefix_ns
+            } else {
+                utc_sec = .Some(named_local_to_utc(mut cx, tz_id, local.secs, o.disambiguation)?.0)
+            }
+        } else if o.offset == OFFSET_USE || (fixed.is_none() && time_zone != "UTC") {
+            offset_ns = prefix_ns
+        } else {
+            if o.offset == OFFSET_REJECT && prefix_ns != fixed_ns { fail cx.range_error("offset does not match time zone") }
+            offset_ns = fixed_ns
+        }
+    } else if tz_id >= 0 {
+        if r.has_time {
+            utc_sec = .Some(named_local_to_utc(mut cx, tz_id, local.secs, o.disambiguation)?.0)
+        } else {
+            let sec = ti_get_start_of_day_sec(tz_id, local.secs)
+            if sec == std.i64.MIN { fail cx.range_error("multiple instants found") }
+            utc_sec = .Some(sec)
+        }
+    } else {
+        offset_ns = fixed_ns
+    }
+    let ts = if utc_sec is .Some(sec) { TimeSpec { secs: sec, nsecs: local.nsecs } } else { subtract_offset(local, offset_ns) }
+    let cal = if r.has_calendar { r.calendar } else { CAL_ISO8601 }
+    if cal == CAL_UNKNOWN { fail cx.range_error("invalid calendar ID") }
+    js_create_zoneddatetime(mut cx, ts, time_zone, cal)?
+}
+pub fn js_zoneddatetime_from(mut cx: quickjs.Rt, _this: quickjs.Val, args: [quickjs.Val]) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let val = if args.len() > 0 { args[0] } else { quickjs.UNDEFINED }
+    let options = if args.len() > 1 { args[1] } else { quickjs.UNDEFINED }
+    if val.is_obj() {
+        if get_zoneddatetime(mut cx, val) is .Some(z) {
+            let _ = zoned_options(mut cx, options)?
+            return js_create_zoneddatetime(mut cx, z.ts, z.time_zone, z.calendar)?
+        }
+        return zoneddatetime_from_bag(mut cx, val, options)?
+    }
+    if val.is_str() { return zoneddatetime_from_string(mut cx, val, options)? }
+    fail cx.type_error("unsupported argument type for Temporal.ZonedDateTime.from")
+}
+
+const JS_ZONEDDATETIME_PROTO_FUNCS: [quickjs.Def; 49] = [
+    quickjs.Def { name: "epochNanoseconds", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: FN_ZONED_DATE_TIME + 1, magic: ZG_EPOCH_NANOSECONDS }
+    quickjs.Def { name: "epochMilliseconds", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: FN_ZONED_DATE_TIME + 1, magic: ZG_EPOCH_MILLISECONDS }
+    quickjs.Def { name: "timeZoneId", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: FN_ZONED_DATE_TIME + 1, magic: ZG_TIME_ZONE_ID }
+    quickjs.Def { name: "calendarId", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: FN_ZONED_DATE_TIME + 1, magic: DG_CALENDAR_ID }
+    quickjs.Def { name: "year", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: FN_ZONED_DATE_TIME + 1, magic: DG_YEAR }
+    quickjs.Def { name: "month", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: FN_ZONED_DATE_TIME + 1, magic: DG_MONTH }
+    quickjs.Def { name: "day", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: FN_ZONED_DATE_TIME + 1, magic: DG_DAY }
+    quickjs.Def { name: "hour", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: FN_ZONED_DATE_TIME + 1, magic: TG_HOUR }
+    quickjs.Def { name: "minute", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: FN_ZONED_DATE_TIME + 1, magic: TG_HOUR + 1 }
+    quickjs.Def { name: "second", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: FN_ZONED_DATE_TIME + 1, magic: TG_HOUR + 2 }
+    quickjs.Def { name: "millisecond", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: FN_ZONED_DATE_TIME + 1, magic: TG_HOUR + 3 }
+    quickjs.Def { name: "microsecond", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: FN_ZONED_DATE_TIME + 1, magic: TG_HOUR + 4 }
+    quickjs.Def { name: "nanosecond", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: FN_ZONED_DATE_TIME + 1, magic: TG_HOUR + 5 }
+    quickjs.Def { name: "offset", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: FN_ZONED_DATE_TIME + 1, magic: ZG_OFFSET }
+    quickjs.Def { name: "offsetNanoseconds", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: FN_ZONED_DATE_TIME + 1, magic: ZG_OFFSET_NANOSECONDS }
+    quickjs.Def { name: "era", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: FN_ZONED_DATE_TIME + 1, magic: DG_ERA }
+    quickjs.Def { name: "eraYear", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: FN_ZONED_DATE_TIME + 1, magic: DG_ERA_YEAR }
+    quickjs.Def { name: "monthCode", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: FN_ZONED_DATE_TIME + 1, magic: DG_MONTH_CODE }
+    quickjs.Def { name: "inLeapYear", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: FN_ZONED_DATE_TIME + 1, magic: DG_IN_LEAP_YEAR }
+    quickjs.Def { name: "daysInYear", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: FN_ZONED_DATE_TIME + 1, magic: DG_DAYS_IN_YEAR }
+    quickjs.Def { name: "daysInWeek", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: FN_ZONED_DATE_TIME + 1, magic: DG_DAYS_IN_WEEK }
+    quickjs.Def { name: "monthsInYear", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: FN_ZONED_DATE_TIME + 1, magic: DG_MONTHS_IN_YEAR }
+    quickjs.Def { name: "hoursInDay", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: FN_ZONED_DATE_TIME + 1, magic: ZG_HOURS_IN_DAY }
+    quickjs.Def { name: "weekOfYear", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: FN_ZONED_DATE_TIME + 1, magic: DG_WEEK_OF_YEAR }
+    quickjs.Def { name: "yearOfWeek", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: FN_ZONED_DATE_TIME + 1, magic: DG_YEAR_OF_WEEK }
+    quickjs.Def { name: "daysInMonth", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: FN_ZONED_DATE_TIME + 1, magic: DG_DAYS_IN_MONTH }
+    quickjs.Def { name: "dayOfYear", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: FN_ZONED_DATE_TIME + 1, magic: DG_DAY_OF_YEAR }
+    quickjs.Def { name: "dayOfWeek", kind: quickjs.DEF_GETSET, flags: quickjs.PF_CONFIGURABLE, id: FN_ZONED_DATE_TIME + 1, magic: DG_DAY_OF_WEEK }
+    quickjs.Def { name: "add", len: 1, id: FN_ZONED_DATE_TIME + 2, magic: 1 }
+    quickjs.Def { name: "subtract", len: 1, id: FN_ZONED_DATE_TIME + 2, magic: 0 }
+    quickjs.Def { name: "round", len: 1, id: FN_ZONED_DATE_TIME + 3 }
+    quickjs.Def { name: "until", len: 1, id: FN_ZONED_DATE_TIME + 4, magic: 1 }
+    quickjs.Def { name: "since", len: 1, id: FN_ZONED_DATE_TIME + 4, magic: 0 }
+    quickjs.Def { name: "startOfDay", len: 0, id: FN_ZONED_DATE_TIME + 5 }
+    quickjs.Def { name: "getTimeZoneTransition", len: 1, id: FN_ZONED_DATE_TIME + 6 }
+    quickjs.Def { name: "equals", len: 1, id: FN_ZONED_DATE_TIME + 7 }
+    quickjs.Def { name: "with", len: 1, id: FN_ZONED_DATE_TIME + 8 }
+    quickjs.Def { name: "withCalendar", len: 1, id: FN_ZONED_DATE_TIME + 9 }
+    quickjs.Def { name: "withPlainTime", len: 0, id: FN_ZONED_DATE_TIME + 10 }
+    quickjs.Def { name: "withTimeZone", len: 1, id: FN_ZONED_DATE_TIME + 11 }
+    quickjs.Def { name: "toString", len: 0, id: FN_ZONED_DATE_TIME + 12 }
+    quickjs.Def { name: "toJSON", len: 0, id: FN_ZONED_DATE_TIME + 13 }
+    quickjs.Def { name: "toLocaleString", len: 0, id: FN_ZONED_DATE_TIME + 14 }
+    quickjs.Def { name: "valueOf", len: 0, id: FN_ZONED_DATE_TIME + 15 }
+    quickjs.Def { name: "toInstant", len: 0, id: FN_ZONED_DATE_TIME + 16 }
+    quickjs.Def { name: "toPlainDateTime", len: 0, id: FN_ZONED_DATE_TIME + 17 }
+    quickjs.Def { name: "toPlainDate", len: 0, id: FN_ZONED_DATE_TIME + 18 }
+    quickjs.Def { name: "toPlainTime", len: 0, id: FN_ZONED_DATE_TIME + 19 }
+    quickjs.Def { name: "[Symbol.toStringTag]", kind: quickjs.DEF_STR, flags: quickjs.PF_CONFIGURABLE, s: "Temporal.ZonedDateTime" }
+]
+const JS_ZONEDDATETIME_STATIC_FUNCS: [quickjs.Def; 2] = [
+    quickjs.Def { name: "from", len: 1, id: FN_ZONED_DATE_TIME + 20 }
+    quickjs.Def { name: "compare", len: 2, id: FN_ZONED_DATE_TIME + 21 }
+]
+pub fn zoneddatetime_call(mut cx: quickjs.Rt, i: u32, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    match i {
+        0 => js_zoneddatetime_constructor(mut cx, this, args)?
+        1 => js_zoneddatetime_get_field(mut cx, this, args.magic)?
+        2 => js_zoneddatetime_add_subtract(mut cx, this, cx.arg(args, 0), cx.arg(args, 1), args.magic != 0)?
+        3 => js_zoneddatetime_round(mut cx, this, args)?
+        4 => js_zoneddatetime_difference(mut cx, this, args, args.magic != 0)?
+        5 => js_zoneddatetime_start_of_day(mut cx, this)?
+        6 => js_zoneddatetime_get_time_zone_transition(mut cx, this, args)?
+        7 => js_zoneddatetime_equals(mut cx, this, args)?
+        8 => js_zoneddatetime_with(mut cx, this, args)?
+        9 => js_zoneddatetime_with_calendar(mut cx, this, args)?
+        10 => js_zoneddatetime_with_plain_time(mut cx, this, args)?
+        11 => js_zoneddatetime_with_time_zone(mut cx, this, args)?
+        12 => js_zoneddatetime_to_string(mut cx, this, cx.arg(args, 0))?
+        13 => js_zoneddatetime_to_string(mut cx, this, quickjs.UNDEFINED)?
+        14 => js_zoneddatetime_to_locale_string(mut cx, this, args)?
+        15 => { fail cx.type_error("cannot compare Temporal.ZonedDateTime with < or >") }
+        16 => js_zoneddatetime_to_instant(mut cx, this)?
+        17 => js_zoneddatetime_to_plain_date_time(mut cx, this)?
+        18 => js_zoneddatetime_to_plain_date(mut cx, this)?
+        19 => js_zoneddatetime_to_plain_time(mut cx, this)?
+        20 => js_zoneddatetime_from(mut cx, this, arg_list(cx, args))?
+        21 => js_zoneddatetime_compare(mut cx, args)?
+        _ => { fail unknown_function(mut cx) }
+    }
+}
+pub fn js_add_zoneddatetime(mut cx: quickjs.Rt, temporal_obj: quickjs.Val) needs { quickjs.Host } fails { quickjs.Throw } {
+    let ctor = quickjs.js_new_cconstructor(mut cx, CL_ZONED_DATE_TIME, "ZonedDateTime", FN_ZONED_DATE_TIME, 2, quickjs.CF_CTOR, 0, quickjs.UNDEFINED, JS_ZONEDDATETIME_STATIC_FUNCS, JS_ZONEDDATETIME_PROTO_FUNCS, quickjs.NEW_CTOR_NO_GLOBAL)
+    let _ = quickjs.js_define_property_value_str(mut cx, temporal_obj, "ZonedDateTime", ctor, quickjs.PF_WRITABLE | quickjs.PF_CONFIGURABLE)?
+}

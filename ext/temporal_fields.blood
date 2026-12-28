@@ -1,0 +1,196 @@
+namespace temporal
+
+fn finite_or_throw(mut cx: quickjs.Rt, d: f64, msg: str) -> f64 fails { quickjs.Throw } { if is_finite(d) { d } else { fail cx.range_error(msg) } }
+fn ti_to_integer_with_truncation(mut cx: quickjs.Rt, v: quickjs.Val) -> i64 needs { quickjs.Host } fails { quickjs.Throw } {
+    let d = quickjs.js_to_float64(mut cx, v)?
+    finite_or_throw(mut cx, d, "value must be finite")?.to_i64()
+}
+fn ti_to_positive_integer_with_truncation(mut cx: quickjs.Rt, v: quickjs.Val) -> i32 needs { quickjs.Host } fails { quickjs.Throw } {
+    let d = quickjs.js_to_float64(mut cx, v)?
+    if !is_finite(d) || d <= 0.0 { fail cx.range_error("value must be a finite positive number") }
+    d.to_i32()
+}
+
+/// The calendar of a Temporal object that has one.
+fn calendar_of(mut cx: quickjs.Rt, v: quickjs.Val) -> Option<i32> {
+    if get_plaindate(cx, v) is .Some(d) { return .Some(d.calendar) }
+    if get_plaindatetime(cx, v) is .Some(d) { return .Some(d.calendar) }
+    if get_plainmonthday(cx, v) is .Some(d) { return .Some(d.calendar) }
+    if get_plainyearmonth(cx, v) is .Some(d) { return .Some(d.calendar) }
+    if get_zoneddatetime(mut cx, v) is .Some(d) { return .Some(d.calendar) }
+    .None
+}
+/// ToTemporalCalendarIdentifier.
+pub fn ti_resolve_calendar_value(mut cx: quickjs.Rt, cal_v: quickjs.Val) -> i32 needs { quickjs.Host } fails { quickjs.Throw } {
+    if cal_v.is_str() {
+        let s = cx.text(cal_v)
+        let first = at(s, 0)
+        let looks_temporal = is_digit(s, 0) || first == '+' || first == '-' || ((first == 'T' || first == 't') && is_digit(s, 1))
+        let cal = if looks_temporal { ti_parse_temporal_calendar_string(s) } else { ti_canonicalize_calendar(s) }
+        if cal == CAL_UNKNOWN { fail cx.range_error("invalid calendar ID") }
+        return cal
+    }
+    let .Some(cal) = calendar_of(mut cx, cal_v) else { fail cx.type_error("invalid calendar") }
+    cal
+}
+/// The calendar of the `calendar` property, ISO 8601 if it is undefined.
+pub fn ti_resolve_calendar_from_object(mut cx: quickjs.Rt, obj: quickjs.Val) -> i32 needs { quickjs.Host } fails { quickjs.Throw } {
+    let v = get_prop(mut cx, obj, "calendar")?
+    if v.is_undef() { return CAL_ISO8601 }
+    ti_resolve_calendar_value(mut cx, v)?
+}
+
+/// Throws a TypeError unless `obj` can be the argument of a `with` method.
+pub fn ti_is_partial_temporal_object(mut cx: quickjs.Rt, obj: quickjs.Val) needs { quickjs.Host } fails { quickjs.Throw } {
+    if !obj.is_obj() { fail cx.type_error("expected an object") }
+    if calendar_of(mut cx, obj).is_some() || get_plaintime(cx, obj).is_some() { fail cx.type_error("object must not be a Temporal instance") }
+    if !get_prop(mut cx, obj, "calendar")?.is_undef() { fail cx.type_error("object must not have a calendar property") }
+    if !get_prop(mut cx, obj, "timeZone")?.is_undef() { fail cx.type_error("object must not have a timeZone property") }
+}
+
+pub fn ti_get_month_code(mut cx: quickjs.Rt, cal: i32, year: i32, month: i32) -> quickjs.Val {
+    let (mc, has_l) = ti_calendar_month_to_month_code(cal, year, month)
+    let l = if has_l { "L" } else { "" }
+    cx.str("M${pad2(mc.to_i64())}$l")
+}
+
+/// Reads an integer property and marks it as present.
+fn read_int(mut cx: quickjs.Rt, obj: quickjs.Val, name: str, field: u32, mask: u32, mut out: TIPreparedFields) -> i64 needs { quickjs.Host } fails { quickjs.Throw } {
+    if mask & field == 0 { return 0 }
+    let v = get_prop(mut cx, obj, name)?
+    if v.is_undef() { return 0 }
+    if field == TI_FIELD_YEAR && ti_is_minus_zero(v) { fail cx.range_error("minus zero year is not allowed") }
+    let n = if field == TI_FIELD_DAY || field == TI_FIELD_MONTH { ti_to_positive_integer_with_truncation(mut cx, v)?.to_i64() } else { ti_to_integer_with_truncation(mut cx, v)? }
+    out.present_mask |= field
+    n
+}
+/// The text of a property that must convert to a string without ToString.
+fn read_string(mut cx: quickjs.Rt, obj: quickjs.Val, name: str) -> Option<str> needs { quickjs.Host } fails { quickjs.Throw } {
+    let v = get_prop(mut cx, obj, name)?
+    if v.is_undef() { return .None }
+    let prim = quickjs.js_to_primitive(mut cx, v, quickjs.HINT_STRING)?
+    if !prim.is_str() { fail cx.type_error("$name must be a string") }
+    .Some(c_text(mut cx, prim))
+}
+/// Nanoseconds of a valid offset string.
+@overflow(wrap)
+fn offset_string_to_ns(s: str) -> i64 {
+    let len = s.len()
+    if len < 9 { return offset_to_ns(s, 0, len) ?? 0 }
+    let ns = (digits2(s, 1) * 3600 + digits2(s, 4) * 60 + digits2(s, 7)).to_i64() * 1000000000
+    let frac: i32 = 0
+    if len > 10 {
+        for i in 10..len { frac = frac * 10 + digit(s, i) }
+        for _ in (len - 10)..9 { frac *= 10 }
+    }
+    if s.byte(0) == '-' { -(ns + frac.to_i64()) } else { ns + frac.to_i64() }
+}
+const FIELD_NAMES: [str; 15] = [
+    "year", "month", "monthCode", "day", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond"
+    "offset", "timeZone", "calendar", "era", "eraYear"
+]
+/// PrepareCalendarFields: reads the fields of `field_mask` in alphabetical order. Those of
+/// `required_mask` must be there; if `partial`, at least one must.
+pub fn ti_prepare_calendar_fields(mut cx: quickjs.Rt, obj: quickjs.Val, field_mask: u32, required_mask: u32, partial: bool, calendar: i32) -> TIPreparedFields needs { quickjs.Host } fails { quickjs.Throw } {
+    let out = TIPreparedFields { calendar: calendar }
+    if !obj.is_obj() { fail cx.type_error("expected an object") }
+    let mask = if calendar != CAL_ISO8601 { field_mask | TI_FIELD_ERA | TI_FIELD_ERA_YEAR } else { field_mask }
+
+    out.day = read_int(mut cx, obj, "day", TI_FIELD_DAY, mask, mut out)?.to_i32()
+    if mask & TI_FIELD_ERA != 0 {
+        let v = get_prop(mut cx, obj, "era")?
+        if !v.is_undef() {
+            let s = quickjs.js_to_string(mut cx, v)?
+            out.era = ti_string_to_era(c_text(mut cx, s))
+            out.present_mask |= TI_FIELD_ERA
+        }
+    }
+    out.era_year = read_int(mut cx, obj, "eraYear", TI_FIELD_ERA_YEAR, mask, mut out)?
+    out.hour = read_int(mut cx, obj, "hour", TI_FIELD_HOUR, mask, mut out)?.to_i32()
+    out.microsecond = read_int(mut cx, obj, "microsecond", TI_FIELD_MICROSECOND, mask, mut out)?.to_i32()
+    out.millisecond = read_int(mut cx, obj, "millisecond", TI_FIELD_MILLISECOND, mask, mut out)?.to_i32()
+    out.minute = read_int(mut cx, obj, "minute", TI_FIELD_MINUTE, mask, mut out)?.to_i32()
+    out.month = read_int(mut cx, obj, "month", TI_FIELD_MONTH, mask, mut out)?.to_i32()
+    if mask & TI_FIELD_MONTH_CODE != 0 {
+        if read_string(mut cx, obj, "monthCode")? is .Some(mc) {
+            let has_l = mc.len() == 4 && mc.byte(3) == 'L'
+            if at(mc, 0) != 'M' || digits2(mc, 1) < 0 || (mc.len() != 3 && !has_l) { fail cx.range_error("monthCode is not well-formed") }
+            out.month_from_code = digits2(mc, 1)
+            out.month_code_has_l = has_l
+            out.present_mask |= TI_FIELD_MONTH_CODE
+        }
+    }
+    out.nanosecond = read_int(mut cx, obj, "nanosecond", TI_FIELD_NANOSECOND, mask, mut out)?.to_i32()
+    if mask & TI_FIELD_OFFSET != 0 {
+        if read_string(mut cx, obj, "offset")? is .Some(s) {
+            if s != "Z" && s != "z" {
+                if !ti_is_valid_plain_offset_string(s) { fail cx.range_error("invalid offset string") }
+                out.offset_ns = offset_string_to_ns(s)
+            }
+            out.present_mask |= TI_FIELD_OFFSET
+        }
+    }
+    out.second = read_int(mut cx, obj, "second", TI_FIELD_SECOND, mask, mut out)?.to_i32()
+    if mask & TI_FIELD_TIMEZONE != 0 {
+        let v = get_prop(mut cx, obj, "timeZone")?
+        if !v.is_undef() {
+            if v.is_str() {
+                let tz = c_text(mut cx, v)
+                if ti_is_minus_zero_year(tz) { fail cx.range_error("minus zero year is not allowed") }
+                if ti_parse_temporal_timezone_string(tz).is_none() { fail cx.range_error("invalid timeZone") }
+                out.time_zone = cut_time_zone(tz)
+            } else {
+                let .Some(z) = get_zoneddatetime(mut cx, v) else { fail cx.type_error("timeZone must be a string or object") }
+                out.time_zone = z.time_zone
+            }
+            out.present_mask |= TI_FIELD_TIMEZONE
+        }
+    }
+    out.year = read_int(mut cx, obj, "year", TI_FIELD_YEAR, mask, mut out)?
+
+    let missing = required_mask & ~out.present_mask
+    if missing != 0 {
+        for i in 0..15 {
+            if (missing >> i.to_u32()) & 1 != 0 { fail cx.type_error("missing ${FIELD_NAMES[i]}") }
+        }
+    }
+    if partial && out.present_mask == 0 { fail cx.type_error("object must contain at least one property") }
+    out
+}
+
+/// Year, month and day in the calendar; day is 0 without `require_day`.
+pub fn ti_resolve_date_from_fields(mut cx: quickjs.Rt, mut fields: TIPreparedFields, overflow_constrain: bool, require_day: bool) -> (i32, i32, i32) needs { quickjs.Host } fails { quickjs.Throw } {
+    let present = fields.present_mask
+    let cal = fields.calendar
+    let has_year = present & TI_FIELD_YEAR != 0
+    let has_era = present & TI_FIELD_ERA != 0
+    let has_era_year = present & TI_FIELD_ERA_YEAR != 0
+    let year = fields.year.to_i32()
+    if cal != CAL_ISO8601 && (has_era || has_era_year) {
+        if !has_era || !has_era_year { fail cx.type_error("era and eraYear must both be present") }
+        if !ti_calendar_requires_era(cal) {
+            if !has_year { fail cx.type_error("era and eraYear cannot replace year for calendar not using eras") }
+        } else {
+            let .Some(y) = ti_calendar_era_to_calendar_year(cal, fields.era, fields.era_year.to_i32()) else { fail cx.range_error("invalid era") }
+            if has_year && year != y { fail cx.range_error("year and era/eraYear must agree") }
+            year = y
+            has_year = true
+        }
+    }
+    if !has_year || (require_day && present & TI_FIELD_DAY == 0) || present & (TI_FIELD_MONTH | TI_FIELD_MONTH_CODE) == 0 {
+        fail cx.type_error("missing required property")
+    }
+    let month = if present & TI_FIELD_MONTH != 0 { fields.month } else { 0 }
+    if present & TI_FIELD_MONTH_CODE != 0 {
+        if !ti_calendar_validate_month_code(cal, fields.month_from_code, fields.month_code_has_l) { fail cx.range_error("monthCode is not valid for this calendar") }
+        let resolved = ti_calendar_month_code_to_month(cal, year, fields.month_from_code, fields.month_code_has_l)
+        if present & TI_FIELD_MONTH != 0 {
+            if resolved >= 0 && month != resolved { fail cx.range_error("month and monthCode must agree") }
+        } else { month = resolved }
+    }
+    let m = std.num.clamp(month, 1, ti_calendar_months_in_year(cal, year))
+    let day: i32 = 0
+    if require_day { day = std.num.clamp(fields.day, 1, ti_calendar_days_in_month(cal, year, m)) }
+    if !overflow_constrain && (m != month || (require_day && day != fields.day)) { fail cx.range_error("invalid date") }
+    (year, m, day)
+}

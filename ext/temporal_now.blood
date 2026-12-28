@@ -1,0 +1,60 @@
+namespace temporal
+
+fn now_get_system_time() -> TimeSpec needs { quickjs.Host } {
+    let (secs, nsecs) = floor_divrem64(quickjs.Host.wall_ns(), 1000000000)
+    TimeSpec { secs: secs, nsecs: nsecs.to_u32() }
+}
+/// The time zone of an argument; the default one if it is undefined.
+fn now_get_canonical_timezone(mut cx: quickjs.Rt, v: quickjs.Val) -> str needs { quickjs.Host } fails { quickjs.Throw } {
+    if v.is_undef() { return ti_get_default_timezone() }
+    if !v.is_str() { fail cx.type_error("invalid time zone") }
+    let s = c_text(mut cx, v)
+    let .Some(offset_ns) = ti_parse_temporal_timezone_string(s) else { fail cx.range_error("invalid time zone") }
+    let .Some(id) = ti_canonicalize_timezone_identifier(s, offset_ns) else { fail cx.range_error("invalid time zone") }
+    id
+}
+fn now_local(mut cx: quickjs.Rt, v: quickjs.Val) -> PlainDateTimeData needs { quickjs.Host } fails { quickjs.Throw } {
+    let tz = now_get_canonical_timezone(mut cx, v)?
+    let ts = now_get_system_time()
+    ti_zoneddatetime_to_local(tz, ts.secs, ts.nsecs.to_i32())
+}
+
+pub fn now_call(mut cx: quickjs.Rt, i: u32, _this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let a0 = cx.arg(args, 0)
+    match i {
+        0 => js_create_instant(mut cx, now_get_system_time())?,
+        1 => {
+            let d = now_local(mut cx, a0)?
+            js_create_plaindate(mut cx, d.year, d.month, d.day)?
+        },
+        2 => {
+            let d = now_local(mut cx, a0)?
+            js_create_plaindatetime(mut cx, d)?
+        },
+        3 => {
+            let d = now_local(mut cx, a0)?
+            js_create_plaintime(mut cx, PlainTimeData {
+                hour: d.hour, minute: d.minute, second: d.second, millisecond: d.millisecond, microsecond: d.microsecond, nanosecond: d.nanosecond
+            })?
+        },
+        4 => {
+            let tz = now_get_canonical_timezone(mut cx, a0)?
+            js_create_zoneddatetime(mut cx, now_get_system_time(), tz, CAL_ISO8601)?
+        },
+        _ => cx.str(ti_get_default_timezone()),
+    }
+}
+const JS_NOW_FUNCS: [quickjs.Def; 7] = [
+    quickjs.Def { name: "instant", id: FN_NOW }
+    quickjs.Def { name: "plainDateISO", id: FN_NOW + 1 }
+    quickjs.Def { name: "plainDateTimeISO", id: FN_NOW + 2 }
+    quickjs.Def { name: "plainTimeISO", id: FN_NOW + 3 }
+    quickjs.Def { name: "zonedDateTimeISO", id: FN_NOW + 4 }
+    quickjs.Def { name: "timeZoneId", id: FN_NOW + 5 }
+    quickjs.Def { name: "[Symbol.toStringTag]", kind: quickjs.DEF_STR, flags: quickjs.PF_CONFIGURABLE, s: "Temporal.Now" }
+]
+pub fn js_add_now(mut cx: quickjs.Rt, temporal_obj: quickjs.Val) needs { quickjs.Host } fails { quickjs.Throw } {
+    let now_obj = quickjs.js_new_object(mut cx)
+    quickjs.js_set_property_function_list(mut cx, now_obj, JS_NOW_FUNCS)
+    let _ = quickjs.js_define_property_value(mut cx, temporal_obj, cx.atom("Now"), now_obj, quickjs.PF_WRITABLE | quickjs.PF_CONFIGURABLE)?
+}

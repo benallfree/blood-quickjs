@@ -4,4 +4,6 @@ Package {
     name: "quickjs"
     version: "0.2.0"
     caps: []
+    // threads, for the tests of shared memory
+    test_caps: [.Scheduler]
 }

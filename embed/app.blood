@@ -1,0 +1,206 @@
+namespace embed
+
+/// A document: named text fields.
+struct Doc {
+    names: Vec<str> = []
+    values: Vec<str> = []
+    /// JavaScript has an object for it.
+    open: bool = true
+}
+fn Doc.find(d: Doc, name: str) -> Option<u64> {
+    for i in 0..d.names.len() { if d.names[i] == name { return .Some(i) } }
+    .None
+}
+fn Doc.value(d: Doc, name: str) -> Option<str> {
+    if d.find(name) is .Some(i) { .Some(d.values[i].clone()) } else { .None }
+}
+
+/// A host function that waits.
+@derive(Copy)
+struct Waiting {
+    call: quickjs.Suspension
+    /// What it was asked for.
+    n: i32
+}
+
+/// What the host functions share with the program.
+struct App {
+    /// The number of a document is the handle of its objects.
+    docs: Vec<Doc> = []
+    /// Class of the document objects; the engine gives it.
+    doc_class: u32 = 0
+    /// Lines written by JavaScript.
+    log: Vec<str> = []
+    waiting: Vec<Waiting> = []
+    promised: Vec<quickjs.Deferred> = []
+    modules: Map<str, str> = Map.new()
+    /// `Host.now_ns` goes up by this with every question.
+    clock_step: u64 = 0
+    clock: u64 = 0
+    interrupt: bool = false
+}
+
+// Numbers of the host functions.
+const F_LOG: u32 = 1
+const F_FAIL: u32 = 2
+const F_WAIT: u32 = 3
+const F_LATER: u32 = 4
+const F_CALL_BACK: u32 = 5
+const F_ADD: u32 = 6
+const F_DOC: u32 = 7
+const F_DOC_SIZE: u32 = 8
+const F_STACK: u32 = 9
+const F_BAD_WAIT: u32 = 10
+
+/// The engine's host: every question of the engine ends here.
+layer AppHost(st: view std.sync.Mutex<App>): quickjs.Host {
+    fn write(s: [u8]) { st.with { mut a => a.log.push(std.text.from_utf8_lossy(s)) } }
+    fn now_ms() -> f64 { 0.0 }
+    fn now_ns() -> u64 {
+        st.with { mut a =>
+            a.clock += a.clock_step
+            a.clock
+        }
+    }
+    fn interrupted() -> bool { st.with { mut a => a.interrupt } }
+    fn tz_offset(_ms: f64) -> i32 { 0 }
+    fn random_seed() -> u64 { 1 }
+    fn call(mut cx: quickjs.Rt, id: u32, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val fails { quickjs.Throw } {
+        provide { AppHost(st) } { app_call(mut cx, st, id, this, args)? }
+    }
+    fn extension(mut cx: quickjs.Rt, _id: u32, _this: quickjs.Val, _args: quickjs.Args) -> quickjs.Val fails { quickjs.Throw } { fail cx.type_error("no extensions") }
+    fn module_name(_base: str, name: str) -> str fails { quickjs.NoModule } { name.clone() }
+    fn module_source(name: str) -> str fails { quickjs.NoModule } {
+        st.with({ mut a => a.modules.lookup(name) }) ?? fail quickjs.NoModule {}
+    }
+    fn sleep_ns(_ns: u64) {}
+    fn object_get(mut cx: quickjs.Rt, o: quickjs.HostObject, key: quickjs.Val) -> Option<quickjs.Val> fails { quickjs.Throw } {
+        if key.is_symbol() { return .None }
+        let name = provide { AppHost(st) } { quickjs.js_to_text(mut cx, key)? }
+        if name == "secret" { fail cx.type_error("secret is not readable") }
+        let v = st.with { mut a => a.docs[o.handle].value(name) }
+        if v is .Some(s) { .Some(cx.str(s)) } else { .None }
+    }
+    fn object_set(mut cx: quickjs.Rt, o: quickjs.HostObject, key: quickjs.Val, v: quickjs.Val) -> bool fails { quickjs.Throw } {
+        // Symbols and names with an underscore stay ordinary properties.
+        if key.is_symbol() { return false }
+        provide { AppHost(st) } {
+            let name = quickjs.js_to_text(mut cx, key)?
+            if name.starts_with("_") { return false }
+            let text = quickjs.js_to_text(mut cx, v)?
+            st.with { mut a =>
+                if a.docs[o.handle].find(name) is .Some(i) {
+                    a.docs[o.handle].values[i] = text.clone()
+                } else {
+                    a.docs[o.handle].names.push(name.clone())
+                    a.docs[o.handle].values.push(text.clone())
+                }
+            }
+        }
+        true
+    }
+    fn object_delete(mut cx: quickjs.Rt, o: quickjs.HostObject, key: quickjs.Val) -> bool fails { quickjs.Throw } {
+        if key.is_symbol() { return true }
+        let name = provide { AppHost(st) } { quickjs.js_to_text(mut cx, key)? }
+        if name == "id" { return false }
+        st.with { mut a =>
+            if a.docs[o.handle].find(name) is .Some(i) {
+                let _ = try a.docs[o.handle].names.remove(i)
+                let _ = try a.docs[o.handle].values.remove(i)
+            }
+        }
+        true
+    }
+    fn object_keys(mut cx: quickjs.Rt, o: quickjs.HostObject) -> Vec<quickjs.Val> fails { quickjs.Throw } {
+        let names = st.with { mut a => a.docs[o.handle].names.clone() }
+        let out: Vec<quickjs.Val> = []
+        for n in names { out.push(cx.str(n)) }
+        out
+    }
+}
+
+/// The host functions.
+fn app_call(mut cx: quickjs.Rt, st: std.sync.Mutex<App>, id: u32, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
+    let a0 = cx.arg(args, 0)
+    match id {
+        F_LOG => {
+            let s = quickjs.js_to_text(mut cx, a0)?
+            st.with { mut a => a.log.push(s.clone()) }
+            quickjs.UNDEFINED
+        },
+        F_FAIL => {
+            let s = quickjs.js_to_text(mut cx, a0)?
+            fail cx.range_error(s)
+        },
+        F_WAIT => {
+            let n = quickjs.js_to_int32(mut cx, a0)?
+            let call = quickjs.js_suspend_call(mut cx)?
+            st.with { mut a => a.waiting.push(Waiting { call, n }) }
+            quickjs.SUSPENDED
+        },
+        F_LATER => {
+            let d = quickjs.js_new_deferred(mut cx)?
+            st.with { mut a => a.promised.push(d) }
+            quickjs.js_deferred_promise(cx, d)
+        },
+        F_CALL_BACK => quickjs.js_call(mut cx, a0, quickjs.UNDEFINED, [cx.arg(args, 1)])?,
+        // `add` made with a number of its own.
+        F_ADD => {
+            let x = quickjs.js_to_float64(mut cx, a0)?
+            quickjs.mk_num(x + cx.func_data(args, 0).num())
+        },
+        F_DOC => {
+            let handle = st.with { mut a =>
+                a.docs.push(Doc {})
+                (a.docs.len() - 1).to_u32()
+            }
+            quickjs.js_new_host_object_for(mut cx, doc_class(st), handle, this)?
+        },
+        F_DOC_SIZE => {
+            let h = quickjs.js_host_handle(mut cx, this, doc_class(st))?
+            quickjs.mk_i64(st.with({ mut a => a.docs[h].names.len() }).to_i64())
+        },
+        F_STACK => {
+            let e = cx.type_error("here")
+            let _ = e
+            let v = quickjs.js_take_error(mut cx)
+            let s = quickjs.js_get_property_str(mut cx, v, "stack")?
+            s
+        },
+        F_BAD_WAIT => quickjs.SUSPENDED,
+        _ => { fail cx.type_error("unknown host function") },
+    }
+}
+fn doc_class(st: std.sync.Mutex<App>) -> u32 { st.with { mut a => a.doc_class } }
+
+/// An engine with the host functions as global variables.
+fn new_engine(st: std.sync.Mutex<App>, limits: quickjs.Limits) -> quickjs.Rt needs { quickjs.Host } fails { quickjs.Throw } {
+    let cx = quickjs.js_new_engine(limits)
+    let scope = cx.mark()
+    let global = quickjs.js_get_global_object(cx)
+    let functions: [(str, u32, u8); 7] = [("log", F_LOG, 1), ("hostFail", F_FAIL, 1), ("wait", F_WAIT, 1),
+        ("later", F_LATER, 0), ("callBack", F_CALL_BACK, 2), ("hostStack", F_STACK, 0), ("badWait", F_BAD_WAIT, 0)]
+    for f in functions {
+        let v = quickjs.js_new_host_function(mut cx, f.1, f.0, f.2)
+        let _ = quickjs.js_set_property_str(mut cx, global, f.0, v)?
+    }
+    let add = quickjs.js_new_host_function_data(mut cx, F_ADD, "addTen", 1, [quickjs.mk_int(10)])
+    let _ = quickjs.js_set_property_str(mut cx, global, "addTen", add)?
+
+    let class = quickjs.js_new_host_class(mut cx, quickjs.HostClassDef { name: "Doc", intercept: true, finalize: true })
+    st.with { mut a => a.doc_class = class }
+    let proto = quickjs.js_host_class_proto(cx, class)
+    let size = quickjs.js_new_host_function(mut cx, F_DOC_SIZE, "size", 0)
+    // Not enumerable, as the methods of built-in classes.
+    let _ = quickjs.js_define_property_value_str(mut cx, proto, "size", size, quickjs.PF_WRITABLE | quickjs.PF_CONFIGURABLE)?
+    let ctor = quickjs.js_new_host_constructor(mut cx, class, F_DOC, "Doc", 0)
+    let _ = quickjs.js_set_property_str(mut cx, global, "Doc", ctor)?
+    cx.release(scope)
+    cx
+}
+
+/// Closes the documents whose objects were collected.
+fn close_freed(mut cx: quickjs.Rt, st: std.sync.Mutex<App>) {
+    for f in quickjs.js_take_freed(mut cx) { st.with { mut a => a.docs[f.handle] = Doc { open: false } } }
+}
+fn close_app(move st: std.sync.Mutex<App>) { let _ = std.sync.Mutex.into_inner(move st) }

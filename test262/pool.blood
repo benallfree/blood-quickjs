@@ -1,0 +1,226 @@
+namespace run262
+
+// Tests run in worker processes, because a trap ends the process. The parent writes one line,
+// `INDEX PATH`, for each test; the worker answers with a line of numbers and three texts.
+
+/// One test's result.
+struct Answer {
+    /// 0: passed, 1: failed, 2: skipped.
+    status: u8 = 0
+    /// Bytes in use by the engine after the test.
+    memory: u64 = 0
+    report: Report
+}
+
+fn encode_answer(a: Answer) -> str {
+    let r = a.report
+    "R ${a.status} ${a.memory} ${r.new_errors} ${r.changed_errors} ${r.fixed_errors} ${r.errors.len()} ${r.text.len()} ${r.failure.len()}\n${r.errors}${r.text}${r.failure}"
+}
+
+/// The answer at the start of `b`, or `.None` while it is incomplete. Bad data is a failed test.
+fn decode_answer(b: [u8]) -> Option<Answer> {
+    let end: u64 = 0
+    while end < b.len() && b[end] != '\n' { end += 1 }
+    if end == b.len() { return .None }
+    let head = std.text.from_utf8_lossy(b[0..end])
+    let f = head.split(" ")
+    let n: Vec<u64> = []
+    for i in 1..f.len() { n.push(std.num.parse_u64(f[i]) ?? 0) }
+    if f[0] != "R" || n.len() != 8 {
+        return .Some(Answer { status: 1, report: Report { failure: "bad answer from the worker: $head" } })
+    }
+    let p = end + 1
+    if b.len() < p + n[5] + n[6] + n[7] { return .None }
+    let errors = std.text.from_utf8_lossy(b[p..p + n[5]])
+    p += n[5]
+    let text = std.text.from_utf8_lossy(b[p..p + n[6]])
+    p += n[6]
+    let failure = std.text.from_utf8_lossy(b[p..p + n[7]])
+    .Some(Answer {
+        status: n[0].to_u8()
+        memory: n[1]
+        report: Report { errors, text, failure, new_errors: n[2].to_u32(), changed_errors: n[3].to_u32(), fixed_errors: n[4].to_u32() }
+    })
+}
+
+/// What all workers share while they run.
+struct Job {
+    /// Arguments that start a worker.
+    args: Vec<str>
+    env: Vec<str>
+    program: str
+    tests: Vec<str>
+    /// The indexes in `tests` to run.
+    todo: Vec<u64>
+    time_limit_ns: u64
+    slow_ms: u64
+    progress: bool
+    compact: bool
+    keep_errors: bool
+}
+
+struct Totals {
+    count: u64 = 0
+    failed: u64 = 0
+    skipped: u64 = 0
+    excluded: u64 = 0
+    crashed: u64 = 0
+    timed_out: u64 = 0
+    new_errors: u64 = 0
+    changed_errors: u64 = 0
+    fixed_errors: u64 = 0
+    memory_sum: u64 = 0
+    memory_max: u64 = 0
+    memory_max_test: str = ""
+    failures: Vec<Failure> = []
+    errors: Vec<str> = []
+    last_progress: u64 = 0
+    dots: u64 = 0
+    shown_failed: u64 = 0
+    shown_skipped: u64 = 0
+    /// Why the run cannot go on.
+    broken: str = ""
+}
+struct Failure { index: u64, text: str }
+
+/// Runs the tests of `job` on `width` worker processes.
+fn run_pool(job: Job, width: u64, start: Totals) -> Totals needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    let next = std.sync.Atomic.new<u64>(0)
+    let totals = std.sync.Mutex.new(start.clone())
+    let slots = Vec.filled<u8>(width, 0)
+    std.tasks.par_for(slots) { _ => run_slot(job, next, totals) }
+    std.sync.Mutex.into_inner(move totals)
+}
+
+/// Keeps one worker process busy until no test is left, starting it again when it dies.
+priv fn run_slot(job: Job, next: std.sync.Atomic<u64>, totals: std.sync.Mutex<Totals>) needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    while next.load(.Relaxed) < job.todo.len() {
+        let cmd = std.sys.command(job.program)
+        cmd.args = job.args.clone()
+        cmd.env = .Some(job.env.clone())
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
+            std.sys.IoError { path, .. } => {
+                totals.with { mut t => t.broken = "cannot start a worker: $path" }
+                return
+            }
+        }
+        while true {
+            let k = next.fetch_add(1, .Relaxed)
+            if k >= job.todo.len() { break }
+            let index = job.todo[k]
+            let t0 = std.sys.Clock.now()
+            let got = ask_worker(mut child, "$index ${job.tests[index]}\n", job.time_limit_ns)
+            let ms = (std.sys.Clock.now() - t0) / 1_000_000
+            match got {
+                .Done(a) => record(job, totals, index, ms, a)
+                .TimedOut => {
+                    totals.with { mut t => t.timed_out += 1 }
+                    record(job, totals, index, ms, lost(job.tests[index], "timeout: no result after $ms ms"))
+                    break
+                }
+                .Died => {
+                    let why = last_words(mut child)
+                    totals.with { mut t => t.crashed += 1 }
+                    record(job, totals, index, ms, lost(job.tests[index], "crash: $why"))
+                    break
+                }
+            }
+        }
+        std.sys.IoChild.abort(move child)
+    }
+}
+
+priv fn lost(name: str, what: str) -> Answer {
+    Answer { status: 1, report: Report { errors: "$name:1: $what\n", failure: one_line("$name:1: $what"), new_errors: 1 } }
+}
+
+priv enum Got { Done(Answer), TimedOut, Died }
+
+priv fn ask_worker(mut c: std.sys.IoChild, line: str, limit_ns: u64) -> Got needs { std.sys.Clock } {
+    c.write_all(line) catch { std.sys.IoError { .. } => { return .Died } }
+    let end = std.sys.Clock.now() + limit_ns
+    let b = std.bytes.Bytes.new()
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= end { return .TimedOut }
+        let n = c.read_stdout_within(mut b, end - now) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => { return .TimedOut }
+            std.sys.IoError { .. } => { return .Died }
+        }
+        if n == 0 { return .Died }
+        if decode_answer(b) is .Some(a) { return .Done(a) }
+    }
+}
+
+/// What a dead worker wrote to standard error, or how it ended.
+priv fn last_words(mut c: std.sys.IoChild) -> str {
+    let b = std.bytes.Bytes.new()
+    while b.len() < 65536 {
+        let n = c.read_stderr_within(mut b, 1_000_000_000) catch { std.sys.IoError { .. } => 0 }
+        if n == 0 { break }
+    }
+    let how = match c.wait_within(1_000_000_000) catch { std.sys.IoError { .. } => .None } {
+        .Some(.Code { code }) => "exit $code"
+        .Some(.Signal { number }) => "signal $number"
+        _ => "ended"
+    }
+    let text = std.text.from_utf8_lossy(b)
+    for l in text.lines() {
+        let s = str_strip(l)
+        if !s.is_empty() { return "$how: $s" }
+    }
+    how
+}
+
+priv fn record(job: Job, totals: std.sync.Mutex<Totals>, index: u64, ms: u64, a: Answer) needs { std.sys.Stdio, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    totals.with { mut t =>
+        let r = a.report
+        if a.status == 2 { t.skipped += 1 } else { t.count += 1 }
+        if a.status == 1 {
+            t.failed += 1
+            t.failures.push(Failure { index, text: r.failure.clone() })
+        }
+        t.new_errors += r.new_errors.to_u64()
+        t.changed_errors += r.changed_errors.to_u64()
+        t.fixed_errors += r.fixed_errors.to_u64()
+        t.memory_sum += a.memory
+        if a.memory > t.memory_max {
+            t.memory_max = a.memory
+            t.memory_max_test = job.tests[index].clone()
+        }
+        let out = r.text.clone()
+        if job.keep_errors {
+            if !r.errors.is_empty() { t.errors.push(r.errors.clone()) }
+        } else {
+            out = r.errors.concat(out)
+        }
+        if !out.is_empty() { write_out(out) }
+        if job.slow_ms != 0 && ms >= job.slow_ms { std.sys.Stdio.eprintln("\n${job.tests[index]} ($ms ms)") }
+        if job.progress && now - t.last_progress >= 50_000_000 {
+            t.last_progress = now
+            show_progress(mut t, job.compact, false)
+        }
+    }
+}
+
+fn write_out(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(s) catch { std.sys.IoError { .. } => {} }
+}
+fn write_err(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_err_bytes(s) catch { std.sys.IoError { .. } => {} }
+}
+
+fn show_progress(mut t: Totals, compact: bool, last: bool) needs { std.sys.Stdio } {
+    let line = "${t.failed}/${t.count}/${t.skipped}"
+    if !compact {
+        write_err("$line\u{1b}[K\r")
+        return
+    }
+    let c = if t.failed > t.shown_failed { "!" } else if t.skipped > t.shown_skipped { "-" } else { "." }
+    t.shown_failed = t.failed
+    t.shown_skipped = t.skipped
+    write_err(c)
+    t.dots += 1
+    if last || t.dots % 60 == 0 { write_err(" $line\n") }
+}
