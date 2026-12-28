@@ -45,3 +45,20 @@ deep(5) + caught + log.join()", "a.js", 0)
         assert js_waiting_lanes(cx) == 0
     }
 }
+
+test "jobs run in the context that made them" {
+    provide { Leaving } {
+        let cx = js_new_engine(Limits {})
+        js_set_context(mut cx, mk_int(1))
+        let _ = js_eval(mut cx, "let go; let p = new Promise(r => { go = r }); (async () => { await p; await 0 })(); 0", "a.js", 0)?
+        js_set_context(mut cx, mk_int(2))
+        let _ = js_eval(mut cx, "go(); Promise.resolve().then(() => 0); 0", "a.js", 0)?
+        let seen: Vec<i32> = []
+        while js_next_job_context(cx) is .Some(c) {
+            js_set_context(mut cx, c)
+            seen.push(c.as_int())
+            let _ = js_execute_pending_job(mut cx)?
+        }
+        assert seen.len() == 3 && seen[0] == 1 && seen[1] == 2 && seen[2] == 1
+    }
+}

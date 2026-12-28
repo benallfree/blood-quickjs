@@ -6,6 +6,8 @@ pub struct Job {
     pub realm: u32 = 0
     pub n: u32 = 0
     pub args: [Val; 5] = [UNDEFINED; 5]
+    /// `js_context` when it was made.
+    pub context: Val = UNDEFINED
 }
 /// The most arguments that a job has.
 const JOB_ARGS: u64 = 5
@@ -14,15 +16,29 @@ pub struct JobExt {
     pub run: Vec<Job> = []
     pub head: u64 = 0
     pub queue: Vec<Job> = []
+    pub context: Val = UNDEFINED
 }
 
-/// Queues a call of the native function `id` with `args`, in the current realm.
+/// Queues a call of the native function `id` with `args`, in the current realm and context.
 pub fn js_enqueue_job(mut cx: Rt, id: u32, args: [Val]) {
+    let context = cx.ext.job.context
+    js_enqueue_job_in(mut cx, context, id, args)
+}
+fn js_enqueue_job_in(mut cx: Rt, context: Val, id: u32, args: [Val]) {
     let v: [Val; 5] = [UNDEFINED; 5]
     for i in 0..args.len() { v[i] = args[i] }
     cx.alloc += JOB_BYTES
     let realm = cx.realm
-    cx.ext.job.queue.push(Job { id, realm, n: args.len().to_u32(), args: v })
+    cx.ext.job.queue.push(Job { id, realm, n: args.len().to_u32(), args: v, context })
+}
+/// The value that the host gave the running code with `js_set_context`. What the code leaves for later, such as the
+/// rest of an async function, runs with the same one: `js_next_job_context` tells the host before a job runs.
+pub fn js_context(cx: Rt) -> Val { cx.ext.job.context }
+pub fn js_set_context(mut cx: Rt, v: Val) { cx.ext.job.context = v }
+/// The context of the job that `js_execute_pending_job` runs next. The host sets it before, and the old one after.
+pub fn js_next_job_context(cx: Rt) -> Option<Val> {
+    if cx.ext.job.head < cx.ext.job.run.len() { return .Some(cx.ext.job.run[cx.ext.job.head].context) }
+    if cx.ext.job.queue.len() > 0 { .Some(cx.ext.job.queue[0].context) } else { .None }
 }
 /// Number of jobs waiting to run.
 pub fn js_pending_job_count(cx: Rt) -> u64 { cx.ext.job.run.len() - cx.ext.job.head + cx.ext.job.queue.len() }
@@ -61,14 +77,17 @@ pub fn js_execute_pending_job(mut cx: Rt) -> bool needs { Host } fails { Throw }
     true
 }
 
-const JOB_BYTES: u64 = 56
+const JOB_BYTES: u64 = 64
 
 fn gc_mark_jobs(mut cx: Rt) {
+    gc_mark(mut cx, cx.ext.job.context)
     for i in cx.ext.job.head..cx.ext.job.run.len() {
         for k in 0..JOB_ARGS { gc_mark(mut cx, cx.ext.job.run[i].args[k]) }
+        gc_mark(mut cx, cx.ext.job.run[i].context)
     }
     for i in 0..cx.ext.job.queue.len() {
         for k in 0..JOB_ARGS { gc_mark(mut cx, cx.ext.job.queue[i].args[k]) }
+        gc_mark(mut cx, cx.ext.job.queue[i].context)
     }
 }
 /// Bytes held by the pending jobs. A job that has run keeps its place until its batch is done.

@@ -138,8 +138,8 @@ fn fulfill_or_reject_promise(mut cx: Rt, promise: Val, value: Val, is_reject: bo
     let i: u64 = 1
     while i < reactions.len() {
         let handler = reactions[i + if is_reject { 3 } else { 2 }]
-        js_enqueue_job(mut cx, ID_PROMISE_REACTION_JOB, [reactions[i], reactions[i + 1], handler, mk_bool(is_reject), value])
-        i += 4
+        js_enqueue_job_in(mut cx, reactions[i + 4], ID_PROMISE_REACTION_JOB, [reactions[i], reactions[i + 1], handler, mk_bool(is_reject), value])
+        i += 5
     }
 }
 
@@ -488,8 +488,9 @@ pub fn perform_promise_then(mut cx: Rt, promise: Val, resolve_reject: [Val], cap
     let on_reject = if js_is_function(cx, resolve_reject[1]) { resolve_reject[1] } else { UNDEFINED }
     let state = js_promise_state(cx, promise)
     if state == PROMISE_PENDING {
-        cx.alloc += 32
-        for v in [cap_resolving_funcs[0], cap_resolving_funcs[1], on_fulfill, on_reject] { cx.objs[o].vals.push(v) }
+        cx.alloc += 40
+        let context = js_context(cx)
+        for v in [cap_resolving_funcs[0], cap_resolving_funcs[1], on_fulfill, on_reject, context] { cx.objs[o].vals.push(v) }
     } else {
         let is_reject = state == PROMISE_REJECTED
         let value = cx.objs[o].vals[0]
