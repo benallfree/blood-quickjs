@@ -1,4 +1,4 @@
-# blood-quickjs
+# quickjs
 
 [QuickJS](https://bellard.org/quickjs/) by Fabrice Bellard and Charlie Gordon, ported to [Blood](https://github.com/anomalyco/blood), as the package `quickjs` for Blood 0.0.25. The engine has no access to files, the network or the clock. What it needs from outside, such as output and modules, it asks the program for through the service `quickjs.Host`.
 

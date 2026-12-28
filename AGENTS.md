@@ -1,4 +1,4 @@
-# Working on blood-quickjs
+# Working on quickjs
 
 The engine is the package `quickjs` at the top of the repository. `ext/`, `cli/`, `test262/`, `bcdump/`, `embed/` and `fuzz/` are packages that use it.
 
