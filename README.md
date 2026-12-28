@@ -5,14 +5,24 @@
 ## Use
 
 ```blood
-Dep { name: "quickjs", source: .Git { url: "https://github.com/benallfree/blood-quickjs.git", rev: "COMMIT" }, caps: [] }
+deps: [
+    Dep {
+        name: "quickjs"
+        source: .Git {
+            url: "https://github.com/benallfree/blood-quickjs.git"
+            rev: "COMMIT"
+        }
+        caps: []
+    }
+]
 ```
 
 ```blood
 provide { quickjs.Host.Null } {
     let cx = quickjs.js_new_engine(quickjs.Limits {})
-    let v = quickjs.js_eval(mut cx, "[1, 2, 3].map(x => x * 2).join()", "a.js", 0)?
-    let text = quickjs.js_to_text(mut cx, v)?
+    let source = "[1, 2, 3].map(x => x * 2).join()"
+    let value = quickjs.js_eval(mut cx, source, "a.js", 0)?
+    let text = quickjs.js_to_text(mut cx, value)?
 }
 ```
 
