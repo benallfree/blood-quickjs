@@ -39,6 +39,11 @@ fn add_str_fast(mut cx: Rt, a: Val, b: Val) -> Val {
     let x = a
     let y = b
     let top = cx.tmp.len()
+    if cx.mem_limit == 0 && (a.is_int() || b.is_int()) && (a.is_str() || b.is_str()) {
+        let r = if b.is_int() { str_join_int(mut cx, a, b.as_int(), false) } else { str_join_int(mut cx, b, a.as_int(), true) }
+        cx.tmp.truncate(top)
+        if !r.is_uninit() { return r }
+    }
     if a.is_str() {
         if b.is_int() { y = js_int_to_str(mut cx, b.as_int()) } else if !b.is_str() { return UNINIT }
     } else if a.is_int() && b.is_str() { x = js_int_to_str(mut cx, a.as_int()) } else { return UNINIT }
@@ -47,6 +52,8 @@ fn add_str_fast(mut cx: Rt, a: Val, b: Val) -> Val {
     cx.tmp.truncate(top)
     if r is .Ok(v) { v } else { UNINIT }
 }
+@inline(never)
+fn typeof_str(cx: Rt, v: Val) -> Val { mk_str(cx.atoms[js_operator_typeof(cx, v)].str) }
 /// The same for elements of typed arrays.
 @inline(never)
 fn get_typed_fast(cx: Rt, o: u32, i: u32) -> Val {
@@ -291,6 +298,30 @@ fn js_loop(mut cx: Rt) -> u8 {
                             break
                         }
                     },
+                    OP_push_atom_value => {
+                        let a = w_u32(w, 1)
+                        if atom_is_int(a) || cx.atoms[a].kind != ATOM_STRING { break }
+                        s[sp] = mk_str(cx.atoms[a].str)
+                        pc += 4
+                        sp += 1
+                    },
+                    OP_push_empty_string => {
+                        s[sp] = cx.empty()
+                        sp += 1
+                    },
+                    OP_array_from => {
+                        sp -= w_u16(w, 1)
+                        s[sp] = js_array_copy(mut cx, s[sp..sp + w_u16(w, 1)])
+                        sp += 1
+                        pc += 2
+                        if cx.alloc > cx.gc_threshold {
+                            op = 0
+                            break
+                        }
+                    },
+                    OP_typeof => {
+                        s[sp - 1] = typeof_str(cx, s[sp - 1])
+                    },
                     OP_drop => {
                         sp -= 1
                     },
@@ -326,6 +357,26 @@ fn js_loop(mut cx: Rt) -> u8 {
                         s[sp - 2] = s[sp - 3]
                         s[sp - 3] = a
                         sp += 1
+                    },
+                    OP_insert4 => {
+                        let a = s[sp - 1]
+                        s[sp] = a
+                        s[sp - 1] = s[sp - 2]
+                        s[sp - 2] = s[sp - 3]
+                        s[sp - 3] = s[sp - 4]
+                        s[sp - 4] = a
+                        sp += 1
+                    },
+                    OP_perm3 => {
+                        let a = s[sp - 2]
+                        s[sp - 2] = s[sp - 3]
+                        s[sp - 3] = a
+                    },
+                    OP_rot3l => {
+                        let a = s[sp - 3]
+                        s[sp - 3] = s[sp - 2]
+                        s[sp - 2] = s[sp - 1]
+                        s[sp - 1] = a
                     },
                     OP_get_loc => {
                         s[sp] = s[bp + w_u16(w, 1)]
@@ -1630,7 +1681,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                         sp += 1
                     },
                     // The unused numbers too: with 256 cases the jump needs no range check.
-                    0 | XOP_slow | 3 | 4 | 5 | 12 | 13 | 16 | 18 | 20 | 23 | 24 | 25 | 26 | 28 | 29 | 30 | 31 | 32 | 33 | 35 | 37 | 38 | 39 | 42 | 43 | 44 | 45 | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 59 | 60 | 64 | 65 | 66 | 69 | 71 | 72 | 80 | 81 | 82 | 83 | 84 | 137 | 149 | 150 | 151 | 157 | 165 | 166 | 175 | 176 | 177 | 178 | 179 | 180 | 181 | 182 | 195 | 208 | 209 | 250 | 251 | 252 | 253 | 254 => { break },
+                    0 | XOP_slow | 3 | 5 | 12 | 13 | 16 | 18 | 20 | 25 | 26 | 28 | 30 | 31 | 32 | 33 | 35 | 37 | 39 | 42 | 43 | 44 | 45 | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 59 | 60 | 64 | 65 | 66 | 69 | 71 | 72 | 80 | 81 | 82 | 83 | 84 | 137 | 150 | 151 | 157 | 165 | 166 | 175 | 176 | 177 | 178 | 179 | 180 | 181 | 182 | 195 | 208 | 250 | 251 | 252 | 253 | 254 => { break },
                 }
             }
             if below != 0 {

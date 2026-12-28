@@ -141,13 +141,13 @@ pub fn Rt.atom_is_symbol(cx: Rt, a: u32) -> bool { !atom_is_int(a) && cx.atoms[a
 
 /// The atom as a JavaScript value: a string or a symbol (JS_AtomToValue).
 pub fn Rt.atom_value(mut cx: Rt, a: u32) -> Val {
-    if atom_is_int(a) { return cx.str("${atom_to_u32(a)}") }
+    if atom_is_int(a) { return js_int_to_str(mut cx, atom_to_u32(a).to_i32()) }
     if cx.atoms[a].kind == ATOM_STRING { return mk_str(cx.atoms[a].str) }
     mk_symbol(a)
 }
 /// The atom's text as a string value; a symbol's description (JS_AtomToString).
 pub fn Rt.atom_str(mut cx: Rt, a: u32) -> Val {
-    if atom_is_int(a) { return cx.str("${atom_to_u32(a)}") }
+    if atom_is_int(a) { return js_int_to_str(mut cx, atom_to_u32(a).to_i32()) }
     if cx.atoms[a].str == 0 { return cx.empty() }
     mk_str(cx.atoms[a].str)
 }

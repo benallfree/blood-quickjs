@@ -7,7 +7,7 @@ namespace quickjs
 pub const XOP_slow: u8 = 255
 
 /// 1: `js_loop` runs the simple cases of this opcode of `Rt.code`.
-const XOP_FAST: [u8; 256] = [0, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 0, 1, 0, 1, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0]
+const XOP_FAST: [u8; 256] = [0, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0]
 
 /// The last result of a property lookup at one place in the bytecode.
 /// It holds for objects whose shape is `shape`. Shapes and prototypes that a cache relies on are
@@ -488,7 +488,15 @@ fn ic_put_miss(mut cx: Rt, k: u32, v: Val, x: Val) -> bool {
     let s = cx.objs[o].shape
     let i = shape_find(cx, s, atom)
     if i != NO_PROP {
-        if (cx.shapes[s].props[i].flags & (PF_TMASK | PF_WRITABLE | PF_LENGTH)) != PF_WRITABLE { return false }
+        let f = cx.shapes[s].props[i].flags
+        if (f & (PF_TMASK | PF_WRITABLE | PF_LENGTH)) == (PF_WRITABLE | PF_LENGTH) {
+            if (cx.objs[o].flags & OF_FAST_ARRAY) == 0 || !x.is_int() || x.as_int() < 0 { return false }
+            let n = x.as_int().to_u64()
+            if n < cx.objs[o].vals.len() { cx.objs[o].vals.truncate(n) }
+            set_prop_value(mut cx, o, i, x)
+            return true
+        }
+        if (f & (PF_TMASK | PF_WRITABLE | PF_LENGTH)) != PF_WRITABLE { return false }
         cx.shapes[s].ic |= IC_OWN
         cx.ics[k] = Ic { atom, shape: s, slot: i }
         set_prop_value(mut cx, o, i, x)

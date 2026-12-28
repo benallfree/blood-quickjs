@@ -355,6 +355,30 @@ fn str_prepend(mut cx: Rt, x: Str, y: Str, n: u64) -> Val {
     cx.pre_at = at.to_u32()
     cx.new_str(Str { a: to, b: at.to_u32(), len: x.len + y.len, wide: x.wide })
 }
+/// `a + i`, or `i + a` with `first`, without a string for `i`. UNINIT: use the general way.
+fn str_join_int(mut cx: Rt, a: Val, i: i32, first: bool) -> Val {
+    let x = cx.strs[a.payload()]
+    // Longer texts that something is put in front of get free room there: see `str_join`.
+    if x.depth != 0 || x.wide || x.len == 0 || x.len > (if first { 15 } else { ROPE_SHORT_LEN }) { return UNINIT }
+    let d: [u8; 11] = ['-'; 11]
+    put_digits(mut d, 11, i)
+    let from = 11 - int_digits(i)
+    let n = 11 - from
+    let nx = x.len.to_u64()
+    let len = x.len + n.to_u32()
+    cx.alloc += n
+    if !first && !cx.texts[x.a].own && x.b.to_u64() + nx == cx.texts[x.a].b.len() && x.b.to_u64() + nx + n <= TEXT_BLOCK {
+        cx.texts[x.a].b.push_bytes(d[from..11])
+        return cx.new_str(Str { a: x.a, b: x.b, len })
+    }
+    cx.alloc += nx
+    let c = text_room(mut cx, nx + n)
+    let at = cx.texts[c].b.len().to_u32()
+    if first { cx.texts[c].b.push_bytes(d[from..11]) }
+    text_copy(mut cx, c, x.a, x.b.to_u64(), nx)
+    if !first { cx.texts[c].b.push_bytes(d[from..11]) }
+    cx.new_str(Str { a: c, b: at, len })
+}
 /// `a + b`, neither of them empty or a rope.
 fn str_join(mut cx: Rt, a: Val, b: Val) -> Val {
     let x = cx.strs[a.payload()]
@@ -495,14 +519,25 @@ pub fn js_sub_string(mut cx: Rt, v: Val, from: u32, to: u32) -> Val {
     let _ = cx.flat(v)
     if from == 0 && to == cx.str_len(v) { return v }
     if from >= to { return cx.empty() }
+    if to - from == 1 { return cx.str_char(cx.sv(v).at(from.to_u64())) }
     let s = cx.strs[v.payload()]
     if !s.wide {
-        if to - from == 1 { return cx.str_char(cx.sv(v).at(from.to_u64())) }
         if !cx.texts[s.a].own { return cx.new_str(Str { a: s.a, b: s.b + from, len: to - from }) }
+    } else if has_wide(cx.sv(v), from.to_u64(), to.to_u64()) {
+        if !cx.texts[s.a].own { return cx.new_str(Str { a: s.a, b: s.b + 2 * from, len: to - from, wide: true }) }
+        let w = StrBuf { b: std.bytes.Bytes.with_capacity(2 * (to - from).to_u64()), wide: true }
+        w.put_sv(cx.sv(v), from.to_u64(), to.to_u64())
+        return w.end(mut cx)
     }
     let out = StrBuf {}
     out.put_sv(cx.sv(v), from.to_u64(), to.to_u64())
     out.end(mut cx)
+}
+
+/// One of the units `[from, to)` of a wide text needs 16 bits.
+fn has_wide(s: SV, from: u64, to: u64) -> bool {
+    for i in from..to { if s.b[2 * i + 1] != 0 { return true } }
+    false
 }
 
 /// The text as UTF-8; unpaired surrogates become U+FFFD.

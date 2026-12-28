@@ -114,6 +114,19 @@ pub fn js_array_from_stack(mut cx: Rt, base: u32, n: u32) -> Val {
     set_prop_value(mut cx, h, 0, mk_u32(n))
     a
 }
+/// A new array of `vals`, which are copied.
+@inline(never)
+fn js_array_copy(mut cx: Rt, vals: [Val]) -> Val {
+    let a = js_new_array(mut cx)
+    let h = a.payload()
+    let n = vals.len()
+    let v = Vec.with_capacity<Val>(n)
+    for x in vals { v.push(x) }
+    cx.objs[h].vals = move v
+    cx.alloc += n * 8
+    set_prop_value(mut cx, h, 0, mk_i64(n.to_i64()))
+    a
+}
 /// A new array of `vals`.
 pub fn js_create_array(mut cx: Rt, move vals: Vec<Val>) -> Val {
     let a = js_new_array(mut cx)

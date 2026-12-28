@@ -586,13 +586,19 @@ pub fn Rt.new_nat(mut cx: Rt, r: NatInfo) -> u32 {
 @inline(never)
 fn pool_grow<T: ?Discard>(mut v: Vec<T>) {
     let n = v.len()
+    if n >= 16384 { v.reserve(if n < 131072 { n * 7 } else if n < 4194304 { n * 31 } else { n }) }
+}
+/// The same for the elements of one array: a program can have many of them.
+@inline(never)
+fn vals_grow(mut v: Vec<Val>) {
+    let n = v.len()
     if n >= 16384 { v.reserve(if n < 8388608 { n * 7 } else { n }) }
 }
 
 /// Appends an element to an array.
 @inline(always)
 pub fn Rt.push_val(mut cx: Rt, o: u32, v: Val) {
-    if cx.objs[o].vals.len() == cx.objs[o].vals.cap() { pool_grow(mut cx.objs[o].vals) }
+    if cx.objs[o].vals.len() == cx.objs[o].vals.cap() { vals_grow(mut cx.objs[o].vals) }
     cx.objs[o].vals.push(v)
     cx.alloc += 8
 }

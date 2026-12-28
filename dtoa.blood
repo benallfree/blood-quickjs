@@ -256,7 +256,18 @@ fn round_to_d(mut a: Mpb, e_offset: i64, mode: u8) -> (u64, i64) {
 /// Appends `n_digits` digits of `a`, with a point after `dot_pos` of them unless that is all.
 fn output_digits(mut out: std.bytes.Bytes, mut a: Mpb, radix: u32, n_digits: i64, dot_pos: i64) {
     let n = n_digits.to_u64()
+    let few: [u8; 40] = ['0'; 40]
+    if n <= 40 {
+        put_big_digits(mut few, n, mut a, radix)
+        push_with_dot(mut out, few[0..n], dot_pos.to_u64())
+        return
+    }
     let buf = Vec.filled<u8>(n, '0')
+    put_big_digits(mut buf, n, mut a, radix)
+    push_with_dot(mut out, buf, dot_pos.to_u64())
+}
+/// Writes the last `n` digits of `a` to the zeros in `buf`.
+fn put_big_digits(mut buf: [u8], n: u64, mut a: Mpb, radix: u32) {
     let per = DIGITS_PER_LIMB[radix - 2]
     let base = RADIX_BASE[radix - 2]
     let i = n
@@ -277,7 +288,9 @@ fn output_digits(mut out: std.bytes.Bytes, mut a: Mpb, radix: u32, n_digits: i64
         }
         if a.len == 1 && a.tab[0] == 0 { break }
     }
-    let dot = dot_pos.to_u64()
+}
+fn push_with_dot(mut out: std.bytes.Bytes, buf: [u8], dot: u64) {
+    let n = buf.len()
     out.push_bytes(buf[0..dot])
     if dot != n {
         out.push_byte('.')
@@ -386,10 +399,13 @@ pub fn js_dtoa(d: f64, radix1a: i32, n_digits1: i32, flags: i32) -> std.bytes.By
             tmp = mul_pow_round(m, e - 53, radix1, radix_shift, n_digits, RNDNA)
             // One extra digit on the left, removed when it is 0.
             let dot = max_i64(E + 1, 1)
-            let t = std.bytes.Bytes.new()
-            output_digits(mut t, mut tmp, radix, dot + n_digits, dot)
-            let from: u64 = if t.len() >= 2 && t.byte(0) == '0' && t.byte(1) != '.' { 1 } else { 0 }
-            q.push_bytes(t.view_of()[from..t.len()])
+            let at = q.len()
+            output_digits(mut q, mut tmp, radix, dot + n_digits, dot)
+            let n = q.len()
+            if n >= at + 2 && q.byte(at) == '0' && q.byte(at + 1) != '.' {
+                q.copy_within(at, at + 1, n - at - 1)
+                q.truncate(n - 1)
+            }
             return q
         } else {
             P = n_digits
