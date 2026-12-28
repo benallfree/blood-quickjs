@@ -12,36 +12,41 @@ pub fn js_stop_context(mut cx: Rt, context: Val) {
     if cx.ext.job.stopped.contains(context) { return }
     if cx.ext.job.stopped.len() >= MAX_PARKED { let _ = try cx.ext.job.stopped.remove(0) }
     cx.ext.job.stopped.push(context)
+    cx.ext.job.run_seen = 0
+    cx.ext.job.queue_seen = 0
+}
+
+/// `jobs` without those of stopped calls from `from` on, which are parked. The ones that stay move up, once each: a call
+/// can leave a million behind.
+priv fn sorted(mut cx: Rt, move jobs: Vec<Job>, from: u64) -> Vec<Job> {
+    let to = from
+    for at in from..jobs.len() {
+        let j = jobs[at]
+        if cx.ext.job.stopped.contains(j.context) {
+            if wanted_by(cx, j) is .Some(c) { j.context = c } else {
+                park(mut cx, j)
+                continue
+            }
+        }
+        jobs[to] = j
+        to += 1
+    }
+    jobs.truncate(to)
+    jobs
 }
 
 /// Takes the jobs of stopped calls out of the way, and gives those that another call waits for to that one.
 pub fn js_sort_stopped(mut cx: Rt) {
     if cx.ext.job.stopped.len() == 0 { return }
-    let at = cx.ext.job.head
-    while at < cx.ext.job.run.len() {
-        let j = cx.ext.job.run[at]
-        if cx.ext.job.stopped.contains(j.context) {
-            if wanted_by(cx, j) is .Some(c) { cx.ext.job.run[at].context = c } else {
-                let _ = try cx.ext.job.run.remove(at)
-                park(mut cx, j)
-                continue
-            }
-        }
-        at += 1
-    }
-    at = 0
-    while at < cx.ext.job.queue.len() {
-        let j = cx.ext.job.queue[at]
-        if cx.ext.job.stopped.contains(j.context) {
-            if wanted_by(cx, j) is .Some(c) { cx.ext.job.queue[at].context = c } else {
-                let _ = try cx.ext.job.queue.remove(at)
-                park(mut cx, j)
-                continue
-            }
-        }
-        at += 1
-    }
-    at = 0
+    let run = std.mem.take(mut cx.ext.job.run)
+    cx.ext.job.run = sorted(mut cx, move run, std.num.max(cx.ext.job.run_seen, cx.ext.job.head))
+    cx.ext.job.run_seen = cx.ext.job.run.len()
+    let queue = std.mem.take(mut cx.ext.job.queue)
+    cx.ext.job.queue = sorted(mut cx, move queue, cx.ext.job.queue_seen)
+    cx.ext.job.queue_seen = cx.ext.job.queue.len()
+    if cx.ext.job.parked_seen == cx.ext.job.waits { return }
+    cx.ext.job.parked_seen = cx.ext.job.waits
+    let at: u64 = 0
     while at < cx.ext.job.parked.len() {
         let j = cx.ext.job.parked[at]
         if wanted_by(cx, j) is .Some(c) {
@@ -55,7 +60,11 @@ pub fn js_sort_stopped(mut cx: Rt) {
 }
 
 priv fn park(mut cx: Rt, j: Job) {
-    if cx.ext.job.parked.len() >= MAX_PARKED { let _ = try cx.ext.job.parked.remove(0) }
+    if cx.ext.job.parked.len() >= MAX_PARKED {
+        // The older half goes at once.
+        for i in MAX_PARKED / 2..MAX_PARKED { cx.ext.job.parked[i - MAX_PARKED / 2] = cx.ext.job.parked[i] }
+        cx.ext.job.parked.truncate(MAX_PARKED / 2)
+    }
     cx.ext.job.parked.push(j.clone())
 }
 

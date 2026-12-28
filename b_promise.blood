@@ -488,6 +488,7 @@ pub fn perform_promise_then(mut cx: Rt, promise: Val, resolve_reject: [Val], cap
     let on_reject = if js_is_function(cx, resolve_reject[1]) { resolve_reject[1] } else { UNDEFINED }
     let state = js_promise_state(cx, promise)
     if state == PROMISE_PENDING {
+        cx.ext.job.waits += 1
         cx.alloc += 40
         let context = js_context(cx)
         for v in [cap_resolving_funcs[0], cap_resolving_funcs[1], on_fulfill, on_reject, context] { cx.objs[o].vals.push(v) }
