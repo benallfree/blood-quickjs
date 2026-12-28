@@ -17,6 +17,9 @@ pub struct JobExt {
     pub head: u64 = 0
     pub queue: Vec<Job> = []
     pub context: Val = UNDEFINED
+    /// See stopped.blood.
+    pub stopped: Vec<Val> = []
+    pub parked: Vec<Job> = []
 }
 
 /// Queues a call of the native function `id` with `args`, in the current realm and context.
@@ -126,10 +129,11 @@ fn gc_mark_jobs(mut cx: Rt) {
         for k in 0..JOB_ARGS { gc_mark(mut cx, cx.ext.job.queue[i].args[k]) }
         gc_mark(mut cx, cx.ext.job.queue[i].context)
     }
+    for i in 0..cx.ext.job.parked.len() { for k in 0..JOB_ARGS { gc_mark(mut cx, cx.ext.job.parked[i].args[k]) } }
 }
 /// Bytes held by the pending jobs. A job that has run keeps its place until its batch is done.
 fn gc_job_bytes(cx: Rt) -> u64 {
-    (cx.ext.job.run.cap() + cx.ext.job.queue.cap()) * JOB_BYTES
+    (cx.ext.job.run.cap() + cx.ext.job.queue.cap() + cx.ext.job.parked.cap()) * JOB_BYTES
 }
 /// The context of the job that [[js_execute_job_in]] runs next.
 pub fn js_next_context_in(cx: Rt, low: f64, high: f64) -> Option<Val> {
