@@ -17,7 +17,7 @@ fn js_safepoint(mut cx: Rt) needs { Host } fails { Throw } {
     cx.tmp.truncate(cx.frames[top].tmp.to_u64())
     if cx.gc_stress || (cx.alloc > cx.gc_threshold && cx.gc_threshold != 0) {
         js_run_gc(mut cx)
-        if cx.depth == 1 && cx.code_dead.to_u64() > cx.code.len() / 2 { js_compact_code(mut cx) }
+        if cx.depth == 1 && cx.ext.lanes.count == 0 && cx.code_dead.to_u64() > cx.code.len() / 2 { js_compact_code(mut cx) }
     }
     js_poll_interrupts(mut cx)?
     if cx.gc_stress { cx.ticks = 1 }

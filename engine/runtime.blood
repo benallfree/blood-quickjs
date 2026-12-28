@@ -321,6 +321,7 @@ pub struct Ext {
     pub map: MapExt = MapExt {}
     pub buf: BufExt = BufExt {}
     pub embed: EmbedExt = EmbedExt {}
+    pub lanes: LanesExt = LanesExt {}
     /// Names of classes that are not built in.
     pub class_names: Vec<(u16, str)> = []
 }
