@@ -143,6 +143,13 @@ pub fn js_run_job(mut cx: Rt) -> bool needs { Host } fails { Throw } {
     let _ = entry_end(mut cx, old, .Ok(UNDEFINED))?
     r?
 }
+/// [[js_run_job]] for one whose context is a number from `low` up to and without `high`; see [[js_execute_job_in]].
+pub fn js_run_job_in(mut cx: Rt, low: f64, high: f64) -> bool needs { Host } fails { Throw } {
+    let old = entry_begin(mut cx, true, true)
+    let r = try js_execute_job_in(mut cx, low, high)
+    let _ = entry_end(mut cx, old, .Ok(UNDEFINED))?
+    r?
+}
 /// Runs jobs until none is left.
 pub fn js_run_jobs(mut cx: Rt) needs { Host } fails { Throw } {
     while js_run_job(mut cx)? {}

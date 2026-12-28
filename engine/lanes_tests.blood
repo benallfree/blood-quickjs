@@ -62,3 +62,22 @@ test "jobs run in the context that made them" {
         assert seen.len() == 3 && seen[0] == 1 && seen[1] == 2 && seen[2] == 1
     }
 }
+
+test "jobs of one context" {
+    provide { Leaving } {
+        let cx = js_new_engine(Limits {})
+        for i in 1..4 {
+            js_set_context(mut cx, mk_int(i.to_i32()))
+            let _ = js_eval(mut cx, "globalThis.log ??= ''; (async () => { await 0; log += $i; await 0; log += $i })(); 0", "a.js", 0)?
+        }
+        assert js_job_contexts(cx).len() == 3
+        js_set_context(mut cx, mk_int(3))
+        while js_execute_job_in(mut cx, 3.0, 4.0)? {}
+        js_set_context(mut cx, mk_int(1))
+        while js_execute_job_in(mut cx, 0.0, 2.0)? {}
+        let v = js_eval(mut cx, "log", "a.js", 0)?
+        let s = js_to_text(mut cx, v)?
+        assert s == "3311"
+        assert js_job_contexts(cx).len() == 1
+    }
+}
