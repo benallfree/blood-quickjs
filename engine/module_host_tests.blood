@@ -12,14 +12,14 @@ priv layer Finder: Host {
     fn call(mut _cx: Rt, _id: u32, _this: Val, _args: Args) -> Val fails { Throw } { UNDEFINED }
     fn module_name(_base: str, _name: str) -> str fails { NoModule } { fail NoModule {} }
     fn module_source(_name: str) -> str fails { NoModule } { fail NoModule {} }
-    fn module_find(mut cx: Rt, base: str, name: str) -> Option<str> fails { Throw } { asked(mut cx, "find", [base.clone(), name.clone()])? }
-    fn module_load(mut cx: Rt, name: str) -> Option<str> fails { Throw } { asked(mut cx, "load", [name.clone()])? }
+    fn module_find(mut cx: Rt, base: str, name: str) -> Option<str> fails { Throw } { provide { Finder } { asked(mut cx, "find", [base.clone(), name.clone()])? } }
+    fn module_load(mut cx: Rt, name: str) -> Option<str> fails { Throw } { provide { Finder } { asked(mut cx, "load", [name.clone()])? } }
     fn module_meta(mut cx: Rt, name: str, meta: Val) fails { Throw } {
         let v = cx.str("dir of $name")
-        js_set_property_str(mut cx, meta, "dirname", v)?
+        provide { Finder } { let _ = js_set_property_str(mut cx, meta, "dirname", v)? }
     }
-    fn module_begin(mut cx: Rt) fails { Throw } { let _ = asked(mut cx, "begin", [])? }
-    fn module_end(mut cx: Rt) { let _ = try asked(mut cx, "end", []) }
+    fn module_begin(mut cx: Rt) fails { Throw } { provide { Finder } { let _ = asked(mut cx, "begin", [])? } }
+    fn module_end(mut cx: Rt) { provide { Finder } { let _ = try asked(mut cx, "end", []) } }
     fn sleep_ns(_ns: u64) {}
 }
 
