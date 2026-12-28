@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 // Memory that only this runtime uses (`shm` is 0) needs no atomic operations. The host does those
 // on memory that other threads use: see "Shared memory" in docs/DESIGN.md.

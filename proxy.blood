@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 // A proxy has the target and the handler in `vals`, and `a` is 1 when the target can be called. It
 // is revoked when `vals[1]` is not an object.

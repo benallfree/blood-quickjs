@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 // Text of values for `print`, `console.log` and the REPL. It has no side effects: it calls no
 // JavaScript.
@@ -250,7 +250,7 @@ priv fn print_regexp(cx: Rt, mut s: PrintState, o: u32) {
         if two { put_utf8(mut s.out, c2) }
     }
     s.out.push_byte('/')
-    let flags = js.regexp.lre_get_flags(cx.sv(cx.objs[o].vals[1]).b)
+    let flags = quickjs.regexp.lre_get_flags(cx.sv(cx.objs[o].vals[1]).b)
     for k in 0u64..REGEXP_FLAGS.len() {
         if (flags >> k.to_u32()) & 1 != 0 { s.out.push_byte(REGEXP_FLAGS.byte(k)) }
     }

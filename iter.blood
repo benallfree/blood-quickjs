@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 pub fn js_get_iterator2(mut cx: Rt, obj: Val, method: Val) -> Val needs { Host } fails { Throw } {
     let r = js_call(mut cx, method, obj, [])?

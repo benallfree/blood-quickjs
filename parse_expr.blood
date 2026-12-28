@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 /// What js_parse_property_name found. PROP_TYPE_PRIVATE is a flag.
 pub const PROP_TYPE_IDENT: i32 = 0

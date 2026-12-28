@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 /// A BigInt outside the i32 range: two's complement limbs, least significant first, without
 /// redundant high limbs. BigInts in the i32 range are always inline in the `Val`.

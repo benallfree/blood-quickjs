@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 const SYMBOL_PROTO_FUNCS: [Def; 5] = [
     Def { name: "toString", len: 0, id: M_REFL | 31 },

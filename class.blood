@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 pub fn js_class_has_bytecode(class: u16) -> bool {
     class == CL_BYTECODE_FUNCTION || class == CL_GENERATOR_FUNCTION || class == CL_ASYNC_FUNCTION || class == CL_ASYNC_GENERATOR_FUNCTION

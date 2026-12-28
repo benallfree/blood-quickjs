@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 pub const DEFINE_GLOBAL_LEX_VAR: u32 = 128
 pub const DEFINE_GLOBAL_FUNC_VAR: u32 = 64

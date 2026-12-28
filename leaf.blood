@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 // Calls of native functions that need no frame: `js_loop` tries `native_leaf` first. A case is for
 // arguments with which the function cannot throw, run JavaScript or look at `cx.stack` (which is

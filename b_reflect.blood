@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 const M_REFL: u32 = MOD_REFLECT << 16
 const NF_PROXY_REVOKE: u32 = M_REFL | 22

@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 /// Checks the operands of a private field access; the field's atom.
 fn private_atom(mut cx: Rt, obj: Val, name: Val) -> u32 fails { Throw } {

@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 /// An object that stands for something of the host: `a` is the host's handle, `b` its host class,
 /// and `vals` the values that the host keeps in it.

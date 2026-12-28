@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 // The embedding API: what a host application needs on top of the functions of the other files.
 // docs/EMBEDDING.md explains it with examples.

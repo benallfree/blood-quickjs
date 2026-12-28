@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 // Promise objects: `a` is the state, `b` is 1 once the promise has a handler, `vals[0]` the
 // result; then four values for each reaction while the promise is pending: the resolving functions

@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 pub const JS_DTOA_FORMAT_FREE: i32 = 0
 /// `n_digits` significant digits, 1 to 101.

@@ -1,6 +1,6 @@
 // Made once from the token list in quickjs.c.
 
-namespace js
+namespace quickjs
 
 pub const TOK_NUMBER: i32 = -128
 pub const TOK_STRING: i32 = -127

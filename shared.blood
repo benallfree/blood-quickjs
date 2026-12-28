@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 // Memory of SharedArrayBuffers that several threads use, each with its own runtime. The embedder
 // makes a `SharedMemory` for each runtime and passes `Host.shared`, `Host.shared_load` and `Host.shared_store` on to it.

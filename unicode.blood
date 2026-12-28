@@ -1,4 +1,4 @@
-namespace js.unicode
+namespace quickjs.unicode
 
 const RUN_TYPE_U: u32 = 0
 const RUN_TYPE_L: u32 = 1

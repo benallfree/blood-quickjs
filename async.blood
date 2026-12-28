@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 /// The hidden `AsyncFunction` constructor. Part of the promise objects' set-up.
 pub fn js_add_intrinsic_async_function(mut cx: Rt) {

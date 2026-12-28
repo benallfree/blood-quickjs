@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 // Phase 1 bytecode output: opcodes, labels and the constant pool of the function being parsed.
 

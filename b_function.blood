@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 const M_FUNC: u32 = MOD_FUNCTION << 16
 /// `Function.prototype`, which returns undefined.

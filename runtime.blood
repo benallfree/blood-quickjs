@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 /// A heap string: a run of bytes in `Rt.texts`, Latin-1 or, when `wide`, UTF-16 code units as
 /// little-endian pairs. A rope (`depth > 0`) has two halves instead; `Rt.flat` flattens it.
@@ -315,7 +315,7 @@ pub struct Ext {
     pub reserved: u8 = 0
     pub gen: GenExt = GenExt {}
     pub module: ModuleExt = ModuleExt {}
-    pub regexp: js.regexp.ReExec = js.regexp.ReExec {}
+    pub regexp: quickjs.regexp.ReExec = quickjs.regexp.ReExec {}
     pub rejection: RejectionExt = RejectionExt {}
     pub job: JobExt = JobExt {}
     pub map: MapExt = MapExt {}

@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 const NUMBER_ID: u32 = MOD_NUMBER << 16
 

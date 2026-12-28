@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 const M_DATE: u32 = MOD_DATE << 16
 

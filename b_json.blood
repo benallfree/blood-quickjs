@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 // Nested values. `JSON_LEVELS` of them use about as much native stack as one nested call, and
 // count as one in `cx.depth`.

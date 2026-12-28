@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 pub const NF_TYPED_ARRAY_JOIN: u32 = M_TYPED | 42
 

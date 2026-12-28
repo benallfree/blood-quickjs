@@ -1,4 +1,4 @@
-namespace js.regexp
+namespace quickjs.regexp
 
 pub const LRE_RET_MEMORY_ERROR: i32 = -1
 pub const LRE_RET_TIMEOUT: i32 = -2
@@ -49,11 +49,11 @@ fn get_char(b: [u8], mut cp: u32, end: u32, kind: u32) -> u32 {
     }
     let c = unit16(b, cp)
     cp += 1
-    if kind == CBUF_UTF16 && js.unicode.is_hi_surrogate(c) && cp < end {
+    if kind == CBUF_UTF16 && quickjs.unicode.is_hi_surrogate(c) && cp < end {
         let d = unit16(b, cp)
-        if js.unicode.is_lo_surrogate(d) {
+        if quickjs.unicode.is_lo_surrogate(d) {
             cp += 1
-            return js.unicode.from_surrogate(c, d)
+            return quickjs.unicode.from_surrogate(c, d)
         }
     }
     c
@@ -64,11 +64,11 @@ fn get_prev_char(b: [u8], mut cp: u32, kind: u32) -> u32 {
     cp -= 1
     if kind == CBUF_8 { return b[cp].to_u32() }
     let c = unit16(b, cp)
-    if kind == CBUF_UTF16 && js.unicode.is_lo_surrogate(c) && cp > 0 {
+    if kind == CBUF_UTF16 && quickjs.unicode.is_lo_surrogate(c) && cp > 0 {
         let d = unit16(b, cp - 1)
-        if js.unicode.is_hi_surrogate(d) {
+        if quickjs.unicode.is_hi_surrogate(d) {
             cp -= 1
-            return js.unicode.from_surrogate(d, c)
+            return quickjs.unicode.from_surrogate(d, c)
         }
     }
     c
@@ -145,7 +145,7 @@ fn in_range32(bc: [u8], pc: u32, n: u32, c: u32) -> bool {
 }
 
 fn is_word_char(c: u32, ignore_case: bool) -> bool {
-    if c < 256 { return js.unicode.lre_is_word_byte(c) }
+    if c < 256 { return quickjs.unicode.lre_is_word_byte(c) }
     ignore_case && (c == 0x017f || c == 0x212a)
 }
 
@@ -157,8 +157,8 @@ fn match_back_reference(b: [u8], mut cp: u32, cend: u32, kind: u32, start: u32, 
         let c1 = if backward { get_prev_char(b, mut p, kind) } else { get_char(b, mut p, end, kind) }
         let c2 = if backward { get_prev_char(b, mut cp, kind) } else { get_char(b, mut cp, cend, kind) }
         if ignore_case {
-            c1 = js.unicode.lre_canonicalize(c1, is_unicode)
-            c2 = js.unicode.lre_canonicalize(c2, is_unicode)
+            c1 = quickjs.unicode.lre_canonicalize(c1, is_unicode)
+            c2 = quickjs.unicode.lre_canonicalize(c2, is_unicode)
         }
         if c1 != c2 { return false }
     }
@@ -167,7 +167,7 @@ fn match_back_reference(b: [u8], mut cp: u32, cend: u32, kind: u32, start: u32, 
 
 /// Runs bytecode on `s` from index `cindex`. 1: match, 0: no match, or `LRE_RET_*`. `deadline` is
 /// in the clock of `Host.now_ns` (0: none) and `max_mem` is in bytes (0: none).
-pub fn lre_exec(mut x: ReExec, bc: [u8], s: js.SV, cindex: u32, deadline: u64, max_mem: u64) -> i32 needs { js.Host } {
+pub fn lre_exec(mut x: ReExec, bc: [u8], s: quickjs.SV, cindex: u32, deadline: u64, max_mem: u64) -> i32 needs { quickjs.Host } {
     let re_flags = lre_get_flags(bc)
     let is_unicode = (re_flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS)) != 0
     let b = s.b
@@ -177,7 +177,7 @@ pub fn lre_exec(mut x: ReExec, bc: [u8], s: js.SV, cindex: u32, deadline: u64, m
     x.capture.clear()
     while x.capture.len() < n { x.capture.push(NIL) }
     let cp = cindex
-    if 0 < cp && cp < end && kind == CBUF_UTF16 && js.unicode.is_lo_surrogate(unit16(b, cp)) && js.unicode.is_hi_surrogate(unit16(b, cp - 1)) {
+    if 0 < cp && cp < end && kind == CBUF_UTF16 && quickjs.unicode.is_lo_surrogate(unit16(b, cp)) && quickjs.unicode.is_hi_surrogate(unit16(b, cp - 1)) {
         cp -= 1
     }
     // A state holds a stack index in 30 bits.
@@ -189,7 +189,7 @@ pub fn lre_exec(mut x: ReExec, bc: [u8], s: js.SV, cindex: u32, deadline: u64, m
     r
 }
 
-fn lre_exec_backtrack(mut st: Vec<u32>, mut cap: Vec<u32>, mut counter: u32, bc: [u8], b: [u8], cindex: u32, end: u32, kind: u32, is_unicode: bool, deadline: u64, max: u64) -> i32 needs { js.Host } {
+fn lre_exec_backtrack(mut st: Vec<u32>, mut cap: Vec<u32>, mut counter: u32, bc: [u8], b: [u8], cindex: u32, end: u32, kind: u32, is_unicode: bool, deadline: u64, max: u64) -> i32 needs { quickjs.Host } {
     let regs = lre_get_capture_count(bc) * 2
     let pc: u32 = RE_HEADER_LEN.to_u32()
     let cp = cindex
@@ -211,7 +211,7 @@ fn lre_exec_backtrack(mut st: Vec<u32>, mut cap: Vec<u32>, mut counter: u32, bc:
                 pc += 2
             },
             REOP_char_i => {
-                if cp >= end || js.unicode.lre_canonicalize(get_char(b, mut cp, end, kind), is_unicode) != get_u16(bc, pc) { ok = false }
+                if cp >= end || quickjs.unicode.lre_canonicalize(get_char(b, mut cp, end, kind), is_unicode) != get_u16(bc, pc) { ok = false }
                 pc += 2
             },
             REOP_char32 => {
@@ -219,7 +219,7 @@ fn lre_exec_backtrack(mut st: Vec<u32>, mut cap: Vec<u32>, mut counter: u32, bc:
                 pc += 4
             },
             REOP_char32_i => {
-                if cp >= end || js.unicode.lre_canonicalize(get_char(b, mut cp, end, kind), is_unicode) != get_u32(bc, pc) { ok = false }
+                if cp >= end || quickjs.unicode.lre_canonicalize(get_char(b, mut cp, end, kind), is_unicode) != get_u32(bc, pc) { ok = false }
                 pc += 4
             },
             REOP_split_goto_first | REOP_split_next_first => {
@@ -248,10 +248,10 @@ fn lre_exec_backtrack(mut st: Vec<u32>, mut cap: Vec<u32>, mut counter: u32, bc:
                 if cp == end || is_line_terminator(get_char(b, mut cp, end, kind)) { ok = false }
             },
             REOP_space => {
-                if cp == end || !js.unicode.lre_is_space(get_char(b, mut cp, end, kind)) { ok = false }
+                if cp == end || !quickjs.unicode.lre_is_space(get_char(b, mut cp, end, kind)) { ok = false }
             },
             REOP_not_space => {
-                if cp == end || js.unicode.lre_is_space(get_char(b, mut cp, end, kind)) { ok = false }
+                if cp == end || quickjs.unicode.lre_is_space(get_char(b, mut cp, end, kind)) { ok = false }
             },
             REOP_range | REOP_range_i => {
                 let n = get_u16(bc, pc)
@@ -260,7 +260,7 @@ fn lre_exec_backtrack(mut st: Vec<u32>, mut cap: Vec<u32>, mut counter: u32, bc:
                     ok = false
                 } else {
                     let c = get_char(b, mut cp, end, kind)
-                    if op == REOP_range_i { c = js.unicode.lre_canonicalize(c, is_unicode) }
+                    if op == REOP_range_i { c = quickjs.unicode.lre_canonicalize(c, is_unicode) }
                     ok = in_range16(bc, pc, n, c)
                     pc += 4 * n
                 }
@@ -272,7 +272,7 @@ fn lre_exec_backtrack(mut st: Vec<u32>, mut cap: Vec<u32>, mut counter: u32, bc:
                     ok = false
                 } else {
                     let c = get_char(b, mut cp, end, kind)
-                    if op == REOP_range32_i { c = js.unicode.lre_canonicalize(c, is_unicode) }
+                    if op == REOP_range32_i { c = quickjs.unicode.lre_canonicalize(c, is_unicode) }
                     ok = in_range32(bc, pc, n, c)
                     pc += 8 * n
                 }
@@ -485,7 +485,7 @@ fn lre_exec_backtrack(mut st: Vec<u32>, mut cap: Vec<u32>, mut counter: u32, bc:
             counter -= 1
             if counter == 0 {
                 counter = INTERRUPT_COUNTER_INIT
-                if (deadline != 0 && js.Host.now_ns() >= deadline) || js.Host.interrupted() { return LRE_RET_TIMEOUT }
+                if (deadline != 0 && quickjs.Host.now_ns() >= deadline) || quickjs.Host.interrupted() { return LRE_RET_TIMEOUT }
             }
         }
     }

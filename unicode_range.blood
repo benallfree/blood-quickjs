@@ -1,4 +1,4 @@
-namespace js.unicode
+namespace quickjs.unicode
 
 /// A set of code points: intervals `[points[2i], points[2i + 1])` in increasing order.
 pub struct CharRange {

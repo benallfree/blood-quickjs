@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 // Tokens. Reads past the end of the source give 0, so no lookahead needs a check.
 

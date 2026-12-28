@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 /// Magic: the typed array class with the same element type.
 const DATAVIEW_PROTO_FUNCS: [Def; 26] = [

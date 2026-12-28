@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 const GLOBAL_ID: u32 = MOD_GLOBAL << 16
 
@@ -149,12 +149,12 @@ fn js_global_encode_uri(mut cx: Rt, _this: Val, args: Args) -> Val needs { Host 
             b.put16(c)
             continue
         }
-        if js.unicode.is_lo_surrogate(c) { fail js_throw_uri_error(mut cx, "invalid character") }
-        if js.unicode.is_hi_surrogate(c) {
+        if quickjs.unicode.is_lo_surrogate(c) { fail js_throw_uri_error(mut cx, "invalid character") }
+        if quickjs.unicode.is_hi_surrogate(c) {
             let c1: u32 = if k < n { cx.sv(str).at(k) } else { 0 }
             k += 1
-            if !js.unicode.is_lo_surrogate(c1) { fail js_throw_uri_error(mut cx, "expecting surrogate pair") }
-            c = js.unicode.from_surrogate(c, c1)
+            if !quickjs.unicode.is_lo_surrogate(c1) { fail js_throw_uri_error(mut cx, "expecting surrogate pair") }
+            c = quickjs.unicode.from_surrogate(c, c1)
         }
         if c < 0x80 {
             encode_uri_hex(mut b, c)

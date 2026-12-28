@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 // DisposableStack and AsyncDisposableStack objects: `a` is 1 once disposed, `vals` has three
 // values for each resource: the value, its dispose method (undefined: none) and `DISPOSE_HINT_*`.

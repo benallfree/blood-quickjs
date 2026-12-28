@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 /// Runs compiled code (a `CELL_FUNCB` or `CELL_MODULE` value) with `this`. A module gives a
 /// promise.

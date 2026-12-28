@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 /// The suspended frame of a generator or async function (JSAsyncFunctionState).
 pub struct AsyncState {

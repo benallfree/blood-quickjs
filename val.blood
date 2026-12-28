@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 /// A JavaScript value: a double, or a tag in the top 16 bits and a 32-bit payload.
 /// Doubles are every bit pattern below `TAG_INT << 48`; NaN is always `NAN_BITS`.

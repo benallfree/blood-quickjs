@@ -1,4 +1,4 @@
-namespace js.unicode
+namespace quickjs.unicode
 
 /// No script, category or property has the name.
 pub struct NotFoundName {}

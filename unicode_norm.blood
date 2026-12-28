@@ -1,4 +1,4 @@
-namespace js.unicode
+namespace quickjs.unicode
 
 const UNICODE_DECOMP_LEN_MAX: u64 = 18
 

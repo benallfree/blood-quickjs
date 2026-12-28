@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 const M_ARR: u32 = MOD_ARRAY << 16
 /// The function behind `Array.prototype.values`, `keys` and `entries`.

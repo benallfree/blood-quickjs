@@ -1,4 +1,4 @@
-namespace js.regexp
+namespace quickjs.regexp
 
 pub const LRE_FLAG_GLOBAL: u32 = 1 << 0
 pub const LRE_FLAG_IGNORECASE: u32 = 1 << 1
@@ -257,7 +257,7 @@ fn lre_parse_escape(s: ReParser, mut pp: u32, allow_utf16: u32) -> i32 {
                     if h < 0 { return -1 }
                     c = (c << 4) | h.to_u32()
                 }
-                if js.unicode.is_hi_surrogate(c) && allow_utf16 == 2 && s.at(p) == '\\' && s.at(p + 1) == 'u' {
+                if quickjs.unicode.is_hi_surrogate(c) && allow_utf16 == 2 && s.at(p) == '\\' && s.at(p + 1) == 'u' {
                     let c1: u32 = 0
                     let ok = true
                     for i in 0u32..4 {
@@ -268,9 +268,9 @@ fn lre_parse_escape(s: ReParser, mut pp: u32, allow_utf16: u32) -> i32 {
                         }
                         c1 = (c1 << 4) | h.to_u32()
                     }
-                    if ok && js.unicode.is_lo_surrogate(c1) {
+                    if ok && quickjs.unicode.is_lo_surrogate(c1) {
                         p += 6
-                        c = js.unicode.from_surrogate(c, c1)
+                        c = quickjs.unicode.from_surrogate(c, c1)
                     }
                 }
             }
@@ -337,17 +337,17 @@ fn parse_unicode_property(s: ReParser, mut cr: REStringList, mut pp: u32, is_inv
 
     cr = REStringList {}
     if name == "Script" || name == "sc" || name == "Script_Extensions" || name == "scx" {
-        let r = try js.unicode.unicode_script(mut cr.cr, value, name == "Script_Extensions" || name == "scx")
+        let r = try quickjs.unicode.unicode_script(mut cr.cr, value, name == "Script_Extensions" || name == "scx")
         if r.is_err() { fail re_error("unknown unicode script") }
     } else if name == "General_Category" || name == "gc" {
-        let r = try js.unicode.unicode_general_category(mut cr.cr, value)
+        let r = try quickjs.unicode.unicode_general_category(mut cr.cr, value)
         if r.is_err() { fail re_error("unknown unicode general category") }
     } else if value.is_empty() {
-        let r = try js.unicode.unicode_general_category(mut cr.cr, name)
-        if r.is_err() { r = try js.unicode.unicode_prop(mut cr.cr, name) }
+        let r = try quickjs.unicode.unicode_general_category(mut cr.cr, name)
+        if r.is_err() { r = try quickjs.unicode.unicode_prop(mut cr.cr, name) }
         if r.is_err() && !is_inv && allow_sequence_prop {
             let seqs: Vec<u32> = []
-            r = try js.unicode.unicode_sequence_prop(mut seqs, name)
+            r = try quickjs.unicode.unicode_sequence_prop(mut seqs, name)
             let i: u64 = 0
             while i < seqs.len() {
                 let n = seqs[i].to_u64()
@@ -362,7 +362,7 @@ fn parse_unicode_property(s: ReParser, mut cr: REStringList, mut pp: u32, is_inv
 
     // The order of case folding and inversion differs with unicode_sets.
     if s.ignore_case && s.unicode_sets { re_string_list_canonicalize(mut cr, s.is_unicode) }
-    if is_inv { js.unicode.cr_invert(mut cr.cr) }
+    if is_inv { quickjs.unicode.cr_invert(mut cr.cr) }
     if s.ignore_case && !s.unicode_sets { re_string_list_canonicalize(mut cr, s.is_unicode) }
     pp = p
 }
@@ -505,7 +505,7 @@ fn get_class_atom(mut s: ReParser, mut cr: REStringList, has_cr: bool, mut pp: u
     c
 }
 
-fn re_emit_range(mut s: ReParser, cr: js.unicode.CharRange) fails { LreError } {
+fn re_emit_range(mut s: ReParser, cr: quickjs.unicode.CharRange) fails { LreError } {
     let len = cr.points.len() / 2
     if len >= 65535 { fail re_error("too many ranges") }
     if len == 0 {
@@ -598,8 +598,8 @@ fn re_parse_class_set_operand(mut s: ReParser, mut cr: REStringList, mut p: u32)
     if c1 < CLASS_RANGE_BASE {
         // A range with a single character.
         cr = REStringList {}
-        if s.ignore_case { c1 = js.unicode.lre_canonicalize(c1, s.is_unicode) }
-        js.unicode.cr_union_interval(mut cr.cr, c1, c1)
+        if s.ignore_case { c1 = quickjs.unicode.lre_canonicalize(c1, s.is_unicode) }
+        quickjs.unicode.cr_union_interval(mut cr.cr, c1, c1)
     }
 }
 
@@ -638,12 +638,12 @@ fn re_parse_nested_class(mut s: ReParser, mut cr: REStringList, mut pp: u32) fai
                         p = p0
                         if c2 < c1 { fail re_error("invalid class range") }
                         if s.ignore_case {
-                            let r = js.unicode.CharRange {}
-                            js.unicode.cr_add_interval(mut r, c1, c2 + 1)
-                            js.unicode.cr_regexp_canonicalize(mut r, s.is_unicode)
-                            js.unicode.cr_op1(mut cr.cr, r.points, js.unicode.CR_OP_UNION)
+                            let r = quickjs.unicode.CharRange {}
+                            quickjs.unicode.cr_add_interval(mut r, c1, c2 + 1)
+                            quickjs.unicode.cr_regexp_canonicalize(mut r, s.is_unicode)
+                            quickjs.unicode.cr_op1(mut cr.cr, r.points, quickjs.unicode.CR_OP_UNION)
                         } else {
-                            js.unicode.cr_union_interval(mut cr.cr, c1, c2)
+                            quickjs.unicode.cr_union_interval(mut cr.cr, c1, c2)
                         }
                         is_first = false
                         add = false
@@ -653,10 +653,10 @@ fn re_parse_nested_class(mut s: ReParser, mut cr: REStringList, mut pp: u32) fai
         }
         if add {
             if c1 >= CLASS_RANGE_BASE {
-                re_string_list_op(mut cr, cr1, js.unicode.CR_OP_UNION)
+                re_string_list_op(mut cr, cr1, quickjs.unicode.CR_OP_UNION)
             } else {
-                if s.ignore_case { c1 = js.unicode.lre_canonicalize(c1, s.is_unicode) }
-                js.unicode.cr_union_interval(mut cr.cr, c1, c1)
+                if s.ignore_case { c1 = quickjs.unicode.lre_canonicalize(c1, s.is_unicode) }
+                quickjs.unicode.cr_union_interval(mut cr.cr, c1, c1)
             }
         }
         if s.unicode_sets && is_first {
@@ -672,7 +672,7 @@ fn re_parse_nested_class(mut s: ReParser, mut cr: REStringList, mut pp: u32) fai
                 }
                 p += 2
                 re_parse_class_set_operand(mut s, mut cr1, mut p)?
-                re_string_list_op(mut cr, cr1, if op == '&' { js.unicode.CR_OP_INTER } else { js.unicode.CR_OP_SUB })
+                re_string_list_op(mut cr, cr1, if op == '&' { quickjs.unicode.CR_OP_INTER } else { quickjs.unicode.CR_OP_SUB })
             }
         }
         is_first = false
@@ -682,7 +682,7 @@ fn re_parse_nested_class(mut s: ReParser, mut cr: REStringList, mut pp: u32) fai
         if cr.n_strings != 0 {
             fail re_error("negated character class with strings in regular expression debugger eval code")
         }
-        js.unicode.cr_invert(mut cr.cr)
+        quickjs.unicode.cr_invert(mut cr.cr)
     }
     s.depth -= 1
 }
@@ -742,11 +742,11 @@ fn re_parse_group_name(s: ReParser, mut pp: u32) -> Option<Vec<u8>> {
             break
         } else if c >= 128 {
             c = s.utf8(mut p)
-            if js.unicode.is_hi_surrogate(c) {
+            if quickjs.unicode.is_hi_surrogate(c) {
                 let p1 = p
                 let d = s.utf8(mut p1)
-                if js.unicode.is_lo_surrogate(d) {
-                    c = js.unicode.from_surrogate(c, d)
+                if quickjs.unicode.is_lo_surrogate(d) {
+                    c = quickjs.unicode.from_surrogate(c, d)
                     p = p1
                 }
             }
@@ -755,12 +755,12 @@ fn re_parse_group_name(s: ReParser, mut pp: u32) -> Option<Vec<u8>> {
         }
         if c > 0x10ffff { return .None }
         if name.len() == 0 {
-            if !js.unicode.lre_js_is_ident_first(c) { return .None }
-        } else if !js.unicode.lre_js_is_ident_next(c) {
+            if !quickjs.unicode.lre_js_is_ident_first(c) { return .None }
+        } else if !quickjs.unicode.lre_js_is_ident_next(c) {
             return .None
         }
         if name.len() + 7 > GROUP_NAME_SIZE { return .None }
-        js.put_utf8(mut name, c)
+        quickjs.put_utf8(mut name, c)
     }
     if name.len() == 0 { return .None }
     pp = p + 1
@@ -1170,7 +1170,7 @@ fn re_parse_term(mut s: ReParser, is_backward_dir: bool) fails { LreError } {
         } else if c >= CLASS_RANGE_BASE {
             re_emit_string_list(mut s, cr)?
         } else {
-            if s.ignore_case { c = js.unicode.lre_canonicalize(c, s.is_unicode) }
+            if s.ignore_case { c = quickjs.unicode.lre_canonicalize(c, s.is_unicode) }
             re_emit_char(mut s, c)
         }
         if is_backward_dir { re_emit_op(mut s, REOP_prev) }

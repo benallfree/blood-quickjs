@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 pub fn js_typed_array_is_bigint(class: u16) -> bool { class == CL_BIG_INT64_ARRAY || class == CL_BIG_UINT64_ARRAY }
 

@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 /// Reads a number at `at` and moves `at` past it; 0 past the end.
 fn get_leb128(b: Vec<u8>, mut at: u64) -> u32 {

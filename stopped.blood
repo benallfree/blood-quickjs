@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 // Calls that the host gave up, such as those for a client that left. What such a call left for later doesn't run, except
 // what another call waits for: that goes on as part of the other one.

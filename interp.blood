@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 @inline(always)
 fn code_u16(code: [u8], pc: u32) -> u32 { std.bytes.load_u16_le(code, pc.to_u64()).to_u32() }

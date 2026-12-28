@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 /// The opcodes of `Rt.xcode`. It has the same instructions at the same offsets as `Rt.code`, but:
 /// opcodes that `js_loop` leaves to others are `XOP_slow`, and the operand of a property access is

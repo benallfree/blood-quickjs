@@ -1,4 +1,4 @@
-namespace js.regexp
+namespace quickjs.regexp
 
 @derive(Copy)
 struct REString {
@@ -13,7 +13,7 @@ struct REString {
 /// A set of strings: the characters of `cr`, and the strings of a length other than 1. The order
 /// of the strings, bucket by bucket, decides the order of the bytecode.
 struct REStringList {
-    cr: js.unicode.CharRange = js.unicode.CharRange {}
+    cr: quickjs.unicode.CharRange = quickjs.unicode.CharRange {}
     n_strings: u32 = 0
     /// Every string added, also those removed since.
     ents: Vec<REString> = []
@@ -71,7 +71,7 @@ fn re_string_insert(mut s: REStringList, buf: [u32], h0: u32) {
 
 fn re_string_add(mut s: REStringList, buf: [u32]) {
     if buf.len() == 1 {
-        js.unicode.cr_union_interval(mut s.cr, buf[0], buf[0])
+        quickjs.unicode.cr_union_interval(mut s.cr, buf[0], buf[0])
     } else {
         re_string_insert(mut s, buf, re_string_hash(buf))
     }
@@ -93,8 +93,8 @@ fn re_string_order(s: REStringList) -> Vec<u32> {
 
 /// `a = a op b`, for a union, an intersection or a subtraction.
 fn re_string_list_op(mut a: REStringList, b: REStringList, op: u32) {
-    js.unicode.cr_op1(mut a.cr, b.cr.points, op)
-    if op == js.unicode.CR_OP_UNION {
+    quickjs.unicode.cr_op1(mut a.cr, b.cr.points, op)
+    if op == quickjs.unicode.CR_OP_UNION {
         for i in re_string_order(b) {
             let e = b.ents[i]
             re_string_insert(mut a, b.pool[e.off..e.off + e.len], e.hash)
@@ -107,7 +107,7 @@ fn re_string_list_op(mut a: REStringList, b: REStringList, op: u32) {
         let i = a.heads[h]
         while i != 0 {
             let e = a.ents[i - 1]
-            if re_string_find2(b, a.pool[e.off..e.off + e.len], e.hash) == (op == js.unicode.CR_OP_INTER) {
+            if re_string_find2(b, a.pool[e.off..e.off + e.len], e.hash) == (op == quickjs.unicode.CR_OP_INTER) {
                 prev = i
             } else {
                 if prev == 0 { a.heads[h] = e.next } else { a.ents[prev - 1].next = e.next }
@@ -119,14 +119,14 @@ fn re_string_list_op(mut a: REStringList, b: REStringList, op: u32) {
 }
 
 fn re_string_list_canonicalize(mut s: REStringList, is_unicode: bool) {
-    js.unicode.cr_regexp_canonicalize(mut s.cr, is_unicode)
+    quickjs.unicode.cr_regexp_canonicalize(mut s.cr, is_unicode)
     if s.n_strings == 0 { return }
-    let r = REStringList { cr: std.mem.replace(mut s.cr, js.unicode.CharRange {}) }
+    let r = REStringList { cr: std.mem.replace(mut s.cr, quickjs.unicode.CharRange {}) }
     let t: Vec<u32> = []
     for i in re_string_order(s) {
         let e = s.ents[i]
         t.clear()
-        for k in 0..e.len { t.push(js.unicode.lre_canonicalize(s.pool[e.off + k], is_unicode)) }
+        for k in 0..e.len { t.push(quickjs.unicode.lre_canonicalize(s.pool[e.off + k], is_unicode)) }
         re_string_add(mut r, t)
     }
     s = move r
@@ -267,14 +267,14 @@ fn cr_init_char_range(mut cr: REStringList, c: u32) {
     cr = REStringList {}
     match c >> 1 {
         0 => {
-            for p in CHAR_RANGE_POINTS_D { js.unicode.cr_add_point(mut cr.cr, p) }
+            for p in CHAR_RANGE_POINTS_D { quickjs.unicode.cr_add_point(mut cr.cr, p) }
         },
         1 => {
-            for p in CHAR_RANGE_POINTS_S { js.unicode.cr_add_point(mut cr.cr, p) }
+            for p in CHAR_RANGE_POINTS_S { quickjs.unicode.cr_add_point(mut cr.cr, p) }
         },
         _ => {
-            for p in CHAR_RANGE_POINTS_W { js.unicode.cr_add_point(mut cr.cr, p) }
+            for p in CHAR_RANGE_POINTS_W { quickjs.unicode.cr_add_point(mut cr.cr, p) }
         },
     }
-    if (c & 1) != 0 { js.unicode.cr_invert(mut cr.cr) }
+    if (c & 1) != 0 { quickjs.unicode.cr_invert(mut cr.cr) }
 }

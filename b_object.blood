@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 pub const ITERATOR_KIND_KEY: i32 = 0
 pub const ITERATOR_KIND_VALUE: i32 = 1

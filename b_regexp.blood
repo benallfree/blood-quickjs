@@ -1,11 +1,11 @@
-namespace js
+namespace quickjs
 
 @inline(always)
-pub fn lre_js_is_ident_first(c: u32) -> bool { js.unicode.lre_js_is_ident_first(c) }
+pub fn lre_js_is_ident_first(c: u32) -> bool { quickjs.unicode.lre_js_is_ident_first(c) }
 @inline(always)
-pub fn lre_js_is_ident_next(c: u32) -> bool { js.unicode.lre_js_is_ident_next(c) }
+pub fn lre_js_is_ident_next(c: u32) -> bool { quickjs.unicode.lre_js_is_ident_next(c) }
 @inline(always)
-pub fn lre_is_space(c: u32) -> bool { js.unicode.lre_is_space(c) }
+pub fn lre_is_space(c: u32) -> bool { quickjs.unicode.lre_is_space(c) }
 
 /// Bytes that may still be allocated under the memory limit; the largest number when there is none.
 pub fn js_mem_left(cx: Rt) -> u64 {
@@ -33,14 +33,14 @@ fn sv_to_utf8(s: SV, cesu8: bool) -> std.bytes.Bytes {
 
 fn re_flag_mask(c: u32) -> u32 {
     match c {
-        'd' => js.regexp.LRE_FLAG_INDICES,
-        'g' => js.regexp.LRE_FLAG_GLOBAL,
-        'i' => js.regexp.LRE_FLAG_IGNORECASE,
-        'm' => js.regexp.LRE_FLAG_MULTILINE,
-        's' => js.regexp.LRE_FLAG_DOTALL,
-        'u' => js.regexp.LRE_FLAG_UNICODE,
-        'v' => js.regexp.LRE_FLAG_UNICODE_SETS,
-        'y' => js.regexp.LRE_FLAG_STICKY,
+        'd' => quickjs.regexp.LRE_FLAG_INDICES,
+        'g' => quickjs.regexp.LRE_FLAG_GLOBAL,
+        'i' => quickjs.regexp.LRE_FLAG_IGNORECASE,
+        'm' => quickjs.regexp.LRE_FLAG_MULTILINE,
+        's' => quickjs.regexp.LRE_FLAG_DOTALL,
+        'u' => quickjs.regexp.LRE_FLAG_UNICODE,
+        'v' => quickjs.regexp.LRE_FLAG_UNICODE_SETS,
+        'y' => quickjs.regexp.LRE_FLAG_STICKY,
         _ => 0,
     }
 }
@@ -58,11 +58,11 @@ pub fn js_compile_regexp(mut cx: Rt, pattern: Val, flags: Val) -> Val fails { Th
             re_flags |= mask
         }
     }
-    let uv = js.regexp.LRE_FLAG_UNICODE | js.regexp.LRE_FLAG_UNICODE_SETS
+    let uv = quickjs.regexp.LRE_FLAG_UNICODE | quickjs.regexp.LRE_FLAG_UNICODE_SETS
     // 'u' and 'v' cannot be both set.
     if (re_flags & uv) == uv { fail cx.syntax_error("invalid regular expression flags") }
     let text = sv_to_utf8(cx.sv(pattern), (re_flags & uv) == 0)
-    match try js.regexp.lre_compile(text, re_flags, js_mem_left(cx)) {
+    match try quickjs.regexp.lre_compile(text, re_flags, js_mem_left(cx)) {
         .Ok(bc) => cx.str8(move bc),
         .Err(e) => { fail cx.syntax_error(e.msg) },
     }
@@ -203,7 +203,7 @@ fn js_regexp_legacy_get(mut cx: Rt, this: Val, magic: i32) -> Val fails { Throw 
     if i < capture_count {
         let m0 = cx.realms[r].regexp_legacy_capture[2 * i.to_u64()]
         let m1 = cx.realms[r].regexp_legacy_capture[2 * i.to_u64() + 1]
-        if m0 != js.regexp.NIL && m1 != js.regexp.NIL { return js_sub_string(mut cx, s, m0, m1) }
+        if m0 != quickjs.regexp.NIL && m1 != quickjs.regexp.NIL { return js_sub_string(mut cx, s, m0, m1) }
     }
     cx.empty()
 }
@@ -315,7 +315,7 @@ fn js_regexp_get_flag(mut cx: Rt, this: Val, mask: i32) -> Val fails { Throw } {
 /// `LRE_FLAG_*` of a RegExp object.
 @inline(always)
 fn js_regexp_flags(cx: Rt, re: Val) -> u32 {
-    js.regexp.lre_get_flags(cx.sv(cx.objs[re.payload()].vals[1]).b)
+    quickjs.regexp.lre_get_flags(cx.sv(cx.objs[re.payload()].vals[1]).b)
 }
 
 const RE_FLAG_ATOMS: [u32; 8] = [A_hasIndices, A_global, A_ignoreCase, A_multiline, A_dotAll, A_unicode, A_unicodeSets, A_sticky]
@@ -417,7 +417,7 @@ fn js_regexp_set_last_index(mut cx: Rt, this: Val, last_index: u32) needs { Host
 }
 
 /// Runs bytecode `bc` on string `s` from `last_index`: false when it does not match.
-fn js_lre_exec(mut cx: Rt, mut x: js.regexp.ReExec, bc: Val, s: Val, last_index: u32) -> bool needs { Host } fails { Throw } {
+fn js_lre_exec(mut cx: Rt, mut x: quickjs.regexp.ReExec, bc: Val, s: Val, last_index: u32) -> bool needs { Host } fails { Throw } {
     let collected = false
     while true {
         let max: u64 = 0
@@ -425,9 +425,9 @@ fn js_lre_exec(mut cx: Rt, mut x: js.regexp.ReExec, bc: Val, s: Val, last_index:
             max = js_mem_left(cx)
             if max < 16384 { max = 16384 }
         }
-        let rc = js.regexp.lre_exec(mut x, cx.sv(bc).b, cx.sv(s), last_index, cx.deadline, max)
+        let rc = quickjs.regexp.lre_exec(mut x, cx.sv(bc).b, cx.sv(s), last_index, cx.deadline, max)
         if rc >= 0 { return rc == 1 }
-        if rc == js.regexp.LRE_RET_TIMEOUT { fail cx.interrupted_error() }
+        if rc == quickjs.regexp.LRE_RET_TIMEOUT { fail cx.interrupted_error() }
         if collected || cx.mem_limit == 0 || cx.alloc == 0 { break }
         js_run_gc(mut cx)
         collected = true
@@ -439,17 +439,17 @@ pub fn js_regexp_exec(mut cx: Rt, this: Val, arg: Val) -> Val needs { Host } fai
     js_check_regexp(mut cx, this)?
     let s = js_to_string(mut cx, arg)?
     let last_index = js_regexp_get_last_index(mut cx, this)?
-    let x = std.mem.replace(mut cx.ext.regexp, js.regexp.ReExec {})
+    let x = std.mem.replace(mut cx.ext.regexp, quickjs.regexp.ReExec {})
     let r = try js_regexp_exec1(mut cx, mut x, this, s, last_index)
     cx.ext.regexp = move x
     r?
 }
-fn js_regexp_exec1(mut cx: Rt, mut x: js.regexp.ReExec, this: Val, s: Val, last_index1: i64) -> Val needs { Host } fails { Throw } {
+fn js_regexp_exec1(mut cx: Rt, mut x: quickjs.regexp.ReExec, this: Val, s: Val, last_index1: i64) -> Val needs { Host } fails { Throw } {
     let last_index = last_index1
     let re = this.payload()
     let bc = cx.objs[re].vals[1]
-    let re_flags = js.regexp.lre_get_flags(cx.sv(bc).b)
-    let has_index = (re_flags & (js.regexp.LRE_FLAG_GLOBAL | js.regexp.LRE_FLAG_STICKY)) != 0
+    let re_flags = quickjs.regexp.lre_get_flags(cx.sv(bc).b)
+    let has_index = (re_flags & (quickjs.regexp.LRE_FLAG_GLOBAL | quickjs.regexp.LRE_FLAG_STICKY)) != 0
     if !has_index { last_index = 0 }
     if last_index > cx.str_len(s).to_i64() {
         js_regexp_set_last_index(mut cx, this, 0)?
@@ -460,9 +460,9 @@ fn js_regexp_exec1(mut cx: Rt, mut x: js.regexp.ReExec, this: Val, s: Val, last_
         return NULL
     }
     if has_index { js_regexp_set_last_index(mut cx, this, x.capture[1])? }
-    let capture_count = js.regexp.lre_get_capture_count(cx.sv(bc).b)
-    let names = js.regexp.lre_get_groupnames(cx.sv(bc).b)
-    let has_indices = (re_flags & js.regexp.LRE_FLAG_INDICES) != 0
+    let capture_count = quickjs.regexp.lre_get_capture_count(cx.sv(bc).b)
+    let names = quickjs.regexp.lre_get_groupnames(cx.sv(bc).b)
+    let has_indices = (re_flags & quickjs.regexp.LRE_FLAG_INDICES) != 0
     let groups = UNDEFINED
     let indices = UNDEFINED
     let indices_groups = UNDEFINED
@@ -486,12 +486,12 @@ fn js_regexp_exec1(mut cx: Rt, mut x: js.regexp.ReExec, this: Val, s: Val, last_
             let b = cx.sv(bc).b
             while b[names] != 0 { names += 1 }
             let name = std.text.from_utf8_slice(b[from..names]) ?? ""
-            names += js.regexp.LRE_GROUP_NAME_TRAILER_LEN
+            names += quickjs.regexp.LRE_GROUP_NAME_TRAILER_LEN
             if name.len() != 0 { group_name = cx.atom(name) }
         }
         let start = x.capture[2 * i]
         let end = x.capture[2 * i + 1]
-        let found = start != js.regexp.NIL && end != js.regexp.NIL
+        let found = start != quickjs.regexp.NIL && end != quickjs.regexp.NIL
         if has_indices {
             let v = if found { js_create_array(mut cx, [mk_u32(start), mk_u32(end)]) } else { UNDEFINED }
             if group_name != 0 { re_set_group(mut cx, indices_groups, group_name, v) }
@@ -531,22 +531,22 @@ fn re_set_group(mut cx: Rt, groups: Val, name: u32, v: Val) {
 fn js_regexp_replace(mut cx: Rt, this: Val, arg: Val, rep: Val) -> Val needs { Host } fails { Throw } {
     js_check_regexp(mut cx, this)?
     let bc = cx.keep(cx.objs[this.payload()].vals[1])
-    if js.regexp.lre_get_groupnames(cx.sv(bc).b) != 0 { return UNDEFINED }
+    if quickjs.regexp.lre_get_groupnames(cx.sv(bc).b) != 0 { return UNDEFINED }
     let s = js_to_string(mut cx, arg)?
-    let x = std.mem.replace(mut cx.ext.regexp, js.regexp.ReExec {})
+    let x = std.mem.replace(mut cx.ext.regexp, quickjs.regexp.ReExec {})
     let r = try js_regexp_replace1(mut cx, mut x, this, bc, s, rep)
     cx.ext.regexp = move x
     r?
 }
-fn js_regexp_replace1(mut cx: Rt, mut x: js.regexp.ReExec, this: Val, bc: Val, s: Val, rep: Val) -> Val needs { Host } fails { Throw } {
+fn js_regexp_replace1(mut cx: Rt, mut x: quickjs.regexp.ReExec, this: Val, bc: Val, s: Val, rep: Val) -> Val needs { Host } fails { Throw } {
     let b = StrBuf {}
-    let re_flags = js.regexp.lre_get_flags(cx.sv(bc).b)
-    let is_global = (re_flags & js.regexp.LRE_FLAG_GLOBAL) != 0
-    let is_sticky = (re_flags & js.regexp.LRE_FLAG_STICKY) != 0
+    let re_flags = quickjs.regexp.lre_get_flags(cx.sv(bc).b)
+    let is_global = (re_flags & quickjs.regexp.LRE_FLAG_GLOBAL) != 0
+    let is_sticky = (re_flags & quickjs.regexp.LRE_FLAG_STICKY) != 0
     if is_global { js_regexp_set_last_index(mut cx, this, 0)? }
     let last_index = if is_global || is_sticky { js_regexp_get_last_index(mut cx, this)? } else { 0 }
-    let full_unicode = (re_flags & (js.regexp.LRE_FLAG_UNICODE | js.regexp.LRE_FLAG_UNICODE_SETS)) != 0
-    let captures = js.regexp.lre_get_capture_count(cx.sv(bc).b).to_u64() * 2
+    let full_unicode = (re_flags & (quickjs.regexp.LRE_FLAG_UNICODE | quickjs.regexp.LRE_FLAG_UNICODE_SETS)) != 0
+    let captures = quickjs.regexp.lre_get_capture_count(cx.sv(bc).b).to_u64() * 2
     let len = cx.str_len(s)
     let next_src_pos: u32 = 0
     while true {
@@ -703,8 +703,8 @@ fn js_is_standard_regexp(cx: Rt, obj: Val) -> bool {
     if (prop_flags(cx, f.0, f.1) & PF_TMASK) != 0 { return false }
     js_is_cfunction(cx, prop_value(cx, f.0, f.1), M_RE | 8, 0)
         && check_regexp_getter(cx, p, A_flags, M_RE | 5, 0)
-        && check_regexp_getter(cx, p, A_global, M_RE | 7, js.regexp.LRE_FLAG_GLOBAL)
-        && check_regexp_getter(cx, p, A_unicode, M_RE | 7, js.regexp.LRE_FLAG_UNICODE)
+        && check_regexp_getter(cx, p, A_global, M_RE | 7, quickjs.regexp.LRE_FLAG_GLOBAL)
+        && check_regexp_getter(cx, p, A_unicode, M_RE | 7, quickjs.regexp.LRE_FLAG_UNICODE)
 }
 
 fn js_regexp_symbol_replace(mut cx: Rt, rx: Val, args: Args) -> Val needs { Host } fails { Throw } {

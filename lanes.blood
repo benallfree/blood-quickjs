@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 /// What the calls in progress of one lane keep in the engine, while another lane runs.
 struct Lane {

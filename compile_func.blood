@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 /// Declares the variables of a script or module as closure variables of its top level function, and
 /// resolves the local names of a module's exports.

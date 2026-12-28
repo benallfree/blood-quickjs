@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 /// A property's attributes and content (JSPropertyDescriptor).
 @derive(Copy)

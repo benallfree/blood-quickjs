@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 /// Parses one statement or declaration of a function body, script or module.
 pub fn js_parse_source_element(mut cx: Rt, mut s: Parser) needs { Host } fails { Throw } {

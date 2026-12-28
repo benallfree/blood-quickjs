@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 // Memory of ArrayBuffers and SharedArrayBuffers, and the views on it. An ArrayBuffer object has the
 // index of its `ABuf` in `a`. A typed array or a DataView has the index of its `View` in `a` and the

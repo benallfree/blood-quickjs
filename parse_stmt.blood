@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 /// Allow a normal function declaration.
 pub const DECL_MASK_FUNC: u32 = 1

@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 /// Rejected promises without a handler (`Rt.ext.rejection`).
 pub struct RejectionExt {

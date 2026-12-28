@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 // Values and compiled code as bytes, in the format of the C engine. Values without code are byte
 // for byte the same as in C; compiled code can only be read by the engine that wrote it.

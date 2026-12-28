@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 /// A runtime without a realm.
 pub fn js_new_runtime() -> Rt { Rt.bare() }

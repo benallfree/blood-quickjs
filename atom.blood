@@ -1,4 +1,4 @@
-namespace js
+namespace quickjs
 
 /// Set on atoms that are array indexes.
 pub const ATOM_INT: u32 = 0x8000_0000
