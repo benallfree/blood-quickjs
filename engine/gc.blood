@@ -306,6 +306,8 @@ fn gc_sweep_strs(mut cx: Rt) -> u64 {
         let s = cx.strs[i]
         if s.mark {
             cx.strs[i].mark = false
+            // Its atom may have been freed just now: the index goes to another one next.
+            if s.atom != 0 && cx.atoms[s.atom].kind == ATOM_FREE { cx.strs[i].atom = 0 }
             live += STR_BYTES
             if s.depth == 0 {
                 let n = str_bytes(s)

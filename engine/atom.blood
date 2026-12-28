@@ -98,7 +98,7 @@ fn atom_lookup(mut cx: Rt, v: Val, hash: u32, kind: u8) -> u32 {
 pub fn Rt.atom_of(mut cx: Rt, v: Val) -> u32 {
     let h = v.payload()
     let known = cx.strs[h].atom
-    if known != 0 { return known }
+    if known != 0 { return cx.keep_atom(known) }
     let _ = cx.flat(v)
     if sv_index(cx.sv(v)) is .Some(i) { return atom_from_u32(i) }
     let hash = str_hash(mut cx, v)
