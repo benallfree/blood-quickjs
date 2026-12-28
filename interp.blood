@@ -1245,6 +1245,29 @@ fn js_loop(mut cx: Rt) -> u8 {
                         s[sp] = v
                         sp += 1
                     },
+                    XOP_v_field_add => {
+                        let o = s[x_var(ap, bp, w_u8(w, 1))]
+                        let k = w_u32(w, 2)
+                        pc += 5
+                        let v = ic_get(cx, k, o)
+                        if v.is_uninit() {
+                            v = ic_get_miss(mut cx, k, o)
+                            if v.is_uninit() {
+                                s[sp] = o
+                                sp += 1
+                                pc -= 4
+                                break
+                            }
+                        }
+                        let r = add_fast(s[sp - 1], v)
+                        if r.is_uninit() {
+                            s[sp] = v
+                            sp += 1
+                        } else {
+                            s[sp - 1] = r
+                            pc += 1
+                        }
+                    },
                     XOP_v_field2 => {
                         let o = s[x_var(ap, bp, w_u8(w, 1))]
                         let k = w_u32(w, 2)
@@ -1287,9 +1310,17 @@ fn js_loop(mut cx: Rt) -> u8 {
                         pc += 1
                         let r = add_fast(a, b)
                         if r.is_uninit() {
-                            s[sp] = b
-                            sp += 1
-                            break
+                            r = add_str_fast(mut cx, a, b)
+                            if r.is_uninit() {
+                                s[sp] = b
+                                sp += 1
+                                break
+                            }
+                            s[sp - 1] = r
+                            if cx.alloc > cx.gc_threshold {
+                                op = 0
+                                break
+                            }
                         }
                         s[sp - 1] = r
                     },
@@ -1681,7 +1712,7 @@ fn js_loop(mut cx: Rt) -> u8 {
                         sp += 1
                     },
                     // The unused numbers too: with 256 cases the jump needs no range check.
-                    0 | XOP_slow | 3 | 5 | 12 | 13 | 16 | 18 | 20 | 25 | 26 | 28 | 30 | 31 | 32 | 33 | 35 | 37 | 39 | 42 | 43 | 44 | 45 | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 59 | 60 | 64 | 65 | 66 | 69 | 71 | 72 | 80 | 81 | 82 | 83 | 84 | 137 | 150 | 151 | 157 | 165 | 166 | 175 | 176 | 177 | 178 | 179 | 180 | 181 | 182 | 195 | 208 | 250 | 251 | 252 | 253 | 254 => { break },
+                    0 | XOP_slow | 3 | 5 | 12 | 13 | 16 | 18 | 20 | 25 | 26 | 28 | 30 | 31 | 32 | 33 | 35 | 37 | 39 | 42 | 43 | 44 | 45 | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 59 | 60 | 64 | 65 | 66 | 69 | 71 | 72 | 80 | 81 | 82 | 83 | 84 | 137 | 150 | 151 | 157 | 165 | 166 | 175 | 176 | 177 | 178 | 179 | 180 | 181 | 182 | 195 | 208 | 251 | 252 | 253 | 254 => { break },
                 }
             }
             if below != 0 {

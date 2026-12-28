@@ -50,6 +50,9 @@ pub const XOP_v_v: u8 = 108
 pub const XOP_v_field: u8 = 109
 /// The same, and keeps the object below the result.
 pub const XOP_v_field2: u8 = 110
+/// `x + v.name`, with x on the stack. OP_add stays behind the number of the cache, for operands that
+/// are not numbers.
+pub const XOP_v_field_add: u8 = 250
 /// Operations with a variable on the right.
 pub const XOP_v_lt: u8 = 111
 pub const XOP_v_add: u8 = 112
@@ -176,6 +179,10 @@ fn quick_sequence(code: [u8], pc: u64, mut arg: Vec<u8>) -> (u8, u64) {
     }
     if x == XOP_v_field || x == XOP_v_field2 {
         for i in 1..5 { arg.push(code[p2 + i]) }
+        if x == XOP_v_field && code[p2 + 5] == OP_add {
+            arg.push(OP_add)
+            return (XOP_v_field_add, n1 + 6)
+        }
         return (x, n1 + 5)
     }
     if x != 0 { return (x, n1 + 1) }
@@ -194,6 +201,8 @@ fn quick_sequence(code: [u8], pc: u64, mut arg: Vec<u8>) -> (u8, u64) {
             arg.push(w)
             return (if code[p3] == OP_lt { XOP_v_v_lt } else { XOP_v_v_el }, n1 + n2 + 1)
         }
+        // The second push goes with the property.
+        if code[p3] == OP_get_field { return none }
         arg.clear()
         arg.push((v & 3) | (v >> 7 << 2) | ((w & 3) << 3) | (w >> 7 << 5))
         return if (v & 127) < 4 && (w & 127) < 4 { (XOP_v_v, n1 + n2) } else { none }
@@ -455,9 +464,9 @@ fn ic_add(mut cx: Rt, k: u32, o: u32, x: Val) -> bool {
     if cx.objs[o].class != CL_OBJECT || (cx.objs[o].flags & OF_EXTENSIBLE) == 0 { return false }
     let c = cx.ics[k]
     cx.shapes[c.next].refs += 1
-    js_free_shape(mut cx, c.shape)
+    if cx.shapes[c.shape].refs > 1 { cx.shapes[c.shape].refs -= 1 } else { js_free_shape(mut cx, c.shape) }
     cx.objs[o].shape = c.next
-    cx.grow_slots(o, c.slot.to_u64() + 1)
+    if c.slot.to_u64() >= (1u64 << cx.objs[o].cap.to_u64()) >> 1 { cx.grow_slots(o, c.slot.to_u64() + 1) }
     let at = cx.objs[o].slots + c.slot
     cx.slots[at] = x
     true
