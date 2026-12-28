@@ -2,7 +2,7 @@
 
 `speed-*.svg` and `memory-*.svg` compare the `qjs` of this repository with the `qjs` that QuickJS builds from C, on 26 small JavaScript programs. The programs are in `tools/bench/`; those whose names start with `mem/` are the memory tests in `tools/bench/mem/`.
 
-`results.csv` has the measurements: commit `27beccd`, 2026-12-27, the best of five runs on an Apple M1 Max that was also doing other work. CPU time is user and system time. The ratios are Blood divided by C, from unrounded numbers. The speed chart shows the inverse of the CPU time ratio.
+`results.csv` has the measurements: commit `acf74b1`, 2026-12-28, the best of five runs on an Apple M1 Max that was also doing other work. CPU time is user and system time. The ratios are Blood divided by C, from unrounded numbers. The speed chart shows the inverse of the CPU time ratio.
 
 `python3 benchmarks/charts.py` draws the charts from `results.csv`.
 

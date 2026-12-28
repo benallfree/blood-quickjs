@@ -6,8 +6,8 @@ import csv, math, pathlib
 here = pathlib.Path(__file__).resolve().parent
 rows = list(csv.DictReader(open(here / "results.csv")))
 THEMES = {
-    "light": dict(bg="#ffffff", ink="#1f2328", muted="#59636e", line="#d8dee4", better="#00a888", worse="#ee6c2b", same="#818b98", memory="#6a4ce2"),
-    "dark": dict(bg="#0d1117", ink="#f0f6fc", muted="#9198a1", line="#30363d", better="#00b894", worse="#f47230", same="#818b98", memory="#9887ef"),
+    "light": dict(bg="#ffffff", ink="#1f2328", muted="#59636e", line="#d8dee4", better="#00a888", worse="#ee6c2b", same="#818b98"),
+    "dark": dict(bg="#0d1117", ink="#f0f6fc", muted="#9198a1", line="#30363d", better="#00b894", worse="#f47230", same="#818b98"),
 }
 WIDTH, LEFT, RIGHT, TOP, ROW = 760, 130, 690, 84, 26
 
@@ -51,11 +51,12 @@ for r in rows:
     cpu = float(r["cpu_ratio"])
     color = "better" if cpu < 1 else "worse" if cpu > 1 else "same"
     speed.append((r["program"], 1 / cpu, color, f'{r["program"]}: Blood {r["blood_cpu_s"]} s, C {r["c_cpu_s"]} s of CPU time'))
-    memory.append((r["program"], float(r["memory_ratio"]), "memory", f'{r["program"]}: Blood {r["blood_peak_mb"]} MB, C {r["c_peak_mb"]} MB'))
+    peak = float(r["memory_ratio"])
+    memory.append((r["program"], peak, "better" if peak < 1 else "worse" if peak > 1 else "same", f'{r["program"]}: Blood {r["blood_peak_mb"]} MB, C {r["c_peak_mb"]} MB'))
 speed.sort(key=lambda p: -p[1])
 memory.sort(key=lambda p: p[1])
 chart("speed", "Speed compared with C QuickJS (more is better)",
       [("better", "Faster than C"), ("worse", "Slower than C"), ("line", "The speed of C")], speed, 0.65, 2.3, [0.7, 1, 1.5, 2])
 chart("memory", "Peak memory compared with C QuickJS (less is better)",
-      [("memory", "Blood"), ("line", "The memory of C")], memory, 0.95, 3.5, [1, 1.5, 2, 3])
+      [("better", "Less than C"), ("worse", "More than C"), ("line", "The memory of C")], memory, 0.65, 2.4, [0.7, 1, 1.5, 2])
 print(len(rows), "programs")

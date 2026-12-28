@@ -85,7 +85,50 @@ A build with a profile (`blood build qjs.main --pgo generate=DIR`, a run, `xcrun
 
 ## Last measurement
 
-At 27beccd, `tools/bench/measure.py 5`: the best of five interleaved runs on an Apple M1 Max that other work shares. CPU time is user and system time. The second `array` and the lines after it are the memory tests in `tools/bench/mem`.
+At acf74b1, 2026-12-28, `tools/bench/measure.py 5`: the best of five interleaved runs on an Apple M1 Max that other work shares. CPU time is user and system time. The second `array` and the lines after it are the memory tests in `tools/bench/mem`.
+
+| Program | Blood CPU s | C CPU s | Ratio | Blood peak MB | C peak MB | Ratio | Same output |
+|---|---|---|---|---|---|---|---|
+| alloc | 0.31 | 0.36 | 0.86 | 6 | 3 | 2.21 | yes |
+| append | 0.16 | 0.14 | 1.19 | 9 | 5 | 1.72 | yes |
+| array | 0.41 | 0.32 | 1.28 | 5 | 3 | 1.85 | yes |
+| asy | 0.20 | 0.23 | 0.87 | 6 | 3 | 2.16 | yes |
+| closure | 0.26 | 0.22 | 1.15 | 5 | 3 | 1.84 | yes |
+| empty | 0.51 | 0.50 | 1.02 | 5 | 2 | 1.84 | yes |
+| fib | 0.47 | 0.42 | 1.12 | 5 | 3 | 1.79 | yes |
+| float | 0.86 | 0.86 | 1.00 | 5 | 3 | 1.85 | yes |
+| gens | 0.26 | 0.23 | 1.17 | 6 | 3 | 2.14 | yes |
+| iter | 0.19 | 0.14 | 1.33 | 5 | 3 | 2.08 | yes |
+| join | 0.06 | 0.08 | 0.79 | 5 | 3 | 2.01 | yes |
+| loop | 0.50 | 1.08 | 0.46 | 5 | 3 | 1.86 | yes |
+| map | 0.31 | 0.29 | 1.09 | 5 | 3 | 1.71 | yes |
+| method | 0.45 | 0.43 | 1.04 | 5 | 3 | 2.09 | yes |
+| prepend | 0.12 | 0.12 | 1.01 | 6 | 3 | 2.18 | yes |
+| prepend_long | 0.10 | 0.10 | 0.92 | 6 | 3 | 2.03 | yes |
+| prop | 0.33 | 0.29 | 1.13 | 5 | 3 | 1.85 | yes |
+| push | 0.23 | 0.33 | 0.72 | 8 | 4 | 1.88 | yes |
+| sort | 0.30 | 0.30 | 0.97 | 10 | 8 | 1.28 | yes |
+| str | 0.28 | 0.38 | 0.75 | 5 | 3 | 1.81 | yes |
+| typed | 0.73 | 0.65 | 1.12 | 5 | 3 | 1.82 | yes |
+| array | 0.15 | 0.16 | 0.90 | 52 | 42 | 1.23 | yes |
+| churn | 0.67 | 0.56 | 1.20 | 5 | 3 | 2.12 | yes |
+| json | 0.33 | 0.46 | 0.71 | 116 | 78 | 1.49 | yes |
+| strings | 0.04 | 0.05 | 0.82 | 32 | 27 | 1.15 | yes |
+| tree | 0.11 | 0.21 | 0.51 | 78 | 109 | 0.71 | yes |
+
+Start and exit: 3.8 ms and 4.4 MB; C 3.1 ms and 2.5 MB.
+Size of blood: 3.76 MB, stripped 3.76 MB
+Size of c: 2.48 MB, stripped 2.14 MB
+
+Geometric means of Blood/C over the 26 programs: CPU time 0.94 (0.99 at 27beccd), peak memory 1.75 (2.08 at 27beccd).
+
+All 71 tests of `microbench.js`, one run each, four parts at the same time: geometric mean of Blood/C 1.13, and 0.94 of the time of 864c48c. Most improved against 864c48c: `array_length_decr` 0.55, `array_for_in` 0.64, `regexp_utf16` 0.68. `array_slice` takes 1.83 times as long as at 864c48c, because the collector runs more often; it is 0.87 times C. The slowest against C: `string_concat` 1.87, `prop_delete` 1.84, `string_template` 1.74, `float_toFixed` 1.69.
+
+test262 in the default mode: 33 errors in 53,409 tests in both engines, the same tests.
+
+## Measurement at 27beccd
+
+`tools/bench/measure.py 5`: the best of five interleaved runs on an Apple M1 Max that other work shares. CPU time is user and system time. The second `array` and the lines after it are the memory tests in `tools/bench/mem`.
 
 | Program | Blood CPU s | C CPU s | Ratio | Blood peak MB | C peak MB | Ratio | Same output |
 |---|---|---|---|---|---|---|---|

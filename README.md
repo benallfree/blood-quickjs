@@ -62,16 +62,16 @@ The engine is the package at the top, so that other projects can name this repos
 
 ## Speed and memory
 
-On 26 small programs, this engine is faster than the C build of QuickJS on 10, equal on 1 and slower on 15. Its speed is 0.72 to 2.17 times that of C, and its peak memory is 1.23 to 3.32 times that of C. Measured on an Apple M1 Max on 2026-12-27.
+On 26 small programs, this engine is faster than the C build of QuickJS on 12, equal on 1 and slower on 13. Its speed is 0.75 to 2.17 times that of C, and its peak memory is 0.71 to 2.21 times that of C. Measured on an Apple M1 Max on 2026-12-28.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="benchmarks/speed-dark.svg">
-  <img alt="Speed of each program compared with C QuickJS, from 2.17 times for loop to 0.72 times for prepend" src="benchmarks/speed-light.svg">
+  <img alt="Speed of each program compared with C QuickJS, from 2.17 times for loop to 0.75 times for iter" src="benchmarks/speed-light.svg">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="benchmarks/memory-dark.svg">
-  <img alt="Peak memory of each program compared with C QuickJS, from 1.23 times for mem/array to 3.32 times for method" src="benchmarks/memory-light.svg">
+  <img alt="Peak memory of each program compared with C QuickJS, from 0.71 times for mem/tree to 2.21 times for alloc" src="benchmarks/memory-light.svg">
 </picture>
 
 [`benchmarks/`](benchmarks/README.md) has the measurements, the script that draws the charts, and how to run them again.
