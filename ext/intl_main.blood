@@ -796,8 +796,11 @@ fn js_intl_supported_values_of(mut cx: quickjs.Rt, args: quickjs.Args) -> quickj
         },
         "numberingSystem" => str_array(mut cx, INTL_ALL_NUMBERING_SYSTEMS),
         "timeZone" => {
-            let l = split_list(intl.data.TIME_ZONES)
-            str_array(mut cx, l)
+            let zones: Vec<str> = []
+            for name in split_list(intl.data.TIME_ZONES) {
+                if temporal.ti_canonicalize_timezone_alias(name) == name { zones.push(name.clone()) }
+            }
+            str_array(mut cx, zones)
         },
         "unit" => str_array(mut cx, SANCTIONED_SIMPLE_UNITS),
         _ => { fail cx.range_error("invalid key: $key") },

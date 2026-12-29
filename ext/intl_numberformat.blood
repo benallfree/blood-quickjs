@@ -142,11 +142,47 @@ pub fn intl_mv_init_from_value(mut cx: quickjs.Rt, val: quickjs.Val) -> IntlMV n
         return intl_mv_parse(mut cx, s)?
     }
     if prim.is_str() {
-        let s = js_to_cstring(mut cx, prim)?
+        let _ = cx.flat(prim)
+        let view = cx.sv(prim)
+        let start: u64 = 0
+        let end = view.len()
+        while start < end && quickjs.unicode.lre_is_space(view.at(start)) { start += 1 }
+        while end > start && quickjs.unicode.lre_is_space(view.at(end - 1)) { end -= 1 }
+        let trimmed = quickjs.js_sub_string(mut cx, prim, start.to_u32(), end.to_u32())
+        let s = js_to_cstring(mut cx, trimmed)?
         if s == "NaN" { return IntlMV { kind: INTL_MV_NAN } }
         if s == "Infinity" { return IntlMV { kind: INTL_MV_INFINITY } }
         if s == "-Infinity" { return IntlMV { kind: INTL_MV_INFINITY, negative: true } }
-        return intl_mv_parse(mut cx, s)?
+        let text = s.clone()
+        if s.len() > 2 && s.byte(0) == '0' {
+            let c = s.byte(1)
+            if c == 'x' || c == 'X' || c == 'o' || c == 'O' || c == 'b' || c == 'B' {
+                let integer = quickjs.js_string_to_big_int(mut cx, prim)?
+                if integer.is_bigint() { text = js_to_cstring(mut cx, integer)? }
+            }
+        }
+        let mv = intl_mv_parse(mut cx, text)?
+        // Numeric strings are bounded by binary64, unlike BigInts. Preserve
+        // the exact decimal digits for all finite values in range.
+        if mv.kind == INTL_MV_NORMAL && !mv.is_zero() && mv.count() + mv.exponent >= 309 {
+            // Halfway between the largest finite double and 2^1024.
+            let limit = "179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497792"
+            let overflow = mv.count() + mv.exponent > 309
+            if !overflow {
+                overflow = true
+                for i in 0..limit.len() {
+                    let digit = if i < mv.digits.len() { mv.digits[i] } else { '0' }
+                    if digit != limit.byte(i) {
+                        overflow = digit > limit.byte(i)
+                        break
+                    }
+                }
+            }
+            if overflow {
+                return IntlMV { kind: INTL_MV_INFINITY, negative: mv.negative }
+            }
+        }
+        return mv
     }
     intl_mv_from_f64(mut cx, quickjs.js_to_float64(mut cx, prim)?)?
 }

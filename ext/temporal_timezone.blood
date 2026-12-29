@@ -13,35 +13,37 @@ pub fn str_case_eq(a: str, b: str) -> bool {
 pub fn ti_canonicalize_timezone_alias(tz: str) -> str {
     let i: u64 = 0
     while i < TZ_ALIAS_PAIRS.len() {
-        if tz == TZ_ALIAS_PAIRS[i] || tz == TZ_ALIAS_PAIRS[i + 1] { return TZ_ALIAS_PAIRS[i + 1].clone() }
+        if str_case_eq(tz, TZ_ALIAS_PAIRS[i]) { return TZ_ALIAS_PAIRS[i + 1].clone() }
         i += 2
     }
-    let id = ti_tz_find_id(tz)
-    if id >= 0 { TI_TZ_ZONE_DATA[id.to_u64()].canonical_name.clone() } else { tz.clone() }
+    tz.clone()
 }
 pub fn ti_timezones_are_equal(tz1: str, tz2: str) -> bool {
     str_case_eq(tz1, tz2) || ti_canonicalize_timezone_alias(tz1) == ti_canonicalize_timezone_alias(tz2)
 }
 /// The index in `TI_TZ_ZONE_DATA`, or -1.
 pub fn ti_tz_find_id(name: str) -> i32 {
+    let zone = ti_canonicalize_timezone_alias(name)
     for i in 0..TI_TZ_ALIASES.len() {
-        if str_case_eq(name, TI_TZ_ALIASES[i].alias) { return TI_TZ_ALIASES[i].canonical_id }
+        if str_case_eq(zone, TI_TZ_ALIASES[i].alias) { return TI_TZ_ALIASES[i].canonical_id }
     }
     for i in 0..TI_TZ_ZONE_DATA.len() {
-        if str_case_eq(name, TI_TZ_ZONE_DATA[i].canonical_name) { return i.to_i32() }
+        if str_case_eq(zone, TI_TZ_ZONE_DATA[i].canonical_name) { return i.to_i32() }
     }
     -1
 }
 /// Whether the database knows the name, as a primary name or an alias.
-pub fn ti_tz_can_be_named(name: str) -> bool {
+pub fn ti_tz_spelling(name: str) -> Option<str> {
     for i in 0..TI_TZ_NAMES.len() {
-        if str_case_eq(name, TI_TZ_NAMES[i]) { return true }
+        if str_case_eq(name, TI_TZ_NAMES[i]) { return .Some(TI_TZ_NAMES[i].clone()) }
     }
     for i in 0..TZ_ALIAS_PAIRS.len() {
-        if str_case_eq(name, TZ_ALIAS_PAIRS[i]) { return true }
+        if str_case_eq(name, TZ_ALIAS_PAIRS[i]) { return .Some(TZ_ALIAS_PAIRS[i].clone()) }
     }
-    false
+    .None
 }
+
+pub fn ti_tz_can_be_named(name: str) -> bool { ti_tz_spelling(name).is_some() }
 
 /// First entry and number of entries of a zone in the transition tables; no entries for a bad id.
 fn zone_range(tz_id: i32) -> (u64, u64) {

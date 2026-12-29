@@ -376,7 +376,7 @@ fn js_zoneddatetime_with_time_zone(mut cx: quickjs.Rt, this: quickjs.Val, args: 
         if is_iso && s.len() > 1 && s.byte(s.len() - 1) == 'Z' { is_utc = true }
         z.time_zone = if !is_utc && !is_iso && at(s, 0) != '+' && at(s, 0) != '-' { cut_time_zone(s) } else { ti_format_canonical_timezone(offset_ns, is_utc) }
     }
-    if is_utc_name(z.time_zone) { z.time_zone = "UTC" }
+    if ti_tz_spelling(z.time_zone) is .Some(name) { z.time_zone = name }
     new_zoneddatetime(mut cx, quickjs.UNDEFINED, z)?
 }
 
@@ -619,9 +619,9 @@ fn zone_from_fields(mut cx: quickjs.Rt, val: quickjs.Val, f: TIPreparedFields) -
     if annotation_name(s) is .Some(name) {
         if !name.is_empty() { r = name }
     } else if ti_parse_temporal_timezone_string(s) is .Some(offset_ns) {
-        r = if ti_tz_find_id(s) >= 0 { s.clone() } else { ti_format_canonical_timezone(offset_ns, is_utc_name(s) || s.byte(s.len() - 1) == 'Z') }
+        r = ti_tz_spelling(s) ?? ti_format_canonical_timezone(offset_ns, is_utc_name(s) || s.byte(s.len() - 1) == 'Z')
     }
-    if is_utc_name(r) { "UTC" } else { r }
+    ti_tz_spelling(r) ?? r
 }
 fn zoneddatetime_from_bag(mut cx: quickjs.Rt, val: quickjs.Val, options: quickjs.Val) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
     let cal = ti_resolve_calendar_from_object(mut cx, val)?
@@ -713,7 +713,7 @@ fn zoneddatetime_from_string(mut cx: quickjs.Rt, val: quickjs.Val, options: quic
     if !r.has_tz_annotation || !r.has_date || ((r.has_utc || r.has_tz_offset) && !r.has_time) { fail cx.range_error("invalid ZonedDateTime string") }
     // C reads past its table of months here, which ends in this error.
     if r.month > 13 { fail cx.range_error("invalid ZonedDateTime string") }
-    let time_zone = if is_utc_name(r.tz_annotation) { "UTC" } else { r.tz_annotation.clone() }
+    let time_zone = ti_tz_spelling(r.tz_annotation) ?? r.tz_annotation.clone()
     let o = zoned_options(mut cx, options)?
     let t = PlainTimeData { hour: r.hour, minute: r.minute, second: r.second, millisecond: r.millisecond, microsecond: r.microsecond, nanosecond: r.nanosecond }
     let local = local_timespec(PlainDateData { year: r.year, month: r.month, day: r.day }, t)

@@ -21,6 +21,16 @@ names = re.findall(r'"([^"]+)"', block(src, "const char * const ti_tz_names"))
 regions = re.findall(r'\{\s*"([^"]+)",\s*((?:"[^"]*"\s*)+)\}', block(src, "const TiTzRegion ti_tz_region_tab"))
 links = re.findall(r'\{\s*"([^"]+)",\s*"([^"]+)"\s*\}', block(tz_c, "static const char * const tz_aliases"))
 
+# The transition database merges zones with matching offsets. Preserve
+# distinct primary identifiers when computing Temporal equality.
+targets = dict(links)
+with open(os.path.join(root, "tools/tz_links.txt")) as extra:
+    for line in extra:
+        if line.strip() and not line.startswith("#"):
+            alias, target = line.split()
+            targets[alias] = target
+links = sorted(targets.items())
+
 starts, offsets, zrows = [], [], []
 for name, t, n in zones:
     rows = trans[t]
@@ -54,7 +64,7 @@ table("Other names of these zones.", "TI_TZ_ALIASES", "TZAlias", [f"TZAlias {{ a
 table("All available named time zone identifiers.", "TI_TZ_NAMES", "str", [s(n) for n in names], 4)
 table("Zones commonly used in each region.", "TI_TZ_REGION_TAB", "TiTzRegion",
       [f"TiTzRegion {{ region_code: {s(r)}, zones: {s(''.join(re.findall(chr(34) + '([^' + chr(34) + ']*)' + chr(34), z)).replace(chr(92) + '000', chr(92) + '0'))} }}" for r, z in regions], 1)
-table("Link names (even entries) and the zone each one stands for.", "TZ_ALIAS_PAIRS", "str", [s(x) for p in links for x in p], 4)
+table("Link names (even entries) and the zone each one stands for.", "TZ_ALIAS_PAIRS", "str", [s(x) for p in links for x in p], 2)
 text = "\n".join(out) + "\n"
 open(os.path.join(root, "ext/gen_tzdata.blood"), "w").write(text)
 print(len(starts), len(zones), len(aliases), len(names), len(regions), len(links))

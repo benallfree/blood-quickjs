@@ -122,7 +122,9 @@ pub fn ti_validate_timezone_identifier(mut cx: quickjs.Rt, v: quickjs.Val) -> st
     if s.len() == 3 && !s.contains(" ") && LEGACY_NON_IANA.contains(s) { bad = true }
     if (at(s, 0) == '+' || at(s, 0) == '-') && ti_parse_temporal_timezone_string(s).is_none() { bad = true }
     if bad { fail cx.range_error("invalid time zone") }
-    s
+    if at(s, 0) == '+' || at(s, 0) == '-' { return s }
+    let .Some(zone) = ti_tz_spelling(s) else { fail cx.range_error("invalid time zone") }
+    zone
 }
 
 pub fn is_valid_epoch_timespec(ts: TimeSpec) -> bool {

@@ -69,10 +69,26 @@ fn is_power_of_10(n1: f64) -> bool {
     }
     n == 1.0
 }
+/// Round the mathematical value before reducing it to the category selector.
+fn plural_value(mut cx: quickjs.Rt, h: u32, value: quickjs.Val) -> f64 needs { quickjs.Host } fails { quickjs.Throw } {
+    let mv = intl_mv_init_from_value(mut cx, value)?
+    if mv.kind == INTL_MV_NAN { return std.f64.NAN }
+    if mv.kind == INTL_MV_INFINITY { return if mv.negative { -std.f64.INFINITY } else { std.f64.INFINITY } }
+    let mode = state_int(cx, h, PR_ROUNDING_MODE)
+    if state_int(cx, h, PR_HAS_SIGNIFICANT_DIGITS) != 0 {
+        intl_mv_round_significant(mut mv, state_int(cx, h, PR_MAXIMUM_SIGNIFICANT_DIGITS), state_int(cx, h, PR_MINIMUM_SIGNIFICANT_DIGITS), mode)
+    } else {
+        intl_mv_round_fraction(mut mv, state_int(cx, h, PR_MAXIMUM_FRACTION_DIGITS), state_int(cx, h, PR_MINIMUM_FRACTION_DIGITS), state_int(cx, h, PR_ROUNDING_INCREMENT), mode)
+    }
+    let digits = std.text.from_utf8_lossy(mv.digits)
+    let n = std.num.parse_f64("${digits}e${mv.exponent}") ?? std.f64.INFINITY
+    if mv.negative { -n } else { n }
+}
+
 fn js_pluralrules_select(mut cx: quickjs.Rt, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
     let h = js_get_opaque2(mut cx, this, CL_INTL_PLURALRULES)?
     if cx.arg(args, 0).is_undef() { fail cx.type_error("select requires a value") }
-    let n = quickjs.js_to_float64(mut cx, cx.arg(args, 0))?
+    let n = plural_value(mut cx, h, cx.arg(args, 0))?
     if n != n || n == std.f64.INFINITY || n == -std.f64.INFINITY { return cx.str("other") }
     let category = plural_category(state_str(mut cx, h, PR_LOCALE), state_int(cx, h, PR_NOTATION), std.f64.abs(n))
     cx.str(PLURAL_CATEGORY_NAMES[category.to_u32()])
@@ -96,10 +112,10 @@ fn plural_category(locale: str, notation: i32, n: f64) -> i32 {
     if n == 1.0 { PLURAL_ONE } else { PLURAL_OTHER }
 }
 fn js_pluralrules_select_range(mut cx: quickjs.Rt, this: quickjs.Val, args: quickjs.Args) -> quickjs.Val needs { quickjs.Host } fails { quickjs.Throw } {
-    let _ = js_get_opaque2(mut cx, this, CL_INTL_PLURALRULES)?
+    let h = js_get_opaque2(mut cx, this, CL_INTL_PLURALRULES)?
     if cx.arg(args, 0).is_undef() || cx.arg(args, 1).is_undef() { fail cx.type_error("selectRange requires two arguments") }
-    let start = quickjs.js_to_float64(mut cx, cx.arg(args, 0))?
-    let end = quickjs.js_to_float64(mut cx, cx.arg(args, 1))?
+    let start = plural_value(mut cx, h, cx.arg(args, 0))?
+    let end = plural_value(mut cx, h, cx.arg(args, 1))?
     if start != start || end != end { fail cx.range_error("selectRange argument is NaN") }
     cx.str("other")
 }
