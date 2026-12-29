@@ -1,6 +1,6 @@
 # quickjs
 
-[QuickJS](https://bellard.org/quickjs/) by Fabrice Bellard and Charlie Gordon, ported to [Blood](https://github.com/anomalyco/blood), as the package `quickjs` for Blood 0.0.25. The engine has no access to files, the network or the clock. What it needs from outside, such as output and modules, it asks the program for through the service `quickjs.Host`.
+[QuickJS](https://bellard.org/quickjs/) by Fabrice Bellard and Charlie Gordon, ported to [Blood](https://github.com/anomalyco/blood), as the package `quickjs` for Blood 0.0.26. The engine has no access to files, the network or the clock. What it needs from outside, such as output and modules, it asks the program for through the service `quickjs.Host`.
 
 ## Install
 
@@ -49,7 +49,7 @@ provide { quickjs.Host.Null } {
 
 The engine is the package at the top, so that other projects can name this repository as its source. A project that depends on `quickjs` builds only this package. These folders are packages of their own:
 
-- `ext/`: Temporal and Intl, the package `quickjs_ext`. Blood 0.0.25 refuses it as a `.Git` dependency, because the engine it needs is not in a subfolder of this repository.
+- `ext/`: Temporal and Intl, the package `quickjs_ext`. Blood 0.0.26 refuses it as a `.Git` dependency, because the engine it needs is not in a subfolder of this repository.
 - `cli/`: the `qjs` command, with the `std` and `os` modules.
 - `embed/`: an example of a program that embeds the engine.
 - `test262/`: runs the ECMAScript conformance tests.

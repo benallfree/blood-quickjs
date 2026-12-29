@@ -3,14 +3,15 @@
 # usage: tools/bench/p.sh [-n RUNS] [-o OLD_QJS] [-s] [NAME...]
 #   -o: also time another build of ours (new/old column).  -s: skip the build of out/qjs.
 cd "$(dirname "$0")/../.." || exit 1
-export PATH="$HOME/.blood/bin:$PATH"
+export PATH="$HOME/.plasma/bin:$HOME/.blood/bin:$PATH"
+blood=blood; command -v plasma >/dev/null && blood=plasma
 runs=5; old=; build=1
 while getopts n:o:s o; do
   case $o in n) runs=$OPTARG;; o) old=$OPTARG;; s) build=;; *) exit 2;; esac
 done
 shift $((OPTIND - 1))
 if [ -n "$build" ]; then
-  timeout 300 blood build qjs.main -o out/qjs </dev/null >logs/build_bench.log 2>&1 || { tail -20 logs/build_bench.log; exit 1; }
+  timeout 300 "$blood" build qjs.main -o out/qjs </dev/null >logs/build_bench.log 2>&1 || { tail -20 logs/build_bench.log; exit 1; }
 fi
 [ $# -eq 0 ] && set -- empty loop fib float closure prop method array append typed str alloc push join sort iter map gens asy
 TIMEFORMAT=%U
