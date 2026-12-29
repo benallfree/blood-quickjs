@@ -29,108 +29,108 @@
 <path d="M314.7 149.0H403.4" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
 <circle cx="403.4" cy="149.0" r="7" fill="#ee6c2b"/>
 <text x="748" y="153.5" text-anchor="end" fill="#59636e">1.23x</text></g>
-<g><title>sort: Blood 10 MB, C 8 MB</title>
+<g><title>sort: Blood 10 MB, C 7 MB</title>
 <path d="M12 162H748" stroke="#d8dee4"/>
 <text x="12" y="179.5" font-weight="600" fill="#1f2328">sort</text>
-<path d="M314.7 175.0H420.5" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
-<circle cx="420.5" cy="175.0" r="7" fill="#ee6c2b"/>
-<text x="748" y="179.5" text-anchor="end" fill="#59636e">1.28x</text></g>
-<g><title>mem/json: Blood 116 MB, C 78 MB</title>
+<path d="M314.7 175.0H465.0" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="465.0" cy="175.0" r="7" fill="#ee6c2b"/>
+<text x="748" y="179.5" text-anchor="end" fill="#59636e">1.42x</text></g>
+<g><title>mem/json: Blood 115 MB, C 78 MB</title>
 <path d="M12 188H748" stroke="#d8dee4"/>
 <text x="12" y="205.5" font-weight="600" fill="#1f2328">mem/json</text>
-<path d="M314.7 201.0H485.6" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
-<circle cx="485.6" cy="201.0" r="7" fill="#ee6c2b"/>
-<text x="748" y="205.5" text-anchor="end" fill="#59636e">1.49x</text></g>
-<g><title>map: Blood 5 MB, C 3 MB</title>
+<path d="M314.7 201.0H482.8" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="482.8" cy="201.0" r="7" fill="#ee6c2b"/>
+<text x="748" y="205.5" text-anchor="end" fill="#59636e">1.48x</text></g>
+<g><title>push: Blood 7 MB, C 4 MB</title>
 <path d="M12 214H748" stroke="#d8dee4"/>
-<text x="12" y="231.5" font-weight="600" fill="#1f2328">map</text>
-<path d="M314.7 227.0H544.7" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
-<circle cx="544.7" cy="227.0" r="7" fill="#ee6c2b"/>
-<text x="748" y="231.5" text-anchor="end" fill="#59636e">1.71x</text></g>
-<g><title>append: Blood 9 MB, C 5 MB</title>
+<text x="12" y="231.5" font-weight="600" fill="#1f2328">push</text>
+<path d="M314.7 227.0H537.1" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="537.1" cy="227.0" r="7" fill="#ee6c2b"/>
+<text x="748" y="231.5" text-anchor="end" fill="#59636e">1.68x</text></g>
+<g><title>map: Blood 5 MB, C 3 MB</title>
 <path d="M12 240H748" stroke="#d8dee4"/>
-<text x="12" y="257.5" font-weight="600" fill="#1f2328">append</text>
+<text x="12" y="257.5" font-weight="600" fill="#1f2328">map</text>
 <path d="M314.7 253.0H547.2" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
 <circle cx="547.2" cy="253.0" r="7" fill="#ee6c2b"/>
 <text x="748" y="257.5" text-anchor="end" fill="#59636e">1.72x</text></g>
 <g><title>fib: Blood 5 MB, C 3 MB</title>
 <path d="M12 266H748" stroke="#d8dee4"/>
 <text x="12" y="283.5" font-weight="600" fill="#1f2328">fib</text>
-<path d="M314.7 279.0H564.3" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
-<circle cx="564.3" cy="279.0" r="7" fill="#ee6c2b"/>
-<text x="748" y="283.5" text-anchor="end" fill="#59636e">1.79x</text></g>
-<g><title>str: Blood 5 MB, C 3 MB</title>
+<path d="M314.7 279.0H566.7" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="566.7" cy="279.0" r="7" fill="#ee6c2b"/>
+<text x="748" y="283.5" text-anchor="end" fill="#59636e">1.80x</text></g>
+<g><title>prop: Blood 5 MB, C 3 MB</title>
 <path d="M12 292H748" stroke="#d8dee4"/>
-<text x="12" y="309.5" font-weight="600" fill="#1f2328">str</text>
+<text x="12" y="309.5" font-weight="600" fill="#1f2328">prop</text>
 <path d="M314.7 305.0H569.0" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
 <circle cx="569.0" cy="305.0" r="7" fill="#ee6c2b"/>
 <text x="748" y="309.5" text-anchor="end" fill="#59636e">1.81x</text></g>
-<g><title>typed: Blood 5 MB, C 3 MB</title>
+<g><title>empty: Blood 5 MB, C 2 MB</title>
 <path d="M12 318H748" stroke="#d8dee4"/>
-<text x="12" y="335.5" font-weight="600" fill="#1f2328">typed</text>
+<text x="12" y="335.5" font-weight="600" fill="#1f2328">empty</text>
 <path d="M314.7 331.0H571.4" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
 <circle cx="571.4" cy="331.0" r="7" fill="#ee6c2b"/>
 <text x="748" y="335.5" text-anchor="end" fill="#59636e">1.82x</text></g>
-<g><title>closure: Blood 5 MB, C 3 MB</title>
+<g><title>typed: Blood 5 MB, C 3 MB</title>
 <path d="M12 344H748" stroke="#d8dee4"/>
-<text x="12" y="361.5" font-weight="600" fill="#1f2328">closure</text>
-<path d="M314.7 357.0H576.1" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
-<circle cx="576.1" cy="357.0" r="7" fill="#ee6c2b"/>
-<text x="748" y="361.5" text-anchor="end" fill="#59636e">1.84x</text></g>
-<g><title>empty: Blood 5 MB, C 2 MB</title>
+<text x="12" y="361.5" font-weight="600" fill="#1f2328">typed</text>
+<path d="M314.7 357.0H571.4" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="571.4" cy="357.0" r="7" fill="#ee6c2b"/>
+<text x="748" y="361.5" text-anchor="end" fill="#59636e">1.82x</text></g>
+<g><title>closure: Blood 5 MB, C 3 MB</title>
 <path d="M12 370H748" stroke="#d8dee4"/>
-<text x="12" y="387.5" font-weight="600" fill="#1f2328">empty</text>
-<path d="M314.7 383.0H576.1" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
-<circle cx="576.1" cy="383.0" r="7" fill="#ee6c2b"/>
-<text x="748" y="387.5" text-anchor="end" fill="#59636e">1.84x</text></g>
-<g><title>array: Blood 5 MB, C 3 MB</title>
-<path d="M12 396H748" stroke="#d8dee4"/>
-<text x="12" y="413.5" font-weight="600" fill="#1f2328">array</text>
-<path d="M314.7 409.0H578.4" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
-<circle cx="578.4" cy="409.0" r="7" fill="#ee6c2b"/>
-<text x="748" y="413.5" text-anchor="end" fill="#59636e">1.85x</text></g>
+<text x="12" y="387.5" font-weight="600" fill="#1f2328">closure</text>
+<path d="M314.7 383.0H573.8" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="573.8" cy="383.0" r="7" fill="#ee6c2b"/>
+<text x="748" y="387.5" text-anchor="end" fill="#59636e">1.83x</text></g>
 <g><title>float: Blood 5 MB, C 3 MB</title>
+<path d="M12 396H748" stroke="#d8dee4"/>
+<text x="12" y="413.5" font-weight="600" fill="#1f2328">float</text>
+<path d="M314.7 409.0H573.8" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="573.8" cy="409.0" r="7" fill="#ee6c2b"/>
+<text x="748" y="413.5" text-anchor="end" fill="#59636e">1.83x</text></g>
+<g><title>str: Blood 5 MB, C 3 MB</title>
 <path d="M12 422H748" stroke="#d8dee4"/>
-<text x="12" y="439.5" font-weight="600" fill="#1f2328">float</text>
-<path d="M314.7 435.0H578.4" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
-<circle cx="578.4" cy="435.0" r="7" fill="#ee6c2b"/>
-<text x="748" y="439.5" text-anchor="end" fill="#59636e">1.85x</text></g>
-<g><title>prop: Blood 5 MB, C 3 MB</title>
-<path d="M12 448H748" stroke="#d8dee4"/>
-<text x="12" y="465.5" font-weight="600" fill="#1f2328">prop</text>
-<path d="M314.7 461.0H578.4" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
-<circle cx="578.4" cy="461.0" r="7" fill="#ee6c2b"/>
-<text x="748" y="465.5" text-anchor="end" fill="#59636e">1.85x</text></g>
+<text x="12" y="439.5" font-weight="600" fill="#1f2328">str</text>
+<path d="M314.7 435.0H573.8" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="573.8" cy="435.0" r="7" fill="#ee6c2b"/>
+<text x="748" y="439.5" text-anchor="end" fill="#59636e">1.83x</text></g>
 <g><title>loop: Blood 5 MB, C 3 MB</title>
+<path d="M12 448H748" stroke="#d8dee4"/>
+<text x="12" y="465.5" font-weight="600" fill="#1f2328">loop</text>
+<path d="M314.7 461.0H576.1" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="576.1" cy="461.0" r="7" fill="#ee6c2b"/>
+<text x="748" y="465.5" text-anchor="end" fill="#59636e">1.84x</text></g>
+<g><title>array: Blood 5 MB, C 3 MB</title>
 <path d="M12 474H748" stroke="#d8dee4"/>
-<text x="12" y="491.5" font-weight="600" fill="#1f2328">loop</text>
-<path d="M314.7 487.0H580.7" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
-<circle cx="580.7" cy="487.0" r="7" fill="#ee6c2b"/>
-<text x="748" y="491.5" text-anchor="end" fill="#59636e">1.86x</text></g>
-<g><title>push: Blood 8 MB, C 4 MB</title>
+<text x="12" y="491.5" font-weight="600" fill="#1f2328">array</text>
+<path d="M314.7 487.0H578.4" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="578.4" cy="487.0" r="7" fill="#ee6c2b"/>
+<text x="748" y="491.5" text-anchor="end" fill="#59636e">1.85x</text></g>
+<g><title>append: Blood 8 MB, C 4 MB</title>
 <path d="M12 500H748" stroke="#d8dee4"/>
-<text x="12" y="517.5" font-weight="600" fill="#1f2328">push</text>
-<path d="M314.7 513.0H585.3" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
-<circle cx="585.3" cy="513.0" r="7" fill="#ee6c2b"/>
-<text x="748" y="517.5" text-anchor="end" fill="#59636e">1.88x</text></g>
+<text x="12" y="517.5" font-weight="600" fill="#1f2328">append</text>
+<path d="M314.7 513.0H580.7" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="580.7" cy="513.0" r="7" fill="#ee6c2b"/>
+<text x="748" y="517.5" text-anchor="end" fill="#59636e">1.86x</text></g>
 <g><title>join: Blood 5 MB, C 3 MB</title>
 <path d="M12 526H748" stroke="#d8dee4"/>
 <text x="12" y="543.5" font-weight="600" fill="#1f2328">join</text>
-<path d="M314.7 539.0H614.0" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
-<circle cx="614.0" cy="539.0" r="7" fill="#ee6c2b"/>
-<text x="748" y="543.5" text-anchor="end" fill="#59636e">2.01x</text></g>
+<path d="M314.7 539.0H616.1" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="616.1" cy="539.0" r="7" fill="#ee6c2b"/>
+<text x="748" y="543.5" text-anchor="end" fill="#59636e">2.02x</text></g>
 <g><title>prepend_long: Blood 6 MB, C 3 MB</title>
 <path d="M12 552H748" stroke="#d8dee4"/>
 <text x="12" y="569.5" font-weight="600" fill="#1f2328">prepend_long</text>
-<path d="M314.7 565.0H618.2" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
-<circle cx="618.2" cy="565.0" r="7" fill="#ee6c2b"/>
-<text x="748" y="569.5" text-anchor="end" fill="#59636e">2.03x</text></g>
+<path d="M314.7 565.0H620.3" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="620.3" cy="565.0" r="7" fill="#ee6c2b"/>
+<text x="748" y="569.5" text-anchor="end" fill="#59636e">2.04x</text></g>
 <g><title>iter: Blood 5 MB, C 3 MB</title>
 <path d="M12 578H748" stroke="#d8dee4"/>
 <text x="12" y="595.5" font-weight="600" fill="#1f2328">iter</text>
-<path d="M314.7 591.0H628.7" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
-<circle cx="628.7" cy="591.0" r="7" fill="#ee6c2b"/>
-<text x="748" y="595.5" text-anchor="end" fill="#59636e">2.08x</text></g>
+<path d="M314.7 591.0H624.5" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="624.5" cy="591.0" r="7" fill="#ee6c2b"/>
+<text x="748" y="595.5" text-anchor="end" fill="#59636e">2.06x</text></g>
 <g><title>method: Blood 5 MB, C 3 MB</title>
 <path d="M12 604H748" stroke="#d8dee4"/>
 <text x="12" y="621.5" font-weight="600" fill="#1f2328">method</text>
@@ -140,30 +140,30 @@
 <g><title>mem/churn: Blood 5 MB, C 3 MB</title>
 <path d="M12 630H748" stroke="#d8dee4"/>
 <text x="12" y="647.5" font-weight="600" fill="#1f2328">mem/churn</text>
-<path d="M314.7 643.0H636.8" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
-<circle cx="636.8" cy="643.0" r="7" fill="#ee6c2b"/>
-<text x="748" y="647.5" text-anchor="end" fill="#59636e">2.12x</text></g>
-<g><title>gens: Blood 6 MB, C 3 MB</title>
+<path d="M314.7 643.0H638.8" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="638.8" cy="643.0" r="7" fill="#ee6c2b"/>
+<text x="748" y="647.5" text-anchor="end" fill="#59636e">2.13x</text></g>
+<g><title>alloc: Blood 5 MB, C 3 MB</title>
 <path d="M12 656H748" stroke="#d8dee4"/>
-<text x="12" y="673.5" font-weight="600" fill="#1f2328">gens</text>
+<text x="12" y="673.5" font-weight="600" fill="#1f2328">alloc</text>
 <path d="M314.7 669.0H640.8" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
 <circle cx="640.8" cy="669.0" r="7" fill="#ee6c2b"/>
 <text x="748" y="673.5" text-anchor="end" fill="#59636e">2.14x</text></g>
 <g><title>asy: Blood 6 MB, C 3 MB</title>
 <path d="M12 682H748" stroke="#d8dee4"/>
 <text x="12" y="699.5" font-weight="600" fill="#1f2328">asy</text>
-<path d="M314.7 695.0H644.8" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
-<circle cx="644.8" cy="695.0" r="7" fill="#ee6c2b"/>
-<text x="748" y="699.5" text-anchor="end" fill="#59636e">2.16x</text></g>
+<path d="M314.7 695.0H642.8" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="642.8" cy="695.0" r="7" fill="#ee6c2b"/>
+<text x="748" y="699.5" text-anchor="end" fill="#59636e">2.15x</text></g>
 <g><title>prepend: Blood 6 MB, C 3 MB</title>
 <path d="M12 708H748" stroke="#d8dee4"/>
 <text x="12" y="725.5" font-weight="600" fill="#1f2328">prepend</text>
-<path d="M314.7 721.0H648.8" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
-<circle cx="648.8" cy="721.0" r="7" fill="#ee6c2b"/>
-<text x="748" y="725.5" text-anchor="end" fill="#59636e">2.18x</text></g>
-<g><title>alloc: Blood 6 MB, C 3 MB</title>
+<path d="M314.7 721.0H650.7" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
+<circle cx="650.7" cy="721.0" r="7" fill="#ee6c2b"/>
+<text x="748" y="725.5" text-anchor="end" fill="#59636e">2.19x</text></g>
+<g><title>gens: Blood 6 MB, C 3 MB</title>
 <path d="M12 734H748" stroke="#d8dee4"/>
-<text x="12" y="751.5" font-weight="600" fill="#1f2328">alloc</text>
+<text x="12" y="751.5" font-weight="600" fill="#1f2328">gens</text>
 <path d="M314.7 747.0H654.6" stroke="#ee6c2b" stroke-width="3" stroke-opacity="0.4"/>
 <circle cx="654.6" cy="747.0" r="7" fill="#ee6c2b"/>
 <text x="748" y="751.5" text-anchor="end" fill="#59636e">2.21x</text></g>

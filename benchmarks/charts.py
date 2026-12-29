@@ -56,7 +56,7 @@ for r in rows:
 speed.sort(key=lambda p: -p[1])
 memory.sort(key=lambda p: p[1])
 chart("speed", "Speed compared with C QuickJS (more is better)",
-      [("better", "Faster than C"), ("worse", "Slower than C"), ("line", "The speed of C")], speed, 0.65, 2.3, [0.7, 1, 1.5, 2])
+      [("better", "Faster than C"), ("worse", "Slower than C"), ("line", "The speed of C")], speed, 0.65, 3.1, [0.7, 1, 1.5, 2, 3])
 chart("memory", "Peak memory compared with C QuickJS (less is better)",
       [("better", "Less than C"), ("worse", "More than C"), ("line", "The memory of C")], memory, 0.65, 2.4, [0.7, 1, 1.5, 2])
 print(len(rows), "programs")
