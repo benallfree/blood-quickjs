@@ -69,8 +69,8 @@ test "days are added in UTC when the zone is not known" {
 }
 test "long numbers are rounded without overflow" {
     let opts = "maximumFractionDigits: 14, notation: 'compact', useGrouping: false"
-    assert result_of("new Intl.NumberFormat('en', {$opts}).format('1e400').length") == "390"
-    assert result_of("new Intl.NumberFormat('en', {style: 'percent', minimumFractionDigits: 7, $opts}).format('1e400').length > 390") == "true"
+    assert result_of("new Intl.NumberFormat('en', {$opts}).format(10n ** 400n).length") == "390"
+    assert result_of("new Intl.NumberFormat('en', {style: 'percent', minimumFractionDigits: 7, $opts}).format(10n ** 400n).length > 390") == "true"
     assert result_of("new Intl.NumberFormat('en', {maximumSignificantDigits: 21, useGrouping: false}).format('987654321098765432109876543210')") == "987654321098765432110000000000"
 }
 test "zero in scientific notation" {
