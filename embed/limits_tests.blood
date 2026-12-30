@@ -136,6 +136,27 @@ test "time limit and interrupt cannot be caught" {
     }
 }
 
+/// The result of `src`, which the third look at the clock stops, after `start` has run without a deadline.
+priv fn at_third_look(start: str, src: str) -> str fails { quickjs.Throw } {
+    let st = std.sync.Mutex.new(App {})
+    defer close_app(move st)
+    provide { AppHost(st) } {
+        let cx = new_engine(st, quickjs.Limits { memory: 8 << 20 })?
+        let _ = eval_text(mut cx, start)
+        st.with { mut a => a.clock_step = 1 }
+        quickjs.js_set_deadline(mut cx, 3)
+        eval_text(mut cx, src)
+    }
+}
+test "large strings bring the next look at the clock closer" {
+    assert at_third_look("", "for (let i = 0; i < 50; i++) 'x'.repeat(1 << 20); 'done'")? == "InternalError: interrupted"
+}
+test "collections at the memory limit bring the next look at the clock closer" {
+    let start = "var a = []; try { for (;;) a.push('x'.repeat(1 << 16)) } catch { }"
+    let src = "for (let i = 0; i < 25; i++) { try { a.push('x'.repeat(1 << 16)) } catch { a.length -= 1 } } 'done'"
+    assert at_third_look(start, src)? == "InternalError: interrupted"
+}
+
 test "odd arguments" {
     let st = std.sync.Mutex.new(App {})
     defer close_app(move st)
