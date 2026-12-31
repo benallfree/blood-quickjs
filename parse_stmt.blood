@@ -304,7 +304,16 @@ pub fn js_parse_var(mut cx: Rt, mut s: Parser, parse_flags: u32, tok: i32, expor
                     if tok == TOK_USING { js_add_using_catch(mut s, is_await_using) }
                     js_parse_assign_expr2(mut cx, mut s, parse_flags)?
                     set_object_name(mut s, name)
-                    if tok == TOK_USING { emit_using_check(mut s, is_await_using, using_method_idx) }
+                    if tok == TOK_USING {
+                        emit_using_check(mut s, is_await_using, using_method_idx)
+                        // Disposal reads the local slot and its adjacent method.
+                        // Publish the same immutable value to the module cell.
+                        if s.fds[fd].module != 0 && s.fds[fd].scope_level == s.fds[fd].body_scope {
+                            let cell = add_closure_var(mut cx, mut s, fd, CV_MODULE_DECL, 0, name, true, true, VK_USING)?
+                            emit_op(mut s, OP_dup)
+                            emit_op_u16(mut s, OP_put_var_ref, cell)
+                        }
+                    }
                     emit_source_pos(mut s, source_ptr)
                     emit_scope_op(mut s, if is_lexical_tok(tok) { OP_scope_put_var_init } else { OP_scope_put_var }, name, s.fds[fd].scope_level)
                 }

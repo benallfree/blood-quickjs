@@ -94,7 +94,7 @@ const FIELD_NAMES: [str; 15] = [
 pub fn ti_prepare_calendar_fields(mut cx: quickjs.Rt, obj: quickjs.Val, field_mask: u32, required_mask: u32, partial: bool, calendar: i32) -> TIPreparedFields needs { quickjs.Host } fails { quickjs.Throw } {
     let out = TIPreparedFields { calendar: calendar }
     if !obj.is_obj() { fail cx.type_error("expected an object") }
-    let mask = if calendar != CAL_ISO8601 { field_mask | TI_FIELD_ERA | TI_FIELD_ERA_YEAR } else { field_mask }
+    let mask = if ti_calendar_requires_era(calendar) { field_mask | TI_FIELD_ERA | TI_FIELD_ERA_YEAR } else { field_mask }
 
     out.day = read_int(mut cx, obj, "day", TI_FIELD_DAY, mask, mut out)?.to_i32()
     if mask & TI_FIELD_ERA != 0 {
@@ -138,7 +138,7 @@ pub fn ti_prepare_calendar_fields(mut cx: quickjs.Rt, obj: quickjs.Val, field_ma
                 let tz = c_text(mut cx, v)
                 if ti_is_minus_zero_year(tz) { fail cx.range_error("minus zero year is not allowed") }
                 if ti_parse_temporal_timezone_string(tz).is_none() { fail cx.range_error("invalid timeZone") }
-                out.time_zone = cut_time_zone(tz)
+                out.time_zone = ti_tz_spelling(tz) ?? cut_time_zone(tz)
             } else {
                 let .Some(z) = get_zoneddatetime(mut cx, v) else { fail cx.type_error("timeZone must be a string or object") }
                 out.time_zone = z.time_zone

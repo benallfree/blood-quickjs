@@ -29,3 +29,4 @@
 - Memory limit: the count is an estimate. With a 64 MB limit, four scripts of `tools/hostile.txt` reached 203 to 232 MB of process memory.
 - A `--dev` build of `qjs` can overflow the native stack in deep recursion through `Symbol.hasInstance`. Use the release build, which is the default of `blood build`.
 - Tested on macOS (Apple silicon) only.
+- Named zone offsets: the supplemental IANA 2026b TZif transition rows cover identifiers absent from the C-derived tables. Like the original table, this uses finite explicit transitions; recurring future POSIX footer rules are not expanded. Regenerate from the pinned IANA release using `zic -b fat` and `tools/extend_tzdata.py`. This does not establish full Temporal conformance.

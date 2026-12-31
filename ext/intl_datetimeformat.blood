@@ -92,14 +92,7 @@ fn is_valid_time_zone(s: str) -> bool {
         return t.0 <= 23 && t.1 <= 59
     }
     if eq_ignore_case(s, "UTC") || eq_ignore_case(s, "GMT") { return true }
-    // Other names must have a slash.
-    let has_slash = false
-    for i in 0..s.len() {
-        let c = s.byte(i)
-        if !is_alnum(c.to_u32()) && c != '/' && c != '_' && c != '-' && c != '+' { return false }
-        if c == '/' { has_slash = true }
-    }
-    has_slash
+    temporal.ti_tz_can_be_named(s)
 }
 
 fn is_supported_calendar(s: str) -> bool { temporal.ti_calendar_string_to_enum(s) != temporal.CAL_UNKNOWN }
@@ -1039,7 +1032,7 @@ pub fn js_datetimeformat_constructor(mut cx: quickjs.Rt, func_obj: quickjs.Val, 
             let sv = quickjs.js_to_string(mut cx, v)?
             let t = cx.text(sv)
             if !is_valid_time_zone(t) { fail cx.range_error("invalid timeZone option") }
-            s.time_zone = if t.byte(0) == '+' || t.byte(0) == '-' { canonicalize_offset_time_zone(t) } else if eq_ignore_case(t, "UTC") { "UTC" } else { t }
+            s.time_zone = if t.byte(0) == '+' || t.byte(0) == '-' { canonicalize_offset_time_zone(t) } else { temporal.ti_tz_spelling(t) ?? t }
         }
 
         s.weekday = js_intl_get_string_option(mut cx, options, "weekday", DTF_TEXT_NAMES, DTF_TEXT_UNSET)?

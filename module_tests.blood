@@ -51,7 +51,8 @@ priv fn link_result(src: str) -> str needs { Host } {
 }
 
 test "linking resolves exports" {
-    let table: [(str, str); 12] = [
+    let table: [(str, str); 13] = [
+        ("using resource = null; export { resource }", "ok"),
         ("import { a, b } from 'ab'", "ok"),
         ("import f, { a as x } from 'a2'", "ok"),
         ("import { b, zz } from 'star'", "ok"),
