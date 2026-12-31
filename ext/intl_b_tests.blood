@@ -135,3 +135,7 @@ test "Time zones: spelling and validation" {
 test "Temporal: ignore irrelevant era fields" {
     same("t(()=>Temporal.PlainDate.from({year:2000,month:1,day:1,calendar:'chinese',era:''}) instanceof Temporal.PlainDate)", "true", false)
 }
+
+test "Time zones: named zone offsets have real transition data" {
+    same("t(()=>new D('en',{timeZone:'America/Lima',hour:'numeric',hourCycle:'h23'}).format(1700000000000));t(()=>Temporal.Instant.from('2023-11-14T22:13:20Z').toZonedDateTimeISO('America/Lima').offset)", "17\n-05:00", false)
+}
